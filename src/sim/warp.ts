@@ -152,10 +152,19 @@ export class WarpSession {
       if (bed.state[b] === 2) aDet += fe.bottomArea[b];
       else if (bed.use[b] > peakUse) peakUse = bed.use[b];
     }
-    const flat = flatness(fe, uFree);
+    // each part comes off on its own: fit each one's bottom separately and report the worst
+    const flat = { pv: 0, edgeRise: 0 };
+    const shift = new Float64Array(2 * fe.nComp);
+    for (let c = 0; c < fe.nComp; c++) {
+      const f = flatness(fe, uFree, c);
+      if (f.pv > flat.pv) flat.pv = f.pv;
+      if (f.edgeRise > flat.edgeRise) flat.edgeRise = f.edgeRise;
+      shift[2 * c] = f.shift[0]; shift[2 * c + 1] = f.shift[1];
+    }
     let maxDispAfter = 0;
     for (let i = 0; i < fe.nNodes; i++) {
-      const m = Math.hypot(uFree[3 * i] - flat.shift[0], uFree[3 * i + 1] - flat.shift[1], uFree[3 * i + 2]);
+      const c = fe.nodeComp[i];
+      const m = Math.hypot(uFree[3 * i] - shift[2 * c], uFree[3 * i + 1] - shift[2 * c + 1], uFree[3 * i + 2]);
       if (m > maxDispAfter) maxDispAfter = m;
     }
     const detachedFraction = aTot > 0 ? aDet / aTot : 0;
@@ -241,10 +250,17 @@ export function scoreOf(m: Metrics): number {
   return m.flatnessAfter + 2 * m.peelRisk + 4 * Math.max(0, m.peelRisk - 1);
 }
 
-/** Best-fit plane through the bottom face after removal: peak-to-valley and edge rise vs centre. */
-function flatness(fe: FEModel, u: Float64Array) {
-  const nb = fe.bottom.length;
-  const xy = fe.bottomXY;
+/** Best-fit plane through one part's bottom face after removal: peak-to-valley and edge rise vs centre. */
+function flatness(fe: FEModel, u: Float64Array, comp: number) {
+  const own = fe.bottom.filter((node) => fe.nodeComp[node] === comp);
+  const nb = own.length;
+  const xy = new Float64Array(2 * nb);
+  for (let b = 0, o = 0; b < fe.bottom.length; b++) {
+    if (fe.nodeComp[fe.bottom[b]] !== comp) continue;
+    xy[2 * o] = fe.bottomXY[2 * b]; xy[2 * o + 1] = fe.bottomXY[2 * b + 1]; o++;
+  }
+  if (nb < 3) return { pv: 0, edgeRise: 0, shift: [0, 0] };
+  fe = { ...fe, bottom: own };
   let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sz = 0, sxz = 0, syz = 0, ux = 0, uy = 0;
   for (let b = 0; b < nb; b++) {
     const x = xy[2 * b], y = xy[2 * b + 1], z = u[3 * fe.bottom[b] + 2];

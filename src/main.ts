@@ -352,6 +352,13 @@ async function runOptimize() {
 $('btn-sim').onclick = simulate;
 $('btn-sens').onclick = runSensitivity;
 $('btn-opt').onclick = runOptimize;
+// Start over as if just opened: forget the saved printer / filament / process / plate and preset
+// source, then reload. (The copy of the slicer's presets stays cached; it is data, not a setting.)
+$('btn-reset').onclick = () => {
+  if (!confirm('Reset WarpSim? This removes the loaded model and results and puts every setting back to its default.')) return;
+  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); } catch { /* private mode */ }
+  location.reload();
+};
 setBusy(false);
 
 // ------------------------------------------------------------------ model loading

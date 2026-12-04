@@ -24,6 +24,8 @@ them. Drag a part to move it anywhere, onto another plate or off the plates. Cli
 the *Plate* menu, to select it. Only the selected plate is simulated, with all its parts together, as
 one print. Parts that stick out past a plate edge show in amber. A part belongs to the plate under
 its centre. *Add plate* adds an empty plate. Moving parts or switching plates clears the results.
+**Reset** (top right) starts over as if WarpSim had just been opened: no model, no results, and every
+setting, preset choice and imported preset source back to its default.
 While a simulation runs, the parts are hidden and the viewport shows one overall progress ring.
 Deformed views rest the part on the bed: the lowest point is at z = 0 at any exaggeration.
 
@@ -116,6 +118,8 @@ and strips g-code and other unused keys.
      let go on the bed is added on top: later layers were laid onto the lifted shape, so it stays.
 5. **Metrics**: peel risk (bond load / strength at the worst edges, fully bonded), corner lift and
    detached area, bottom flatness after removal, and a single warp score used by the optimizer.
+   With several parts on the plate, each part's bottom flatness is measured against its own best-fit
+   plane and the worst part is reported.
 
 The optimizer and sensitivity sweep use the fast resolution and the bonded-only solve ("quick mode"),
 which ranks settings consistently with full runs and costs about 2–3 s per evaluation.
@@ -151,3 +155,5 @@ layers soft and stress-free, so open frames came out *better* than enclosed prin
   install (settings only, inheritance resolved, `src/io/profiles.ts`). Per-extruder / nozzle-variant
   arrays use their first entry.
 - Calibration loop: print the sample parts, scan them, fit adhesion / relaxation / h values.
+  The first set, ASA on the H2D (a thin bar and a tall block per plate, four bed / chamber settings),
+  is in `calibration/asa-bar-h2d/` with WarpSim's predictions.
