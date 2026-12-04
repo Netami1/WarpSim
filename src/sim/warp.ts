@@ -3,7 +3,11 @@ import { runThermal } from './thermal';
 import type { MeshData, Metrics, SimResult, SimSettings } from './types';
 import { chooseResolution, computeFill, voxelize, type VoxelModel } from './voxelize';
 
+/** stage name and the fraction of the whole run done (one figure from 0 to 1, never per stage) */
 export type Progress = (stage: string, fraction: number) => void;
+// share of a typical run each stage takes, for one overall progress figure
+const SPAN = { voxelise: [0, 0.06], thermal: [0.06, 0.55], onBed: [0.55, 0.88], free: [0.88, 1] } as const;
+const at = (span: readonly [number, number], f: number) => span[0] + (span[1] - span[0]) * Math.min(1, Math.max(0, f));
 
 /** Caches voxelisation / FE topology across runs on the same mesh (the optimizer re-runs a lot). */
 export class WarpSession {
@@ -35,14 +39,14 @@ export class WarpSession {
     let t0 = performance.now();
     const lap = (name: string) => { const t = performance.now(); timings[name] = Math.round(t - t0); t0 = t; };
 
-    progress?.('Voxelising', 0);
+    progress?.('Voxelising', at(SPAN.voxelise, 0));
     const vm = this.voxels(s);
     const n = vm.voxels.length;
     if (n === 0) throw new Error('The mesh produced no voxels. Is it closed, and in millimetres?');
     const fill = computeFill(vm, s.process);
     lap('voxelise');
 
-    const th = runThermal(vm, fill, s, (f) => progress?.('Thermal history', f));
+    const th = runThermal(vm, fill, s, (f) => progress?.('Thermal history', at(SPAN.thermal, f)));
     lap('thermal');
 
     const mat = s.material, cal = s.calib;
@@ -83,13 +87,14 @@ export class WarpSession {
       kBond[b] = (5 * mat.E * Math.max(fe.bottomArea[b], 0.25 * dx * dx)) / dz;
     }
 
-    progress?.('Warp on the bed', 0);
+    progress?.('Warp on the bed', at(SPAN.onBed, 0));
     const on = assemble(fe, dx, dz, mat.poisson, Eon, eigOn);
     lap('assemble');
-    const bed = solveOnBed(fe, on.A, on.load, capacity, kBond, full ? 8 : 1);
+    const rounds = full ? 8 : 1;
+    const bed = solveOnBed(fe, on.A, on.load, capacity, kBond, rounds, (f) => progress?.('Warp on the bed', at(SPAN.onBed, 0.1 + 0.9 * f)));
     lap('solveOnBed');
 
-    progress?.('Warp after removal', 0);
+    progress?.('Warp after removal', at(SPAN.free, 0));
     const off = assemble(fe, dx, dz, mat.poisson, Eoff, eigOff);
     const uFree = solveFree(fe, off.A, off.load);
     lap('solveFree');

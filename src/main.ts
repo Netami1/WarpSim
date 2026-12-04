@@ -3,7 +3,8 @@ import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFi
 import type { LocalLibrary } from './io/profiles';
 import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
 import { buildLibrary, canPickFolder, forget, permission, pickFolder, recall, remember, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
-import { loadModelFile, placeOnBed } from './io/loadMesh';
+import { loadModelFile, type LoadedModel } from './io/loadMesh';
+import { centreOnPlate, placement, plateMesh, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
 import { SAMPLES } from './io/samples';
 import { defaultParams, setParam } from './sim/optimize';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
@@ -20,8 +21,14 @@ interface State {
   processName: string;
   plate: PlateType;
   settings: SimSettings;
+  /** what gets simulated: the selected plate's parts, in plate coordinates */
   mesh: MeshData | null;
-  rawMesh: MeshData | null;
+  /** every part, on any plate or off them */
+  objects: SceneObject[];
+  /** number of build plates */
+  plates: number;
+  /** the selected plate (0-based) */
+  plateSel: number;
   modelName: string;
   notes: string[];
   result: SimResult | null;
@@ -51,7 +58,7 @@ const st: State = {
   processName: defPrinter.defaultProcess,
   plate: 'textured_pei',
   settings: null as unknown as SimSettings,
-  mesh: null, rawMesh: null, modelName: '', notes: [],
+  mesh: null, objects: [], plates: 1, plateSel: 0, modelName: '', notes: [],
   result: null, stale: false, sens: null, opt: null,
   paramsOn: new Set(),
   tab: 'summary',
@@ -112,9 +119,23 @@ viewer.onHover = (h) => {
   t.style.left = `${h.x + 14}px`;
   t.style.top = `${h.y + 14}px`;
 };
+viewer.onPlateSelect = (i) => { st.plateSel = i; updateBed(); sceneChanged(); };
+viewer.onObjectMoved = (id, x, y) => {
+  const o = st.objects.find((q) => q.id === id);
+  if (o) { o.x = x; o.y = y; }
+  sceneChanged();
+};
+const layout = (): PlateLayout => ({ n: st.plates, w: st.settings.printer.bed[0], d: st.settings.printer.bed[1] });
+let shownLayout: PlateLayout | null = null;
+/** Draws the plates for the current printer; on a new bed size the parts keep their spot on their plate. */
 function updateBed() {
   const p = st.settings.printer;
-  viewer.setBed(p.bed[0], p.bed[1], p.auxFan ? (p.fanDirection === 'both' ? 'both' : p.fanDirection === 'right' ? 'right' : 'left') : 'none');
+  const L = layout();
+  const resized = !!shownLayout && st.objects.length > 0 && (shownLayout.w !== L.w || shownLayout.d !== L.d);
+  if (resized) relayout(st.objects, shownLayout!, L);
+  shownLayout = L;
+  viewer.setPlates(L, st.plateSel, p.auxFan ? (p.fanDirection === 'both' ? 'both' : p.fanDirection === 'right' ? 'right' : 'left') : 'none');
+  if (resized) sceneChanged(true);
 }
 updateBed();
 
@@ -143,6 +164,8 @@ const VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: 'fill', label: 'Walls / infill' },
 ];
 
+const plateCount = (i: number) => { const L = layout(); return st.objects.filter((o) => placement(o, L).plate === i).length; };
+
 function renderViewControls() {
   const r = st.result;
   const host = $('view-controls');
@@ -152,8 +175,21 @@ function renderViewControls() {
     ${r && ['onbed', 'after', 'bed', 'strain'].includes(viewer.mode) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && viewer.mode === 'temp' && snaps.length ? `<label>Print progress <input id="vc-t" type="range" min="0" max="${snaps.length - 1}" step="1" value="${viewer.snapshot}" style="width:180px"> <span id="vc-tv">${fmtTime(snaps[viewer.snapshot]?.t ?? 0)}</span></label>` : ''}
     ${r && viewer.mode !== 'model' ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}
+    ${st.objects.length ? `<label>Plate <select id="vc-plate">${Array.from({ length: st.plates }, (_, i) => `<option value="${i}" ${i === st.plateSel ? 'selected' : ''}>${i + 1}${plateCount(i) ? ` · ${plateCount(i)} part${plateCount(i) === 1 ? '' : 's'}` : ' · empty'}</option>`).join('')}</select></label>
+    <button id="vc-addplate" class="link" title="Add an empty build plate">Add plate</button>` : ''}
     <button id="vc-below" class="link" title="Look at the underside through the plate">View from below</button>`;
   $('vc-below').onclick = () => viewer.viewFromBelow();
+  const ps = document.getElementById('vc-plate') as HTMLSelectElement | null;
+  if (ps) ps.onchange = () => { if (st.busy) { ps.value = String(st.plateSel); return; } st.plateSel = +ps.value; updateBed(); sceneChanged(true); };
+  const ap = document.getElementById('vc-addplate');
+  if (ap) ap.onclick = () => {
+    if (st.busy) return;
+    const before = layout();
+    st.plates++;
+    relayout(st.objects, before, layout()); // a new column can move the plates
+    st.plateSel = st.plates - 1;
+    updateBed(); sceneChanged(); viewer.frameSelected();
+  };
   $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; viewer.refresh(); renderViewControls(); };
   const ex = document.getElementById('vc-ex') as HTMLInputElement | null;
   if (ex) ex.oninput = () => { viewer.exaggeration = +ex.value; $('vc-exv').textContent = `×${ex.value}`; viewer.refresh(); };
@@ -196,16 +232,28 @@ function cancel() {
   pending.clear();
   startWorker();
 }
-function showProgress(stage: string, f: number) {
-  $('progress').hidden = false;
+/** The busy overlay in the middle of the viewport: a ring filling up, the percentage and the stage. */
+let shownFraction = 0;
+function showProgress(stage: string, f: number | null, cancellable = true) {
+  const el = $('progress');
+  if (el.hidden) shownFraction = 0;
+  if (f !== null) f = shownFraction = Math.max(shownFraction, f); // one overall figure, only ever forward
+  el.hidden = false;
+  el.classList.toggle('indeterminate', f === null);
   $('progress-label').textContent = stage;
-  $('progress-fill').style.width = `${Math.round(f * 100)}%`;
+  $('progress-pct').textContent = f === null ? '' : `${Math.round(f * 100)}%`;
+  $('progress-arc').style.strokeDashoffset = f === null ? '' : String(326.73 * (1 - Math.max(0, Math.min(1, f))));
+  $('btn-cancel').hidden = !cancellable;
 }
+function hideProgress() { $('progress').hidden = true; }
 function setBusy(b: boolean) {
   st.busy = b;
   for (const id of ['btn-sim', 'btn-sens', 'btn-opt']) ($(id) as HTMLButtonElement).disabled = b || !st.mesh;
-  $('progress').hidden = !b;
+  viewer.setBusy(b);
+  if (!b) hideProgress();
 }
+/** Lets the browser paint (the overlay) before a long synchronous step. */
+const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 $('btn-cancel').onclick = () => { cancel(); setBusy(false); };
 
 async function simulate() {
@@ -269,24 +317,55 @@ setBusy(false);
 // ------------------------------------------------------------------ model loading
 
 async function loadFile(file: File) {
+  if (st.busy) return;
+  showProgress(`Loading ${file.name}`, null, false);
+  viewer.setBusy(true);
   try {
+    await nextFrame();
     const lm = await loadModelFile(file);
     st.notes = [...lm.notes];
     if (lm.bambuConfig) applyBambuConfig(lm.bambuConfig, false);
-    setMesh(lm.mesh, lm.name);
+    setScene(lm);
   } catch (e) {
     alert(`Could not load ${file.name}: ${(e as Error).message}`);
-  }
+  } finally { viewer.setBusy(false); if (!st.busy) hideProgress(); }
 }
+let nextObjectId = 1;
+/** One part, centred on the first plate (samples). */
 function setMesh(m: MeshData, name: string) {
-  st.rawMesh = m;
-  st.modelName = name;
-  st.mesh = placeOnBed(m, st.settings.printer.bed);
+  setScene({ name, parts: [{ name, mesh: m }], plates: 1 });
+}
+/** Replaces everything on the plates with a loaded file's parts. */
+function setScene(lm: Pick<LoadedModel, 'name' | 'parts' | 'plates' | 'layoutBed'>) {
+  st.modelName = lm.name;
+  st.plates = Math.max(1, lm.plates);
+  const L = layout();
+  const objs = lm.parts.map((p) => toObject(p.mesh, nextObjectId++, p.name));
+  if (lm.layoutBed) {
+    // a Bambu Studio project: parts are where the project put them, on its plates
+    const b = lm.layoutBed;
+    for (const o of objs) { o.x -= b.x0; o.y -= b.y0; }
+    relayout(objs, { n: st.plates, w: b.w, d: b.d }, L);
+    // parts the project assigns to a plate but that are not over it (unknown bed): centre them there
+    lm.parts.forEach((p, i) => {
+      if (p.plate !== undefined && p.plate < st.plates && placement(objs[i], L).plate !== p.plate) centreOnPlate([objs[i]], p.plate, L);
+    });
+  } else centreOnPlate(objs, 0, L);
+  st.objects = objs;
+  st.plateSel = Math.max(0, lm.parts.length ? Math.min(...objs.map((o) => placement(o, L).plate).filter((x) => x >= 0), st.plates - 1) : 0);
+  if (!Number.isFinite(st.plateSel)) st.plateSel = 0;
+  $('drop-hint').hidden = true;
+  updateBed();
+  sceneChanged(true);
+}
+/** After parts moved or another plate was selected: rebuild what gets simulated; old results no longer apply. */
+function sceneChanged(reframe = false) {
+  st.mesh = plateMesh(st.objects, st.plateSel, layout());
   st.result = null; st.sens = null; st.opt = null; st.stale = false;
   viewer.mode = 'model';
   viewer.setResult(null);
-  viewer.setModel(st.mesh);
-  $('drop-hint').hidden = true;
+  viewer.setObjects(st.objects);
+  if (reframe) viewer.frameSelected();
   renderSidebar();
   renderViewControls();
   renderMetrics();
@@ -322,7 +401,6 @@ function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
   st.paramsOn = new Set(defaultParams(st.settings).map((p) => p.key));
   st.notes.push(`Imported from Bambu Studio: ${imp.summary.slice(0, 14).join(', ')}${imp.summary.length > 14 ? '…' : ''}`);
   updateBed();
-  if (st.rawMesh) st.mesh = placeOnBed(st.rawMesh, st.settings.printer.bed);
   if (announce) { renderSidebar(); markStale(); }
 }
 
@@ -358,19 +436,16 @@ async function useLocalPresets(lib: LocalLibrary, meta: Pick<ScanResult, 'folder
 }
 function applyPresetChange(printerChanged: boolean) {
   rebuildSettings();
-  updateBed();
-  if (printerChanged && st.rawMesh) {
-    st.mesh = placeOnBed(st.rawMesh, st.settings.printer.bed);
-    viewer.setModel(st.mesh); st.result = null; viewer.setResult(null); viewer.mode = 'model'; renderViewControls(); renderMetrics();
-  }
+  if (printerChanged) updateBed();
   renderSidebar();
 }
 async function withProgress(fn: (p: (f: number) => void) => Promise<void>) {
   const label = readingLabel();
-  showProgress(label, 0);
-  try { await fn((f) => showProgress(label, f)); }
+  if (st.busy) return;
+  showProgress(label, 0, false);
+  try { await fn((f) => showProgress(label, f, false)); }
   catch (e) { st.localMsg = (e as Error).message; renderSidebar(); }
-  finally { $('progress').hidden = !st.busy; }
+  finally { if (!st.busy) hideProgress(); }
 }
 /** Auto-find: the local server reads the slicer folder. */
 async function loadFromServer() {
@@ -626,6 +701,7 @@ function renderSidebar() {
       <input id="file-cfg" type="file" accept=".json,.3mf,.config" hidden>
     </div>
     ${st.modelName ? `<div class="note"><b>${st.modelName}</b>${modelSize()}</div>` : '<div class="note">STL, 3MF (Bambu projects bring their settings), OBJ or PLY, in millimetres.</div>'}
+    ${plateNotes()}
     ${st.notes.map((n) => `<div class="note">${n}</div>`).join('')}`);
   sb.appendChild(model);
   ($('btn-open') as HTMLButtonElement).onclick = () => $('file-model').click();
@@ -656,7 +732,6 @@ function renderSidebar() {
         }
         validateSelection();
         rebuildSettings(); updateBed();
-        if (st.rawMesh) { st.mesh = placeOnBed(st.rawMesh, st.settings.printer.bed); viewer.setModel(st.mesh); st.result = null; viewer.setResult(null); viewer.mode = 'model'; renderViewControls(); }
       },
     },
     {
@@ -760,6 +835,23 @@ function plateHint() {
   const key = PLATES.find((p) => p.id === st.plate)!.key;
   if (f && !((f[key] as number) > 0)) return 'This filament profile does not support this plate (bed temperature 0); using the textured PEI temperature.';
   return undefined;
+}
+/** Which parts get simulated, and any that stick out past a plate or sit off the plates. */
+function plateNotes() {
+  if (!st.objects.length) return '';
+  const L = layout();
+  const pl = st.objects.map((o) => ({ o, ...placement(o, L) }));
+  const here = pl.filter((p) => p.plate === st.plateSel);
+  const out: string[] = [];
+  const parts = (n: number) => `${n} part${n === 1 ? '' : 's'}`;
+  if (st.plates > 1 || pl.length > 1) out.push(`<div class="note">Plate ${st.plateSel + 1}${st.plates > 1 ? ` of ${st.plates}` : ''}: ${parts(here.length)} simulated together.</div>`);
+  if (!here.length) out.push('<div class="note warn">This plate is empty: drag parts onto it, or click another plate.</div>');
+  const edge = here.filter((p) => !p.inside);
+  if (edge.length) out.push(`<div class="note warn">⚠ ${edge.map((p) => p.o.name).slice(0, 3).join(', ')}${edge.length > 3 ? '…' : ''} ${edge.length === 1 ? 'sticks' : 'stick'} out past the plate edge (shown in amber). Bambu Studio would not slice this plate.</div>`);
+  const off = pl.filter((p) => p.plate < 0).length;
+  if (off) out.push(`<div class="note">${parts(off)} off the plates, not simulated.</div>`);
+  out.push(`<div class="note">Drag a part to move it${st.plates > 1 ? '; click a plate to select it' : ''}.</div>`);
+  return out.join('');
 }
 function modelSize() {
   if (!st.mesh) return '';

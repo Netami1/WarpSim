@@ -60,10 +60,20 @@ input[type='range'] { padding: 0; }
 .brand { font-weight: 650; font-size: 15px; }
 .brand .tag { font-weight: 400; color: var(--text-secondary); font-size: 12px; margin-left: 6px; }
 .actions { display: flex; gap: 8px; }
-.progress { display: flex; align-items: center; gap: 10px; margin-left: auto; min-width: 320px; }
-.progress-label { color: var(--text-secondary); white-space: nowrap; }
-.progress-track { flex: 1; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
-.progress-fill { height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
+/* busy overlay: centred in the viewport while simulating or reading files */
+.busy { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 5;
+  background: color-mix(in srgb, var(--viewport-bg) 70%, transparent); backdrop-filter: blur(2px); }
+.busy[hidden] { display: none; }
+.busy-card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.busy-ring { width: 132px; height: 132px; transform: rotate(-90deg); }
+.busy-ring circle { fill: none; stroke-width: 8; }
+.busy-track { stroke: var(--surface-2); }
+.busy-arc { stroke: var(--accent); stroke-linecap: round; stroke-dasharray: 326.73; stroke-dashoffset: 326.73; transition: stroke-dashoffset 0.2s; }
+.busy.indeterminate .busy-arc { stroke-dashoffset: 245; transform-origin: 60px 60px; animation: busy-spin 1s linear infinite; }
+@keyframes busy-spin { to { transform: rotate(360deg); } }
+.busy-pct { position: absolute; top: 0; height: 132px; display: flex; align-items: center; font-size: 28px; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.busy-label { color: var(--text-secondary); font-size: 14px; max-width: 320px; text-align: center; }
+@media (prefers-reduced-motion: reduce) { .busy.indeterminate .busy-arc { animation-duration: 3s; } }
 
 .layout { display: grid; grid-template-columns: 340px 1fr; height: calc(100% - 48px); }
 .sidebar { overflow-y: auto; border-right: 1px solid var(--border); background: var(--surface-1); padding: 8px 0 40px; }

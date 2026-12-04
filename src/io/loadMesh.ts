@@ -4,9 +4,24 @@ import type { MeshData } from '../sim/types';
 // Mesh loaders: STL (binary/ASCII), OBJ, PLY (ASCII / binary little-endian), 3MF (incl. Bambu
 // projects with component files and Metadata/project_settings.config).
 
+export interface LoadedPart {
+  name: string;
+  /** in the file's coordinates */
+  mesh: MeshData;
+  /** the Bambu Studio plate it is on (0-based), if the file says */
+  plate?: number;
+}
+
 export interface LoadedModel {
+  /** all parts together */
   mesh: MeshData;
   name: string;
+  /** the separate parts (build items) */
+  parts: LoadedPart[];
+  /** number of build plates in a Bambu Studio project (1 otherwise) */
+  plates: number;
+  /** the bed the project was laid out on: printable area origin and size */
+  layoutBed?: { x0: number; y0: number; w: number; d: number };
   /** Bambu project settings found inside a 3MF, if any */
   bambuConfig?: Record<string, unknown>;
   notes: string[];
@@ -16,9 +31,10 @@ export async function loadModelFile(file: File): Promise<LoadedModel> {
   const buf = new Uint8Array(await file.arrayBuffer());
   const ext = file.name.toLowerCase().split('.').pop() ?? '';
   let res: LoadedModel;
-  if (ext === 'stl') res = { mesh: parseSTL(buf), name: file.name, notes: [] };
-  else if (ext === 'obj') res = { mesh: parseOBJ(strFromU8(buf)), name: file.name, notes: [] };
-  else if (ext === 'ply') res = { mesh: parsePLY(buf), name: file.name, notes: [] };
+  const one = (mesh: MeshData): LoadedModel => ({ mesh, name: file.name, parts: [{ name: file.name, mesh }], plates: 1, notes: [] });
+  if (ext === 'stl') res = one(parseSTL(buf));
+  else if (ext === 'obj') res = one(parseOBJ(strFromU8(buf)));
+  else if (ext === 'ply') res = one(parsePLY(buf));
   else if (ext === '3mf') res = parse3MF(buf, file.name);
   else throw new Error(`Unsupported file type .${ext} (use STL, 3MF, OBJ or PLY)`);
   if (!res.mesh.indices.length) throw new Error('No triangles found in the file.');
@@ -193,8 +209,8 @@ export function parse3MF(buf: Uint8Array, name: string): LoadedModel {
     }
     return docs.get(p)!;
   };
-  const pos: number[] = [];
-  const idx: number[] = [];
+  let pos: number[] = [];
+  let idx: number[] = [];
 
   const emitObject = (path: string, id: string, m: Mat, depth: number) => {
     if (depth > 8) return;
@@ -218,20 +234,58 @@ export function parse3MF(buf: Uint8Array, name: string): LoadedModel {
     }
   };
 
+  // Bambu Studio: part names and which plate each part (object id + instance number) is on
+  const names = new Map<string, string>();
+  const plateOf = new Map<string, number>();
+  let plates = 1;
+  const ms = get('Metadata/model_settings.config');
+  if (ms) {
+    const md = parser.parseFromString(ms, 'application/xml');
+    const meta = (el: Element, key: string) => Array.from(el.children).find((c) => c.tagName === 'metadata' && c.getAttribute('key') === key)?.getAttribute('value') ?? undefined;
+    for (const o of Array.from(md.getElementsByTagName('object'))) { const n = meta(o, 'name'); if (n && o.getAttribute('id')) names.set(o.getAttribute('id')!, n); }
+    const pl = Array.from(md.getElementsByTagName('plate'));
+    if (pl.length) plates = pl.length;
+    pl.forEach((p, i) => {
+      const id = +(meta(p, 'plater_id') ?? i + 1) - 1;
+      for (const mi of Array.from(p.getElementsByTagName('model_instance'))) plateOf.set(`${meta(mi, 'object_id')}#${meta(mi, 'instance_id') ?? 0}`, id);
+    });
+  }
+
+  const parts: LoadedPart[] = [];
+  const allPos: number[] = [], allIdx: number[] = [];
   const root = doc(rootPath);
   const items = Array.from(root.getElementsByTagName('item'));
+  const seen = new Map<string, number>();
   for (const it of items) {
+    const oid = it.getAttribute('objectid')!;
+    const inst = seen.get(oid) ?? 0;
+    seen.set(oid, inst + 1);
     if (it.getAttribute('printable') === '0') continue;
-    emitObject(rootPath, it.getAttribute('objectid')!, parseTransform(it.getAttribute('transform')), 0);
+    pos = []; idx = [];
+    emitObject(rootPath, oid, parseTransform(it.getAttribute('transform')), 0);
+    if (!idx.length) continue;
+    const base = allPos.length / 3;
+    for (const v of pos) allPos.push(v);
+    for (const k of idx) allIdx.push(k + base);
+    parts.push({ name: names.get(oid) ?? `Part ${parts.length + 1}`, mesh: { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, plate: plateOf.get(`${oid}#${inst}`) });
   }
-  if (items.length > 1) notes.push(`${items.length} objects loaded from the 3MF; they are simulated as one print.`);
+  if (plates > 1) notes.push(`${parts.length} parts on ${plates} plates. Only the selected plate is simulated: click a plate to select it.`);
+  else if (parts.length > 1) notes.push(`${parts.length} parts, simulated together as one print. Drag them to move them.`);
 
   let bambuConfig: Record<string, unknown> | undefined;
   const cfg = get('Metadata/project_settings.config');
   if (cfg) {
     try { bambuConfig = JSON.parse(cfg); notes.push('Bambu Studio project settings found and applied.'); } catch { notes.push('Could not parse project_settings.config.'); }
   }
-  return { mesh: { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, name, bambuConfig, notes };
+  let layoutBed: LoadedModel['layoutBed'];
+  const area = bambuConfig?.printable_area;
+  if (Array.isArray(area) && area.length >= 3) {
+    const pts = area.map((s) => String(s).split('x').map(Number));
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0, d = Math.max(...ys) - y0;
+    if (w > 0 && d > 0) layoutBed = { x0, y0, w, d };
+  }
+  return { mesh: { positions: Float32Array.from(allPos), indices: Uint32Array.from(allIdx) }, name, parts, plates, layoutBed, bambuConfig, notes };
 }
 
 /** Put the mesh on the bed (min z = 0) and centre it on the plate. */

@@ -14,11 +14,6 @@
         <button id="btn-sens">Sensitivity</button>
         <button id="btn-opt">Optimize</button>
       </div>
-      <div class="progress" id="progress" hidden>
-        <div class="progress-label" id="progress-label"></div>
-        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
-        <button id="btn-cancel" class="link">Cancel</button>
-      </div>
     </header>
     <main class="layout">
       <aside class="sidebar" id="sidebar"></aside>
@@ -28,6 +23,17 @@
           <div class="view-controls" id="view-controls"></div>
           <div class="legend" id="legend" hidden></div>
           <div class="tooltip" id="tooltip" hidden></div>
+          <div class="busy" id="progress" hidden role="status" aria-live="polite">
+            <div class="busy-card">
+              <svg class="busy-ring" viewBox="0 0 120 120" aria-hidden="true">
+                <circle class="busy-track" cx="60" cy="60" r="52"></circle>
+                <circle class="busy-arc" id="progress-arc" cx="60" cy="60" r="52"></circle>
+              </svg>
+              <div class="busy-pct" id="progress-pct">0%</div>
+              <div class="busy-label" id="progress-label"></div>
+              <button id="btn-cancel" class="link">Cancel</button>
+            </div>
+          </div>
         </div>
         <div class="results" id="results">
           <div class="metrics" id="metrics"><p class="muted">Load a model (or pick a sample), choose your printer and filament, then press <b>Simulate</b>.</p></div>

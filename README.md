@@ -16,6 +16,17 @@ npm run build      # static site in dist/
 npm run profiles   # regenerate the built-in presets (src/data/bambu-presets.json) from a local Bambu Studio install
 ```
 
+## Plates and parts
+
+Like Bambu Studio, WarpSim shows every plate of a project 3MF: plates in a grid of ceil(√n) columns,
+one plate size plus 20% apart (`src/io/plates.ts`). Parts keep the plate and position the project gave
+them. Drag a part to move it anywhere, onto another plate or off the plates. Click a plate, or use
+the *Plate* menu, to select it. Only the selected plate is simulated, with all its parts together, as
+one print. Parts that stick out past a plate edge show in amber. A part belongs to the plate under
+its centre. *Add plate* adds an empty plate. Moving parts or switching plates clears the results.
+While a simulation runs, the parts are hidden and the viewport shows one overall progress ring.
+Deformed views rest the part on the bed: the lowest point is at z = 0 at any exaggeration.
+
 ## Using your own slicer presets (Bambu Studio or OrcaSlicer)
 
 Under *Printer & profile*, set **Presets from** to Bambu Studio or OrcaSlicer.
@@ -103,7 +114,7 @@ penalty (P1P vs X1C) is also smaller than real-world experience suggests.
 - Bed-held state assumes new layers attach to an undeformed substrate. An incremental
   element-birth solve would capture curl that accumulates during tall prints.
 - Peel uses a stress criterion averaged over a fixed length, not a fracture-energy model.
-- No supports, no per-object multi-plate handling (all 3MF build items are simulated as one print).
+- No supports. Parts can be moved but not rotated or scaled.
 - Fan airflow is a direction-weighted heat-transfer coefficient, not CFD.
 - Bambu profile values in `src/data/bambu-presets.json` are extracted from the local Bambu Studio
   install (settings only, inheritance resolved, `src/io/profiles.ts`). Per-extruder / nozzle-variant

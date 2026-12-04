@@ -172,7 +172,7 @@ export interface BedSolve {
  * Bonds over capacity release; released nodes may still push against the bed (contact).
  * With maxRounds = 1 only the fully bonded state is solved.
  */
-export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8): BedSolve {
+export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8, onRound?: (f: number) => void): BedSolve {
   const nb = fe.bottom.length;
   const state = new Uint8Array(nb).fill(1); // 1 bonded, 2 free, 3 free-in-contact
   const hood = peelNeighbourhoods(fe, Math.max(PEEL_LENGTH, 1.01 * fe.spacing[0]));
@@ -183,6 +183,7 @@ export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Fl
   let iter = 0;
   let runaway = false;
   for (; iter < maxRounds; iter++) {
+    onRound?.(iter / maxRounds);
     A.val.set(base);
     for (let b = 0; b < nb; b++) {
       const node = fe.bottom[b];

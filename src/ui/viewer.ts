@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { MeshData, SimResult } from '../sim/types';
+import { placement, plateOrigin, type PlateLayout, type SceneObject } from '../io/plates';
+import type { SimResult } from '../sim/types';
 
 export type ViewMode = 'model' | 'onbed' | 'after' | 'temp' | 'strain' | 'bed' | 'fill';
 
@@ -9,6 +10,23 @@ const BLUE = ['#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', 
 const ORANGE = ['#fde5d6', '#fbc4a3', '#f8a271', '#f47230', '#d45a1c', '#a84410', '#7a300a'];
 export const STATUS = { good: '#0aac23', warning: '#fbb315', critical: '#dc3c3d' };
 const NEUTRAL = '#b8bcc2';
+const PART = 0xa9b0ba, PART_OTHER = 0x7d838c;
+
+/** A plate number lying on the plate's front-left corner, like Bambu Studio's. */
+function plateLabel(n: number, selected: boolean, ox: number, oy: number, size: number) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  g.fillStyle = selected ? '#6aabf1' : 'rgba(200,205,212,0.85)';
+  g.beginPath(); g.roundRect(8, 8, 112, 112, 22); g.fill();
+  g.fillStyle = selected ? '#0e1116' : '#23262b';
+  g.font = 'bold 72px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(String(n), 64, 70);
+  const s = Math.max(14, size * 0.07);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(s, s), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+  m.position.set(ox - s * 0.7, oy + s * 0.6, 0.1);
+  return m;
+}
 
 function ramp(stops: string[]) {
   const cols = stops.map((s) => new THREE.Color(s));
@@ -50,7 +68,21 @@ export class Viewer {
   controls: OrbitControls;
   private bedGroup = new THREE.Group();
   private plateMat = new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.9, metalness: 0.1, transparent: true, opacity: 0.92 });
-  private modelMesh: THREE.Mesh | null = null;
+  private plateSelMat = new THREE.MeshStandardMaterial({ color: 0x4a4f57, roughness: 0.9, metalness: 0.1, transparent: true, opacity: 0.92 });
+  private plateMeshes: THREE.Mesh[] = [];
+  private layout: PlateLayout = { n: 1, w: 256, d: 256 };
+  /** the selected plate: the one simulated, where results are drawn */
+  selectedPlate = 0;
+  private objGroup = new THREE.Group();
+  private objMeshes = new Map<number, THREE.Mesh>();
+  private objects: SceneObject[] = [];
+  /** results are in the selected plate's coordinates */
+  private resultGroup = new THREE.Group();
+  private drag: { id: number; off: THREE.Vector2; moved: boolean } | null = null;
+  private down: { x: number; y: number } | null = null;
+  private busy = false;
+  onPlateSelect: (i: number) => void = () => {};
+  onObjectMoved: (id: number, x: number, y: number) => void = () => {};
   private surface: THREE.Mesh | null = null;
   private surfaceInfo: { triVoxel: Int32Array; vertVal: Float32Array; triVal: Float32Array; label: string; unit: string; digits: number } | null = null;
   private result: SimResult | null = null;
@@ -80,7 +112,7 @@ export class Viewer {
     const dir2 = new THREE.DirectionalLight(0xffffff, 0.5);
     dir2.position.set(1, 0.6, 0.3);
     this.scene.add(dir2);
-    this.scene.add(this.bedGroup);
+    this.scene.add(this.bedGroup, this.objGroup, this.resultGroup);
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
     const loop = () => {
@@ -90,8 +122,65 @@ export class Viewer {
       requestAnimationFrame(loop);
     };
     loop();
-    this.renderer.domElement.addEventListener('pointermove', (e) => this.hover(e));
-    this.renderer.domElement.addEventListener('pointerleave', () => this.onHover(null));
+    const cv = this.renderer.domElement;
+    // capture phase: runs before OrbitControls, so grabbing a part does not also orbit
+    cv.addEventListener('pointerdown', (e) => this.pointerDown(e), { capture: true });
+    cv.addEventListener('pointermove', (e) => { if (this.drag) this.dragMove(e); else this.hover(e); });
+    cv.addEventListener('pointerup', (e) => this.pointerUp(e));
+    cv.addEventListener('pointerleave', () => this.onHover(null));
+  }
+
+  private ray(e: PointerEvent) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.raycaster.setFromCamera(new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), this.camera);
+    return this.raycaster;
+  }
+  private bedPoint(e: PointerEvent) {
+    return this.ray(e).ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
+  }
+  private pickObject(e: PointerEvent): number | null {
+    if (this.mode !== 'model' || this.busy) return null;
+    const hit = this.ray(e).intersectObjects([...this.objMeshes.values()], false)[0];
+    return hit ? (hit.object.userData.id as number) : null;
+  }
+  private pointerDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    this.down = { x: e.clientX, y: e.clientY };
+    const id = this.pickObject(e);
+    const p = id !== null ? this.bedPoint(e) : null;
+    if (id === null || !p) return;
+    const m = this.objMeshes.get(id)!;
+    this.drag = { id, off: new THREE.Vector2(m.position.x - p.x, m.position.y - p.y), moved: false };
+    this.controls.enabled = false;
+    this.renderer.domElement.setPointerCapture(e.pointerId);
+    this.renderer.domElement.style.cursor = 'grabbing';
+    e.stopImmediatePropagation();
+  }
+  private dragMove(e: PointerEvent) {
+    const d = this.drag!, p = this.bedPoint(e);
+    if (!p) return;
+    const m = this.objMeshes.get(d.id)!;
+    m.position.set(p.x + d.off.x, p.y + d.off.y, 0);
+    d.moved = true;
+    const o = this.objects.find((x) => x.id === d.id);
+    if (o) { o.x = m.position.x; o.y = m.position.y; this.tintObjects(); }
+  }
+  private pointerUp(e: PointerEvent) {
+    const d = this.drag;
+    const click = this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 5;
+    this.down = null;
+    if (d) {
+      this.drag = null;
+      this.controls.enabled = true;
+      this.renderer.domElement.style.cursor = '';
+      const m = this.objMeshes.get(d.id)!;
+      if (d.moved) this.onObjectMoved(d.id, m.position.x, m.position.y);
+      else if (click) { const pl = placement(this.objects.find((x) => x.id === d.id)!, this.layout).plate; if (pl >= 0 && pl !== this.selectedPlate) this.onPlateSelect(pl); }
+      return;
+    }
+    if (!click || this.busy) return;
+    const hit = this.ray(e).intersectObjects(this.plateMeshes, false)[0];
+    if (hit && hit.object.userData.plate !== this.selectedPlate) this.onPlateSelect(hit.object.userData.plate as number);
   }
 
   private resize() {
@@ -112,9 +201,8 @@ export class Viewer {
     const elev = Math.asin(Math.max(-1, Math.min(1, v.z))); // radians above the bed plane
     const f = Math.min(1, Math.max(0, (elev + 0.05) / 0.12)); // 0 below, 1 above
     const op = 0.12 + (0.92 - 0.12) * f;
-    if (Math.abs(this.plateMat.opacity - op) > 1e-3) {
-      this.plateMat.opacity = op;
-      this.plateMat.depthWrite = op > 0.9;
+    for (const m of [this.plateMat, this.plateSelMat]) {
+      if (Math.abs(m.opacity - op) > 1e-3) { m.opacity = op; m.depthWrite = op > 0.9; }
     }
   }
 
@@ -126,40 +214,98 @@ export class Viewer {
     this.controls.update();
   }
 
-  setBed(w: number, d: number, auxSide: 'left' | 'right' | 'both' | 'none') {
+  /** Draws the build plates (Bambu Studio layout) with the selected one highlighted. */
+  setPlates(L: PlateLayout, selected: number, auxSide: 'left' | 'right' | 'both' | 'none') {
+    this.layout = { ...L };
+    this.selectedPlate = selected;
     this.bedGroup.clear();
-    const plate = new THREE.Mesh(new THREE.BoxGeometry(w, d, 2), this.plateMat);
-    plate.position.set(w / 2, d / 2, -1.05);
-    plate.renderOrder = 2; // after the (opaque) part, so the part shows through it
-    this.bedGroup.add(plate);
-    const grid = new THREE.GridHelper(Math.max(w, d), Math.round(Math.max(w, d) / 10), 0x6a6f78, 0x50545b);
-    grid.rotation.x = Math.PI / 2;
-    grid.position.set(w / 2, d / 2, 0.02);
-    (grid.material as THREE.Material).transparent = true;
-    (grid.material as THREE.Material).opacity = 0.5;
-    grid.renderOrder = 3;
-    this.bedGroup.add(grid);
-    // aux fan position marker
-    const mk = (x: number, dirX: number) => {
-      const arrow = new THREE.ArrowHelper(new THREE.Vector3(dirX, 0, 0), new THREE.Vector3(x, d / 2, 40), 40, 0x8a8f98, 10, 8);
-      this.bedGroup.add(arrow);
-    };
-    if (auxSide === 'left' || auxSide === 'both') mk(-50, 1);
-    if (auxSide === 'right' || auxSide === 'both') mk(w + 50, -1);
+    this.plateMeshes = [];
+    const { w, d } = L;
+    for (let i = 0; i < L.n; i++) {
+      const [ox, oy] = plateOrigin(i, L);
+      const sel = i === selected;
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(w, d, 2), sel ? this.plateSelMat : this.plateMat);
+      plate.position.set(ox + w / 2, oy + d / 2, -1.05);
+      plate.renderOrder = 2; // after the (opaque) part, so the part shows through it
+      plate.userData.plate = i;
+      this.bedGroup.add(plate);
+      this.plateMeshes.push(plate);
+      const grid = new THREE.GridHelper(Math.max(w, d), Math.round(Math.max(w, d) / 10), 0x6a6f78, 0x50545b);
+      grid.rotation.x = Math.PI / 2;
+      grid.position.set(ox + w / 2, oy + d / 2, 0.02);
+      grid.scale.set(w / Math.max(w, d), 1, d / Math.max(w, d));
+      (grid.material as THREE.Material).transparent = true;
+      (grid.material as THREE.Material).opacity = sel ? 0.55 : 0.3;
+      grid.renderOrder = 3;
+      this.bedGroup.add(grid);
+      if (sel && L.n > 1) {
+        const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(w, d)), new THREE.LineBasicMaterial({ color: 0x6aabf1 }));
+        edge.position.set(ox + w / 2, oy + d / 2, 0.05);
+        this.bedGroup.add(edge);
+      }
+      if (L.n > 1) this.bedGroup.add(plateLabel(i + 1, sel, ox, oy, Math.min(w, d)));
+    }
+    // aux fan position marker, at the selected plate
+    const [sx, sy] = plateOrigin(selected, L);
+    const mk = (x: number, dirX: number) => this.bedGroup.add(new THREE.ArrowHelper(new THREE.Vector3(dirX, 0, 0), new THREE.Vector3(x, sy + d / 2, 40), 40, 0x8a8f98, 10, 8));
+    if (auxSide === 'left' || auxSide === 'both') mk(sx - 50, 1);
+    if (auxSide === 'right' || auxSide === 'both') mk(sx + w + 50, -1);
+    this.resultGroup.position.set(sx, sy, 0);
+    this.tintObjects();
   }
 
-  setModel(mesh: MeshData | null) {
-    if (this.modelMesh) { this.scene.remove(this.modelMesh); this.modelMesh.geometry.dispose(); this.modelMesh = null; }
-    if (!mesh) return;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
-    g.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
-    g.computeVertexNormals();
-    this.modelMesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xa9b0ba, roughness: 0.65, metalness: 0.05, transparent: true, opacity: 1, side: THREE.DoubleSide }));
-    this.scene.add(this.modelMesh);
-    g.computeBoundingBox();
-    this.frame(g.boundingBox!);
+  /** The parts, each its own mesh so it can be dragged. */
+  setObjects(objs: SceneObject[]) {
+    this.objects = objs;
+    const keep = new Set(objs.map((o) => o.id));
+    for (const [id, m] of this.objMeshes) if (!keep.has(id)) { this.objGroup.remove(m); m.geometry.dispose(); this.objMeshes.delete(id); }
+    for (const o of objs) {
+      let m = this.objMeshes.get(o.id);
+      if (!m || m.userData.mesh !== o.mesh) {
+        if (m) { this.objGroup.remove(m); m.geometry.dispose(); }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(o.mesh.positions, 3));
+        g.setIndex(new THREE.BufferAttribute(o.mesh.indices, 1));
+        g.computeVertexNormals();
+        m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: PART, roughness: 0.65, metalness: 0.05, transparent: true, opacity: 1, side: THREE.DoubleSide }));
+        m.userData = { id: o.id, mesh: o.mesh };
+        this.objGroup.add(m);
+        this.objMeshes.set(o.id, m);
+      }
+      m.position.set(o.x, o.y, 0);
+    }
+    this.tintObjects();
     this.refresh();
+  }
+
+  /** Parts across a plate edge or off every plate show in the warning colour. */
+  private tintObjects() {
+    for (const o of this.objects) {
+      const m = this.objMeshes.get(o.id);
+      if (!m) continue;
+      const p = placement(o, this.layout);
+      (m.material as THREE.MeshStandardMaterial).color.set(!p.inside ? STATUS.warning : p.plate === this.selectedPlate ? PART : PART_OTHER);
+    }
+  }
+
+  /** Frames the selected plate's parts, or the plate when it is empty. */
+  frameSelected() {
+    const [ox, oy] = plateOrigin(this.selectedPlate, this.layout);
+    const box = new THREE.Box3();
+    for (const o of this.objects) {
+      if (placement(o, this.layout).plate !== this.selectedPlate) continue;
+      box.expandByPoint(new THREE.Vector3(o.x - o.half[0], o.y - o.half[1], 0)).expandByPoint(new THREE.Vector3(o.x + o.half[0], o.y + o.half[1], o.height));
+    }
+    if (box.isEmpty()) box.set(new THREE.Vector3(ox, oy, 0), new THREE.Vector3(ox + this.layout.w, oy + this.layout.d, 20));
+    this.frame(box);
+  }
+
+  /** While a simulation runs the parts and results are hidden (the page shows progress instead). */
+  setBusy(b: boolean) {
+    this.busy = b;
+    this.objGroup.visible = !b;
+    this.resultGroup.visible = !b;
+    if (b) this.onHover(null);
   }
 
   frame(box: THREE.Box3) {
@@ -187,12 +333,12 @@ export class Viewer {
   }
 
   refresh() {
-    if (this.surface) { this.scene.remove(this.surface); this.surface.geometry.dispose(); this.surface = null; this.surfaceInfo = null; }
+    if (this.surface) { this.resultGroup.remove(this.surface); this.surface.geometry.dispose(); this.surface = null; this.surfaceInfo = null; }
     const r = this.result;
-    if (this.modelMesh) {
-      const m = this.modelMesh.material as THREE.MeshStandardMaterial;
-      const ghost = !!r && this.mode !== 'model';
-      this.modelMesh.visible = this.mode === 'model' || (this.showModel && ghost);
+    const ghost = !!r && this.mode !== 'model';
+    this.objGroup.visible = !this.busy && (this.mode === 'model' || (this.showModel && ghost));
+    for (const mesh of this.objMeshes.values()) {
+      const m = mesh.material as THREE.MeshStandardMaterial;
       m.opacity = ghost ? 0.18 : 1;
       m.depthWrite = !ghost;
       m.needsUpdate = true;
@@ -302,22 +448,26 @@ export class Viewer {
         }
       }
     }
+    // a deformed shape rests on the bed: shift it so its lowest point is at z = 0, whatever the exaggeration
+    if (disp) {
+      let minZ = Infinity;
+      for (let i = 2; i < pos.length; i += 3) if (pos[i] < minZ) minZ = pos[i];
+      if (Number.isFinite(minZ) && minZ !== 0) for (let i = 2; i < pos.length; i += 3) pos[i] -= minZ;
+    }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     geo.computeVertexNormals();
     this.surface = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: 1 }));
-    this.scene.add(this.surface);
+    this.resultGroup.add(this.surface);
     this.surfaceInfo = { triVoxel: Int32Array.from(triVox), vertVal: Float32Array.from(vertVal), triVal: Float32Array.from(triVal), label, unit, digits };
     this.onLegend(legend);
   }
 
   private hover(e: PointerEvent) {
-    if (!this.surface || !this.surfaceInfo || !this.result) { this.onHover(null); return; }
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const hit = this.raycaster.intersectObject(this.surface, false)[0];
+    if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.pickObject(e) !== null ? 'grab' : '';
+    if (!this.surface || !this.surfaceInfo || !this.result || this.busy) { this.onHover(null); return; }
+    const hit = this.ray(e).intersectObject(this.surface, false)[0];
     if (!hit || hit.faceIndex == null) { this.onHover(null); return; }
     const info = this.surfaceInfo;
     const tri = hit.faceIndex;
@@ -328,7 +478,8 @@ export class Viewer {
     const pts = [a.a, a.b, a.c];
     const P = this.surface.geometry.getAttribute('position');
     let best = pts[0], bd = Infinity;
-    for (const q of pts) { const d2 = hit.point.distanceToSquared(new THREE.Vector3(P.getX(q), P.getY(q), P.getZ(q))); if (d2 < bd) { bd = d2; best = q; } }
+    const local = this.surface.worldToLocal(hit.point.clone());
+    for (const q of pts) { const d2 = local.distanceToSquared(new THREE.Vector3(P.getX(q), P.getY(q), P.getZ(q))); if (d2 < bd) { bd = d2; best = q; } }
     const val = info.vertVal[best];
     const lines: string[] = [];
     if (this.mode === 'bed') {
