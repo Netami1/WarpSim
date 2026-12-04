@@ -1,27 +1,28 @@
 import presetData from '../data/bambu-presets.json';
 import { materialForType } from '../data/materials';
-import type { Calibration, PlateType, PrinterSpec, SimSettings } from '../sim/types';
+import type { Calibration, PlateType, SimSettings } from '../sim/types';
+import { first, num, type FilamentPreset, type PresetSet } from './profiles';
 
-export interface FilamentPreset {
-  name: string; type: string; vendor?: string; printers: string[];
-  nozzleTemp?: number; nozzleTempFirst?: number;
-  bed_smooth_pei?: number; bed_textured_pei?: number; bed_cool?: number; bed_engineering?: number; bed_supertack?: number;
-  fanMin?: number; fanMax?: number; fanCoolingLayerTime?: number; slowDownLayerTime?: number; slowDownMinSpeed?: number;
-  slowDownEnabled?: number; closeFanFirstLayers?: number; fullFanSpeedLayer?: number; auxFan?: number;
-  chamberTemp?: number; exhaustFan?: number; maxVolSpeed?: number; density?: number;
-}
-export interface ProcessPreset {
-  name: string; printers: string[]; brimType?: string;
-  layerHeight?: number; firstLayerHeight?: number; wallLoops?: number; infill?: number; topLayers?: number;
-  bottomLayers?: number; brimWidth?: number; outerWallSpeed?: number; innerWallSpeed?: number; infillSpeed?: number;
-  solidInfillSpeed?: number; firstLayerSpeed?: number; lineWidth?: number;
-}
-export interface PrinterPreset extends PrinterSpec { profileName: string; defaultProcess: string; defaultFilament: string }
+export type { FilamentPreset, PrinterPreset, ProcessPreset, PresetSet } from './profiles';
 
-export const PRESETS = presetData as unknown as {
-  source: string; generated: string;
-  printers: PrinterPreset[]; filaments: FilamentPreset[]; processes: ProcessPreset[];
-};
+/** System presets shipped with WarpSim (from `npm run profiles`). */
+export const PRESETS = presetData as unknown as PresetSet & { source: string; version?: string; generated: string };
+for (const p of PRESETS.printers) p.source = 'bundled';
+for (const f of PRESETS.filaments) f.source = 'bundled';
+for (const p of PRESETS.processes) p.source = 'bundled';
+
+/**
+ * The presets the app offers: the bundled system presets, or, once a Bambu Studio folder is
+ * connected, that install's system presets plus the user's own presets.
+ */
+export const LIB: PresetSet = { printers: PRESETS.printers, filaments: PRESETS.filaments, processes: PRESETS.processes };
+export function setLibrary(set: PresetSet | null) {
+  const src = set ?? PRESETS;
+  LIB.printers = src.printers; LIB.filaments = src.filaments; LIB.processes = src.processes;
+}
+export const findPrinter = (id: string) => LIB.printers.find((p) => p.id === id);
+export const findFilament = (name: string) => LIB.filaments.find((f) => f.name === name);
+export const findProcess = (name: string) => LIB.processes.find((p) => p.name === name);
 
 export const PLATES: { id: PlateType; label: string; key: keyof FilamentPreset }[] = [
   { id: 'textured_pei', label: 'Textured PEI Plate', key: 'bed_textured_pei' },
@@ -43,11 +44,15 @@ export const DEFAULT_CALIBRATION: Calibration = {
   relaxScale: 1,
 };
 
+const modelOf = (printerId: string) => findPrinter(printerId)?.model ?? printerId;
+/** Presets offered for a printer; user presets with no compatible printers listed fit all of them. */
 export function filamentsFor(printerId: string) {
-  return PRESETS.filaments.filter((f) => f.printers.includes(printerId));
+  const m = modelOf(printerId);
+  return LIB.filaments.filter((f) => f.printers.includes(m) || (f.source === 'user' && f.printers.length === 0));
 }
 export function processesFor(printerId: string) {
-  return PRESETS.processes.filter((p) => p.printers.includes(printerId));
+  const m = modelOf(printerId);
+  return LIB.processes.filter((p) => p.printers.includes(m) || (p.source === 'user' && p.printers.length === 0));
 }
 
 export function plateTemp(f: FilamentPreset, plate: PlateType): number {
@@ -57,9 +62,9 @@ export function plateTemp(f: FilamentPreset, plate: PlateType): number {
 }
 
 export function buildSettings(printerId: string, filamentName: string, processName: string, plate: PlateType): SimSettings {
-  const p = PRESETS.printers.find((x) => x.id === printerId) ?? PRESETS.printers[0];
-  const f = PRESETS.filaments.find((x) => x.name === filamentName) ?? filamentsFor(p.id)[0];
-  const pr = PRESETS.processes.find((x) => x.name === processName) ?? processesFor(p.id)[0];
+  const p = findPrinter(printerId) ?? LIB.printers[0];
+  const f = findFilament(filamentName) ?? filamentsFor(p.id)[0];
+  const pr = findProcess(processName) ?? processesFor(p.id)[0];
   const type = f?.type ?? 'PLA';
   const material = materialForType(type);
   const avgSpeed = ((pr?.outerWallSpeed ?? 200) + (pr?.innerWallSpeed ?? 300) + (pr?.infillSpeed ?? 270)) / 3;
@@ -109,14 +114,6 @@ export function buildSettings(printerId: string, filamentName: string, processNa
 
 // ---------------------------------------------------------------- importing Bambu Studio configs
 
-const first = (v: unknown) => (Array.isArray(v) ? v[0] : v);
-const num = (v: unknown): number | undefined => {
-  const s = first(v);
-  if (s === undefined || s === null || s === 'nil' || s === '') return undefined;
-  const n = parseFloat(String(s));
-  return Number.isFinite(n) ? n : undefined;
-};
-
 /** Bambu preset names end in "@BBL <code>" (e.g. X1C, A1M, H2D). */
 const PRINTER_CODES: Record<string, string> = { X1C: 'X1 Carbon', A1M: 'A1 mini' };
 export function printerFromPresetName(name: string): string | undefined {
@@ -156,10 +153,10 @@ export function parseBambuConfig(cfg: Record<string, unknown>): ImportedConfig {
   // the preset itself may be a user copy: look for the first ancestor that is a system preset
   const inherits = first(cfg.inherits) as string | undefined;
   const fsid = first(cfg.filament_settings_id) as string | undefined;
-  const fname = [inherits, fsid].find((n) => n && PRESETS.filaments.some((f) => f.name === n));
+  const fname = [inherits, fsid].find((n) => n && LIB.filaments.some((f) => f.name === n));
   if (fname) { out.filamentName = fname; summary.push(`filament base "${fname}"`); }
   const psid = first(cfg.print_settings_id) as string | undefined;
-  const pname = [inherits, psid].find((n) => n && PRESETS.processes.some((p) => p.name === n));
+  const pname = [inherits, psid].find((n) => n && LIB.processes.some((p) => p.name === n));
   if (pname) { out.processName = pname; summary.push(`process base "${pname}"`); }
   if (!out.printerId && fname) {
     const p = printerFromPresetName(fname);

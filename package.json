@@ -9,13 +9,14 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "profiles": "node scripts/extract-bambu-profiles.mjs"
+    "profiles": "vite-node scripts/extract-bambu-profiles.ts"
   },
   "dependencies": {
     "fflate": "^0.8.3",
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@types/node": "^20.19.43",
     "@types/three": "^0.187.0",
     "typescript": "^5.9.3",
     "vite": "^6.4.6",

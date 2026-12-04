@@ -49,6 +49,7 @@ export class Viewer {
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
   private bedGroup = new THREE.Group();
+  private plateMat = new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.9, metalness: 0.1, transparent: true, opacity: 0.92 });
   private modelMesh: THREE.Mesh | null = null;
   private surface: THREE.Mesh | null = null;
   private surfaceInfo: { triVoxel: Int32Array; vertVal: Float32Array; triVal: Float32Array; label: string; unit: string; digits: number } | null = null;
@@ -82,7 +83,12 @@ export class Viewer {
     this.scene.add(this.bedGroup);
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
-    const loop = () => { this.controls.update(); this.renderer.render(this.scene, this.camera); requestAnimationFrame(loop); };
+    const loop = () => {
+      this.controls.update();
+      this.updatePlateOpacity();
+      this.renderer.render(this.scene, this.camera);
+      requestAnimationFrame(loop);
+    };
     loop();
     this.renderer.domElement.addEventListener('pointermove', (e) => this.hover(e));
     this.renderer.domElement.addEventListener('pointerleave', () => this.onHover(null));
@@ -96,19 +102,42 @@ export class Viewer {
     this.camera.updateProjectionMatrix();
   }
 
+  /**
+   * Like Bambu Studio, the plate turns see-through when the camera looks at it from below, so the
+   * underside of the part (and the bed-bond map) stays visible. It fades over a few degrees.
+   */
+  private updatePlateOpacity() {
+    const t = this.controls.target;
+    const v = this.camera.position.clone().sub(t).normalize();
+    const elev = Math.asin(Math.max(-1, Math.min(1, v.z))); // radians above the bed plane
+    const f = Math.min(1, Math.max(0, (elev + 0.05) / 0.12)); // 0 below, 1 above
+    const op = 0.12 + (0.92 - 0.12) * f;
+    if (Math.abs(this.plateMat.opacity - op) > 1e-3) {
+      this.plateMat.opacity = op;
+      this.plateMat.depthWrite = op > 0.9;
+    }
+  }
+
+  /** Look straight up at the underside of the part. */
+  viewFromBelow() {
+    const t = this.controls.target;
+    const dist = Math.max(150, this.camera.position.distanceTo(t));
+    this.camera.position.set(t.x, t.y - dist * 0.08, t.z - dist);
+    this.controls.update();
+  }
+
   setBed(w: number, d: number, auxSide: 'left' | 'right' | 'both' | 'none') {
     this.bedGroup.clear();
-    const plate = new THREE.Mesh(
-      new THREE.BoxGeometry(w, d, 2),
-      new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.9, metalness: 0.1 }),
-    );
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(w, d, 2), this.plateMat);
     plate.position.set(w / 2, d / 2, -1.05);
+    plate.renderOrder = 2; // after the (opaque) part, so the part shows through it
     this.bedGroup.add(plate);
     const grid = new THREE.GridHelper(Math.max(w, d), Math.round(Math.max(w, d) / 10), 0x6a6f78, 0x50545b);
     grid.rotation.x = Math.PI / 2;
     grid.position.set(w / 2, d / 2, 0.02);
     (grid.material as THREE.Material).transparent = true;
     (grid.material as THREE.Material).opacity = 0.5;
+    grid.renderOrder = 3;
     this.bedGroup.add(grid);
     // aux fan position marker
     const mk = (x: number, dirX: number) => {

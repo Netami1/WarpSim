@@ -1,5 +1,7 @@
 import { MATERIAL_FAMILIES, materialForType } from './data/materials';
-import { buildSettings, DEFAULT_CALIBRATION, filamentsFor, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor } from './io/bambu';
+import { buildSettings, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
+import { buildLocalLibrary, type LocalLibrary } from './io/profiles';
+import { canPickFolder, forget, libraryFromCache, permission, pickFolder, recall, remember, scanFileList, scanHandle, type ScanResult } from './io/localProfiles';
 import { loadModelFile, placeOnBed } from './io/loadMesh';
 import { SAMPLES } from './io/samples';
 import { defaultParams, setParam } from './sim/optimize';
@@ -28,9 +30,16 @@ interface State {
   paramsOn: Set<ParamKey>;
   tab: 'summary' | 'layers' | 'sens' | 'opt';
   busy: boolean;
+  /** presets read from the user's Bambu Studio folder */
+  local: { lib: LocalLibrary; folderName: string; version?: string; when: number; live: boolean } | null;
+  localHandle: FileSystemDirectoryHandle | null;
+  localMsg: string;
 }
 
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
+const SEL_KEY = 'warpsim.selection';
+type Selection = Pick<State, 'printerId' | 'filamentName' | 'processName' | 'plate'>;
+const savedSel = (() => { try { return JSON.parse(localStorage.getItem(SEL_KEY) ?? 'null') as Selection | null; } catch { return null; } })();
 const st: State = {
   printerId: defPrinter.id,
   filamentName: 'Bambu ABS @BBL X1C',
@@ -42,15 +51,38 @@ const st: State = {
   paramsOn: new Set(),
   tab: 'summary',
   busy: false,
+  local: null, localHandle: null, localMsg: '',
 };
-if (!filamentsFor(st.printerId).some((f) => f.name === st.filamentName)) st.filamentName = filamentsFor(st.printerId)[0].name;
+if (savedSel) restoreSelection(savedSel);
+validateSelection();
 rebuildSettings();
+
+/** Applies a saved selection as far as the current library has those presets. */
+function restoreSelection(sel: Selection) {
+  if (!findPrinter(sel.printerId)) return;
+  st.printerId = sel.printerId;
+  st.filamentName = sel.filamentName;
+  st.processName = sel.processName;
+  if (PLATES.some((p) => p.id === sel.plate)) st.plate = sel.plate;
+}
+/** Makes sure the printer / filament / process exist and fit together. */
+function validateSelection() {
+  if (!findPrinter(st.printerId)) st.printerId = defPrinter.id;
+  const p = findPrinter(st.printerId)!;
+  const fils = filamentsFor(st.printerId), procs = processesFor(st.printerId);
+  if (!fils.some((f) => f.name === st.filamentName)) st.filamentName = (fils.find((f) => f.name === p.defaultFilament) ?? fils[0]).name;
+  if (!procs.some((x) => x.name === st.processName)) st.processName = (procs.find((x) => x.name === p.defaultProcess) ?? procs[0]).name;
+}
+function saveSelection() {
+  try { localStorage.setItem(SEL_KEY, JSON.stringify({ printerId: st.printerId, filamentName: st.filamentName, processName: st.processName, plate: st.plate })); } catch { /* private mode */ }
+}
 
 function rebuildSettings() {
   const keepRes = st.settings?.resolution;
   const keepRoom = st.settings?.temps.room;
   const keepCal = st.settings?.calib;
   st.settings = buildSettings(st.printerId, st.filamentName, st.processName, st.plate);
+  saveSelection();
   if (keepRes) st.settings.resolution = keepRes;
   if (keepRoom !== undefined) st.settings.temps.room = keepRoom;
   if (keepCal) st.settings.calib = keepCal;
@@ -114,7 +146,9 @@ function renderViewControls() {
     <label>View <select id="vc-mode">${VIEW_MODES.map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!r && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
     ${r && ['onbed', 'after', 'bed', 'strain'].includes(viewer.mode) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && viewer.mode === 'temp' && snaps.length ? `<label>Print progress <input id="vc-t" type="range" min="0" max="${snaps.length - 1}" step="1" value="${viewer.snapshot}" style="width:180px"> <span id="vc-tv">${fmtTime(snaps[viewer.snapshot]?.t ?? 0)}</span></label>` : ''}
-    ${r && viewer.mode !== 'model' ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}`;
+    ${r && viewer.mode !== 'model' ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}
+    <button id="vc-below" class="link" title="Look at the underside through the plate">View from below</button>`;
+  $('vc-below').onclick = () => viewer.viewFromBelow();
   $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; viewer.refresh(); renderViewControls(); };
   const ex = document.getElementById('vc-ex') as HTMLInputElement | null;
   if (ex) ex.oninput = () => { viewer.exaggeration = +ex.value; $('vc-exv').textContent = `×${ex.value}`; viewer.refresh(); };
@@ -261,7 +295,7 @@ function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
   const stem = (n: string) => n.replace(/ @.*$/, '');
   const fils = filamentsFor(st.printerId);
   if (imp.filamentName) {
-    const base = PRESETS.filaments.find((f) => f.name === imp.filamentName);
+    const base = findFilament(imp.filamentName);
     const match = fils.find((f) => f.name === imp.filamentName) ?? fils.find((f) => stem(f.name) === stem(imp.filamentName!)) ?? fils.find((f) => f.type === base?.type);
     if (match) st.filamentName = match.name;
   } else {
@@ -276,8 +310,7 @@ function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
     const match = procs.find((p) => p.name === imp.processName) ?? procs.find((p) => stem(p.name) === stem(imp.processName!));
     if (match) st.processName = match.name;
   }
-  if (!fils.some((f) => f.name === st.filamentName)) st.filamentName = fils[0].name;
-  if (!processesFor(st.printerId).some((p) => p.name === st.processName)) st.processName = PRESETS.printers.find((p) => p.id === st.printerId)?.defaultProcess ?? processesFor(st.printerId)[0].name;
+  validateSelection();
   if (imp.plate) st.plate = imp.plate;
   rebuildSettings();
   imp.apply(st.settings);
@@ -286,6 +319,144 @@ function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
   updateBed();
   if (st.rawMesh) st.mesh = placeOnBed(st.rawMesh, st.settings.printer.bed);
   if (announce) { renderSidebar(); markStale(); }
+}
+
+// ------------------------------------------------------------------ local Bambu Studio presets
+
+let pendingSel: Selection | null = savedSel;
+const currentSel = (): Selection => ({ printerId: st.printerId, filamentName: st.filamentName, processName: st.processName, plate: st.plate });
+
+/** Swaps in the presets read from a Bambu Studio folder and keeps (or restores) the selection. */
+async function useScan(scan: ScanResult, handle: FileSystemDirectoryHandle | null) {
+  await useLocalPresets(buildLocalLibrary(scan.files, PRESETS), scan, true, handle, true);
+}
+async function useLocalPresets(lib: LocalLibrary, scan: Pick<ScanResult, 'folderName' | 'version'>, live: boolean, handle: FileSystemDirectoryHandle | null, save: boolean) {
+  const empty = !lib.systemFromInstall && !lib.counts.filaments && !lib.counts.processes && !lib.counts.printers;
+  if (empty) {
+    st.localMsg = `No Bambu Studio presets found in “${scan.folderName}”. Choose the BambuStudio folder itself (%APPDATA%\\BambuStudio) or one of its user folders.`;
+    renderSidebar();
+    return;
+  }
+  st.local = { lib, folderName: scan.folderName, version: scan.version, when: Date.now(), live };
+  st.localHandle = handle;
+  st.localMsg = '';
+  setLibrary(lib.set);
+  if (save) await remember(lib, scan as ScanResult, handle ?? undefined).catch(() => { /* storage full / private mode */ });
+  const prevPrinter = st.printerId;
+  restoreSelection(pendingSel ?? currentSel());
+  pendingSel = null;
+  validateSelection();
+  applyPresetChange(prevPrinter !== st.printerId);
+}
+function applyPresetChange(printerChanged: boolean) {
+  rebuildSettings();
+  updateBed();
+  if (printerChanged && st.rawMesh) {
+    st.mesh = placeOnBed(st.rawMesh, st.settings.printer.bed);
+    viewer.setModel(st.mesh); st.result = null; viewer.setResult(null); viewer.mode = 'model'; renderViewControls(); renderMetrics();
+  }
+  renderSidebar();
+}
+async function scanFolder(h: FileSystemDirectoryHandle) {
+  const label = 'Reading Bambu Studio presets';
+  showProgress(label, 0);
+  try {
+    const scan = await scanHandle(h, (f) => showProgress(label, f));
+    await useScan(scan, h);
+  } catch (e) {
+    st.localMsg = `Could not read “${h.name}”: ${(e as Error).message}`;
+    renderSidebar();
+  } finally { $('progress').hidden = !st.busy; }
+}
+async function connectBambuFolder() {
+  if (!canPickFolder) { $('dir-bambu').click(); return; }
+  let h: FileSystemDirectoryHandle;
+  try { h = await pickFolder(); } catch (e) {
+    if ((e as Error).name !== 'AbortError') { st.localMsg = (e as Error).message; renderSidebar(); }
+    return;
+  }
+  await scanFolder(h);
+}
+async function rescanBambuFolder() {
+  const h = st.localHandle;
+  if (!h) return connectBambuFolder();
+  if ((await permission(h, true)) !== 'granted') { st.localMsg = 'The browser did not allow reading the folder again; use Change folder.'; renderSidebar(); return; }
+  await scanFolder(h);
+}
+async function disconnectBambuFolder() {
+  await forget().catch(() => {});
+  st.local = null; st.localHandle = null; st.localMsg = '';
+  setLibrary(null);
+  const prev = st.printerId;
+  validateSelection();
+  applyPresetChange(prev !== st.printerId);
+}
+/** On start: user presets from the saved copy at once, then a live rescan if the folder is still allowed. */
+async function bootLocalPresets() {
+  const { cache, handle } = await recall();
+  if (cache) await useLocalPresets(libraryFromCache(cache, PRESETS), cache, false, handle ?? null, false);
+  if (handle) {
+    st.localHandle = handle;
+    if ((await permission(handle)) === 'granted') await scanFolder(handle);
+    else renderSidebar();
+  }
+}
+
+function localPresetsHtml() {
+  const L = st.local;
+  const n = L?.lib.counts;
+  const status = L
+    ? `<div class="note"><b>Bambu Studio presets</b> from “${esc(L.folderName)}”: ${n!.printers} printer, ${n!.filaments} filament and ${n!.processes} process user presets. ${L.lib.systemFromInstall ? `System presets from your install${L.version ? ` (v${esc(L.version)})` : ''}.` : L.live ? 'System presets: bundled copy.' : ''}${L.live ? '' : ' <span class="muted">(saved copy; rescan for changes)</span>'}</div>`
+      + (L.lib.warnings.length ? `<div class="note" title="${esc(L.lib.warnings.join('\n'))}">${L.lib.warnings.length} preset${L.lib.warnings.length > 1 ? 's' : ''} inherit from a preset not found here; ${L.lib.warnings.length > 1 ? 'they use' : 'it uses'} only ${L.lib.warnings.length > 1 ? 'their' : 'its'} own values.${L.lib.systemFromInstall ? '' : ' Including the system folder usually fixes this.'}</div>` : '')
+    : `<div class="note">Use the printers, filaments and processes from your own Bambu Studio, including your user presets.</div>`;
+  const buttons = L
+    ? `${st.localHandle ? '<button id="btn-bambu-rescan">Rescan</button>' : ''}<button id="btn-bambu-connect">Change folder…</button><button id="btn-bambu-forget" class="link">Disconnect</button>`
+    : '<button id="btn-bambu-connect">Connect Bambu Studio…</button>';
+  const how = L ? '' : `<div class="note">Pick the folder <code>%APPDATA%\\BambuStudio</code>: paste that into the folder picker’s address bar. <button id="btn-copy-path" class="link">Copy path</button></div>`;
+  return `<div class="local-presets">${status}<div class="file-row">${buttons}</div>${how}${st.localMsg ? `<div class="note warn">${esc(st.localMsg)}</div>` : ''}<input id="dir-bambu" type="file" webkitdirectory hidden></div>`;
+}
+function wireLocalPresets() {
+  const on = (id: string, fn: () => void) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
+  on('btn-bambu-connect', connectBambuFolder);
+  on('btn-bambu-rescan', rescanBambuFolder);
+  on('btn-bambu-forget', disconnectBambuFolder);
+  on('btn-copy-path', () => { navigator.clipboard?.writeText('%APPDATA%\\BambuStudio'); const b = $('btn-copy-path'); b.textContent = 'Copied'; });
+  ($('dir-bambu') as HTMLInputElement).onchange = async (e) => {
+    const list = (e.target as HTMLInputElement).files;
+    if (!list?.length) return;
+    showProgress('Reading Bambu Studio presets', 0);
+    try { await useScan(await scanFileList(list, (f) => showProgress('Reading Bambu Studio presets', f)), null); }
+    finally { $('progress').hidden = !st.busy; }
+  };
+}
+
+const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+const sysGroup = () => (st.local?.lib.systemFromInstall ? 'System presets' : 'System presets (bundled)');
+function printerOptions() {
+  const hasUser = LIB.printers.some((p) => p.source === 'user');
+  return LIB.printers.map((p) => ({ value: p.id, label: p.name, group: hasUser ? (p.source === 'user' ? 'User presets' : sysGroup()) : undefined }))
+    .sort((a, b) => (a.group === 'User presets' ? 0 : 1) - (b.group === 'User presets' ? 0 : 1));
+}
+/** Like Bambu Studio: user presets first (full name), then system presets by type (short name). */
+function filamentOptions(fils: ReturnType<typeof filamentsFor>) {
+  const short = (n: string) => n.replace(/ @(BBL|Bambu Lab) .*$/, '');
+  const sys = fils.filter((f) => f.source !== 'user');
+  const counts = new Map<string, number>();
+  for (const f of sys) counts.set(short(f.name), (counts.get(short(f.name)) ?? 0) + 1);
+  const user = fils.filter((f) => f.source === 'user').map((f) => ({ value: f.name, label: `${f.name} (${f.type})`, group: 'User presets' }));
+  const system = sys.map((f) => ({ value: f.name, label: counts.get(short(f.name))! > 1 ? f.name : short(f.name), group: f.type }))
+    .sort((a, b) => a.group.localeCompare(b.group) || a.label.localeCompare(b.label));
+  return [...user, ...system];
+}
+function processOptions(procs: ReturnType<typeof processesFor>) {
+  const user = procs.filter((p) => p.source === 'user');
+  const group = (p: (typeof procs)[number]) => (user.length ? (p.source === 'user' ? 'User presets' : sysGroup()) : undefined);
+  return [...user, ...procs.filter((p) => p.source !== 'user')].map((p) => ({ value: p.name, label: p.source === 'user' ? p.name : p.name.replace(/ @BBL.*$/, ''), group: group(p) }));
+}
+function presetHint(p: { source?: string; inherits?: string } | undefined) {
+  if (p?.source === 'user') return `Your preset${p.inherits ? `, based on “${esc(p.inherits)}”` : ''}.`;
+  if (p?.source === 'system') return 'System preset from your Bambu Studio install.';
+  return undefined;
 }
 
 const vp = $('viewport');
@@ -413,30 +584,34 @@ function renderSidebar() {
   const procs = processesFor(st.printerId);
   sb.appendChild(section('Printer & profile', [
     {
-      label: 'Printer', kind: 'select', options: PRESETS.printers.map((p) => ({ value: p.id, label: p.name })), get: () => st.printerId, rebuild: true,
+      label: 'Printer', kind: 'select', options: printerOptions(), get: () => st.printerId, rebuild: true,
       set: (v: string) => {
         st.printerId = v;
-        const p = PRESETS.printers.find((x) => x.id === v)!;
-        const sameType = filamentsFor(v).find((f) => f.type === s.filamentType && f.name.startsWith('Bambu')) ?? filamentsFor(v).find((f) => f.name === p.defaultFilament) ?? filamentsFor(v)[0];
-        st.filamentName = sameType.name;
-        st.processName = processesFor(v).some((x) => x.name === st.processName) ? st.processName : p.defaultProcess;
+        const p = findPrinter(v)!;
+        const fv = filamentsFor(v);
+        if (!fv.some((f) => f.name === st.filamentName)) {
+          const stem = st.filamentName.replace(/ @.*$/, '');
+          st.filamentName = (fv.find((f) => f.name.replace(/ @.*$/, '') === stem) ?? fv.find((f) => f.type === s.filamentType && f.name.startsWith('Bambu')) ?? fv.find((f) => f.name === p.defaultFilament) ?? fv[0]).name;
+        }
+        validateSelection();
         rebuildSettings(); updateBed();
         if (st.rawMesh) { st.mesh = placeOnBed(st.rawMesh, st.settings.printer.bed); viewer.setModel(st.mesh); st.result = null; viewer.setResult(null); viewer.mode = 'model'; renderViewControls(); }
       },
     },
     {
       label: 'Filament', kind: 'select', rebuild: true,
-      options: fils.map((f) => ({ value: f.name, label: f.name.replace(/ @BBL.*$/, ''), group: f.type })).sort((a, b) => a.group!.localeCompare(b.group!)),
+      options: filamentOptions(fils), hint: presetHint(findFilament(st.filamentName)),
       get: () => st.filamentName, set: (v: string) => { st.filamentName = v; rebuildSettings(); },
     },
-    { label: 'Process', kind: 'select', rebuild: true, options: procs.map((p) => ({ value: p.name, label: p.name.replace(/ @BBL.*$/, '') })), get: () => st.processName, set: (v: string) => { st.processName = v; rebuildSettings(); } },
+    { label: 'Process', kind: 'select', rebuild: true, options: processOptions(procs), get: () => st.processName, set: (v: string) => { st.processName = v; rebuildSettings(); }, hint: presetHint(LIB.processes.find((p) => p.name === st.processName)) },
     {
       label: 'Build plate', kind: 'select', rebuild: true, options: PLATES.map((p) => ({ value: p.id, label: p.label })), get: () => st.plate,
-      set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = PRESETS.filaments.find((x) => x.name === st.filamentName); if (f) s.temps.bed = plateTemp(f, v); },
+      set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = findFilament(st.filamentName); if (f) s.temps.bed = plateTemp(f, v); saveSelection(); },
       hint: plateHint(),
     },
     { label: 'Glue stick', kind: 'check', get: () => s.bed.glue, set: (v: boolean) => { s.bed.glue = v; } },
-  ]));
+  ], true, localPresetsHtml()));
+  wireLocalPresets();
 
   // Temperatures
   sb.appendChild(section('Temperatures', [
@@ -488,7 +663,7 @@ function renderSidebar() {
 }
 
 function plateHint() {
-  const f = PRESETS.filaments.find((x) => x.name === st.filamentName);
+  const f = findFilament(st.filamentName);
   const key = PLATES.find((p) => p.id === st.plate)!.key;
   if (f && !((f[key] as number) > 0)) return 'This filament profile does not support this plate (bed temperature 0); using the textured PEI temperature.';
   return undefined;
@@ -645,3 +820,6 @@ renderLegend(null);
 // start with a sample so there is something to look at
 const first = SAMPLES[0];
 setMesh(first.make(), first.label);
+
+// your own Bambu Studio presets, if a folder was connected before
+bootLocalPresets();

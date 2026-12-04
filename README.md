@@ -16,6 +16,18 @@ npm run build      # static site in dist/
 npm run profiles   # regenerate src/data/bambu-presets.json from a local Bambu Studio install
 ```
 
+## Using your own Bambu Studio presets
+
+Under *Printer & profile*, **Connect Bambu Studio…** and choose the folder `%APPDATA%\BambuStudio`
+(paste it into the folder picker's address bar; on macOS `~/Library/Application Support/BambuStudio`).
+WarpSim reads the system presets of your install and your user presets (`user/<id>/machine|filament|process`),
+resolves `inherits` / `include` the way Bambu Studio does, and lists your presets first, as Bambu Studio does.
+Picking a filament then sets temperatures, part / aux / exhaust fans, chamber temperature and the
+layer-time fan curve from that preset; a user machine preset can switch the aux fan off, for example.
+Nothing leaves the browser. The resolved user presets are kept in IndexedDB, so they survive a reload.
+In Chrome / Edge the folder is also remembered and rescanned on start, after one permission click
+when the browser asks again. The last printer / filament / process choice is restored too.
+
 ## How the simulation works
 
 1. **Voxelise** the mesh (ray-parity fill) on a grid whose layer height is a multiple of the profile's
@@ -67,5 +79,6 @@ penalty (P1P vs X1C) is also smaller than real-world experience suggests.
 - No supports, no per-object multi-plate handling (all 3MF build items are simulated as one print).
 - Fan airflow is a direction-weighted heat-transfer coefficient, not CFD.
 - Bambu profile values in `src/data/bambu-presets.json` are extracted from the local Bambu Studio
-  install (settings only, inheritance resolved).
+  install (settings only, inheritance resolved, `src/io/profiles.ts`). Per-extruder / nozzle-variant
+  arrays use their first entry.
 - Calibration loop: print the sample parts, scan them, fit adhesion / relaxation / h values.
