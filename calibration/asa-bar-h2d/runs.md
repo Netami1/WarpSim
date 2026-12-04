@@ -9,7 +9,7 @@ chamber temperatures and for no brim or supports.
 
 | Run | Date | Room | Chamber at end | Lift on bed (bar ends / block ends) | Came off by itself | Plate | Nozzle | Notes |
 |---|---|---|---|---|---|---|---|---|
-| 1 heater 65 | 2026-12-04 | 75.5 °F (24.2 °C) | | paper fits under the ends (~0.1 mm); which piece not yet noted | no, held on | Textured PEI | | Slight warp, an acceptable print. Taken off at 40 °C bed, door kept shut. |
+| 1 heater 65 | 2026-12-04 | 75.5 °F (24.2 °C) | 65 °C | bar: paper fits under the ends (~0.1 mm) / block: flatter than the bar, no gap noted | no, held on | Textured PEI | | Slight warp, an acceptable print. Predicted lift: bar 0.02 mm, block 0.23 mm, so the bar lifted more and the block less than predicted. Taken off at 40 °C bed, door kept shut. |
 | 2 heater off | | | | | | | | |
 | 3 heater off, bed 90 | | | | | | | | |
 | 4 heater off, bed 85 | | | | | | | | |
