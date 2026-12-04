@@ -65,6 +65,8 @@ const st: State = {
   busy: false,
   slicer: '', server: null, local: null, localHandle: null, localMsg: '',
 };
+/** the chamber heater setting from before the enclosure was switched off (see setEnclosed) */
+let chamberBeforeOpen: number | null = null;
 if (savedSel) restoreSelection(savedSel);
 validateSelection();
 rebuildSettings();
@@ -94,6 +96,7 @@ function rebuildSettings() {
   const keepRoom = st.settings?.temps.room;
   const keepCal = st.settings?.calib;
   st.settings = buildSettings(st.printerId, st.filamentName, st.processName, st.plate);
+  chamberBeforeOpen = null;
   saveSelection();
   if (keepRes) st.settings.resolution = keepRes;
   if (keepRoom !== undefined) st.settings.temps.room = keepRoom;
@@ -753,7 +756,7 @@ function renderSidebar() {
   sb.appendChild(section('Temperatures', [
     { label: 'Nozzle (°C)', kind: 'number', min: 150, max: 350, step: 5, get: () => s.temps.nozzle, set: (v) => { s.temps.nozzle = v; } },
     { label: 'Bed (°C)', kind: 'number', min: 0, max: 130, step: 5, rebuild: true, get: () => s.temps.bed, set: (v) => followPrinterFan(() => { s.temps.bed = v; }) },
-    { label: 'Chamber heater (°C, 0 = off)', kind: 'number', min: 0, max: s.printer.chamberHeaterMax, step: 5, rebuild: true, get: () => s.temps.chamberTarget, set: (v) => followPrinterFan(() => { s.temps.chamberTarget = v; }), show: s.printer.chamberHeaterMax > 0 },
+    { label: 'Chamber heater (°C, 0 = off)', kind: 'number', min: 0, max: s.printer.chamberHeaterMax, step: 5, rebuild: true, get: () => s.temps.chamberTarget, set: (v) => followPrinterFan(() => { s.temps.chamberTarget = v; if (v > 0) s.printer.enclosed = true; }), show: s.printer.chamberHeaterMax > 0 },
     { label: 'Room (°C)', kind: 'number', min: 5, max: 45, step: 1, get: () => s.temps.room, set: (v) => { s.temps.room = v; } },
   ]));
 
@@ -765,7 +768,7 @@ function renderSidebar() {
     { label: 'Slow down / max fan below (s)', kind: 'number', min: 0, max: 60, step: 1, get: () => s.cooling.slowDownLayerTime, set: (v) => { s.cooling.slowDownLayerTime = v; } },
     { label: 'No fan for first layers', kind: 'number', min: 0, max: 20, step: 1, get: () => s.cooling.closeFanFirstLayers, set: (v) => { s.cooling.closeFanFirstLayers = Math.round(v); } },
     { label: 'Aux (side) fan (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.auxFan, set: (v) => { s.cooling.auxFan = v; }, show: s.printer.auxFan },
-    { label: 'Enclosed printer', kind: 'check', rebuild: true, get: () => s.printer.enclosed, set: (v: boolean) => followPrinterFan(() => { s.printer.enclosed = v; if (!v) s.cooling.doorOpen = false; }), hint: /^Bambu Lab /.test(s.printer.name) ? undefined : 'Slicer profiles do not say whether a printer is enclosed; check this matches yours.' },
+    { label: 'Enclosed printer', kind: 'check', rebuild: true, get: () => s.printer.enclosed, set: (v: boolean) => followPrinterFan(() => setEnclosed(v)), hint: /^Bambu Lab /.test(s.printer.name) ? undefined : 'Slicer profiles do not say whether a printer is enclosed; check this matches yours.' },
     {
       label: 'Chamber / exhaust fan', kind: 'select', rebuild: true, show: s.printer.enclosed,
       options: [{ value: 'off', label: 'Off' }, { value: 'auto', label: 'Auto-cooling (vents to hold a temperature)' }, { value: 'fixed', label: 'Fixed speed' }],
@@ -805,6 +808,24 @@ function renderSidebar() {
   ], false, `<div class="file-row"><button id="btn-cal-reset" class="link">Reset calibration</button></div>`));
   ($('btn-cal-reset') as HTMLButtonElement).onclick = () => { s.calib = { ...DEFAULT_CALIBRATION }; s.material = materialForType(s.filamentType); renderSidebar(); markStale(); };
   sb.scrollTop = scroll;
+}
+
+/**
+ * No enclosure, no chamber heating: switching the enclosure off turns the chamber heater to 0, and
+ * switching it back on restores the heater setting it had (or the filament profile's).
+ */
+function setEnclosed(v: boolean) {
+  const s = st.settings;
+  if (v === s.printer.enclosed) return;
+  s.printer.enclosed = v;
+  if (!v) {
+    chamberBeforeOpen = s.temps.chamberTarget;
+    s.temps.chamberTarget = 0;
+    s.cooling.doorOpen = false;
+  } else if (s.printer.chamberHeaterMax > 0) {
+    s.temps.chamberTarget = chamberBeforeOpen ?? buildSettings(st.printerId, st.filamentName, st.processName, st.plate).temps.chamberTarget;
+    chamberBeforeOpen = null;
+  }
 }
 
 /** What the printer itself does with the chamber fan for the current printer, filament and temperatures. */
