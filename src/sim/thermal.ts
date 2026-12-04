@@ -1,0 +1,262 @@
+import type { LayerStat, SimSettings } from './types';
+import type { VoxelModel } from './voxelize';
+
+// Layer-by-layer transient heat conduction on the voxel grid (explicit finite volume), with
+// deposition of hot material, bed contact, part-fan / aux-fan / natural convection and a
+// temperature-dependent stress-relaxation law that tracks how much of each voxel's thermal
+// shrinkage has been "forgiven" by creep while it was still warm.
+
+export interface ThermalResult {
+  tempEnd: Float32Array;
+  depositTime: Float32Array;
+  /** relaxed thermal strain (≤ 0) per voxel at the end of the print */
+  relaxedStrain: Float32Array;
+  snapshots: { t: number; slab: number; temp: Float32Array }[];
+  layers: LayerStat[];
+  printTime: number;
+  chamberTemp: number;
+}
+
+/** Air temperature inside the printer while printing. */
+export function chamberTemperature(s: SimSettings): number {
+  const { printer, temps, cooling, calib } = s;
+  const room = temps.room;
+  let t: number;
+  if (!printer.enclosed) {
+    t = room + 0.04 * (temps.bed - room);
+  } else {
+    const door = cooling.doorOpen ? 0.3 : 1;
+    const exhaust = 1 - 0.5 * (cooling.exhaustFan / 100);
+    t = room + calib.passiveChamberGain * (temps.bed - room) * door * exhaust;
+  }
+  if (printer.chamberHeaterMax > 0 && temps.chamberTarget > 0 && !cooling.doorOpen) {
+    t = Math.max(t, Math.min(temps.chamberTarget, printer.chamberHeaterMax));
+  }
+  return t;
+}
+
+/** Bambu-style part-cooling fan speed for a layer (percent). */
+export function layerFan(s: SimSettings, layerIndex: number, layerTime: number): number {
+  const c = s.cooling;
+  if (layerIndex < c.closeFanFirstLayers) return 0;
+  let fan: number;
+  if (layerTime <= c.slowDownLayerTime) fan = c.fanMax;
+  else if (layerTime >= c.fanCoolingLayerTime) fan = c.fanMin;
+  else {
+    const f = (layerTime - c.slowDownLayerTime) / Math.max(1e-6, c.fanCoolingLayerTime - c.slowDownLayerTime);
+    fan = c.fanMax - (c.fanMax - c.fanMin) * f;
+  }
+  if (c.fullFanSpeedLayer > c.closeFanFirstLayers && layerIndex < c.fullFanSpeedLayer) {
+    fan *= (layerIndex - c.closeFanFirstLayers + 1) / (c.fullFanSpeedLayer - c.closeFanFirstLayers + 1);
+  }
+  return fan;
+}
+
+export function runThermal(
+  vm: VoxelModel, fill: Float32Array, s: SimSettings,
+  onProgress?: (f: number) => void,
+): ThermalResult {
+  const { grid, nbr, slabs, vi, vj, vk } = vm;
+  const n = vm.voxels.length;
+  const { dx, dz } = grid;
+  const mat = s.material, proc = s.process, cal = s.calib;
+  const Ts = mat.tSolid;
+  const tCh = chamberTemperature(s);
+  const tBed = s.temps.bed;
+
+  // --- material properties in mm units
+  const rho = mat.density * 1e-6; // kg/mm³
+  const kmm = mat.conductivity * 1e-3; // W/(mm·K)
+  const hScale = 1e-6; // W/m²K -> W/mm²K
+  const Vvox = dx * dx * dz;
+  const Axy = dx * dz; // side face area
+  const Az = dx * dx; // top/bottom face area
+
+  const C = new Float64Array(n);
+  const G = new Float64Array(6 * n);
+  for (let v = 0; v < n; v++) {
+    const f = Math.max(0.05, fill[v]);
+    C[v] = rho * mat.specificHeat * Vvox * f;
+    for (let d = 0; d < 6; d++) {
+      const q = nbr[6 * v + d];
+      if (q < 0) continue;
+      const fq = Math.max(0.05, fill[q]);
+      const fh = (2 * f * fq) / (f + fq);
+      G[6 * v + d] = d < 4 ? (kmm * Axy * fh) / dx : (kmm * Az * fh) / dz;
+    }
+  }
+  const area = [Axy, Axy, Axy, Axy, Az, Az];
+  // convective weights per face direction
+  const wFan = [0.5, 0.5, 0.5, 0.5, 0.15, 1.0];
+  const dir = s.printer.fanDirection;
+  const wAux =
+    dir === 'right' ? [0.35, 1, 0.6, 0.6, 0.2, 0.7]
+      : dir === 'both' ? [1, 1, 0.6, 0.6, 0.2, 0.7]
+        : [1, 0.35, 0.6, 0.6, 0.2, 0.7];
+  const hasAux = s.printer.auxFan;
+  const hBed = cal.hBedContact * hScale * Az;
+
+  // --- layer schedule
+  const lh = proc.layerHeight;
+  const subPerSlab = Math.max(1, Math.round(dz / lh));
+  const nz = slabs.length;
+  const layers: LayerStat[] = [];
+  const slabStart = new Float64Array(nz + 1);
+  const slabLayerTime = new Float64Array(nz);
+  const slabFan = new Float64Array(nz * subPerSlab);
+  const slabAux = new Float64Array(nz * subPerSlab);
+  let t = 0;
+  for (let k = 0; k < nz; k++) {
+    let vol = 0;
+    for (const v of slabs[k]) vol += fill[v] * dx * dx * lh;
+    const path = vol / (proc.lineWidth * lh);
+    const speedT = k === 0 ? path / proc.firstLayerSpeed : path / proc.printSpeed;
+    const flowT = vol / Math.max(1, 0.9 * proc.maxVolSpeed);
+    let lt = Math.max(speedT, flowT) + 1.5; // + layer change / travel overhead
+    if (s.cooling.slowDownEnabled && lt < s.cooling.slowDownLayerTime) lt = s.cooling.slowDownLayerTime;
+    slabLayerTime[k] = lt;
+    slabStart[k] = t;
+    for (let sub = 0; sub < subPerSlab; sub++) {
+      const L = k * subPerSlab + sub;
+      const fan = layerFan(s, L, lt);
+      const aux = hasAux && L >= s.cooling.closeFanFirstLayers ? s.cooling.auxFan : 0;
+      slabFan[L] = fan; slabAux[L] = aux;
+      layers.push({ z: (L + 1) * lh, layerTime: lt, fan, aux, area: slabs[k].length * dx * dx });
+    }
+    t += lt * subPerSlab;
+  }
+  slabStart[nz] = t;
+  const printTime = t;
+
+  // --- deposition order inside a slab: serpentine raster
+  const frac = new Float64Array(n);
+  for (let k = 0; k < nz; k++) {
+    const list = Array.from(slabs[k]);
+    const flip = k % 2 === 1;
+    list.sort((a, b) => {
+      const ja = flip ? vi[a] : vj[a], jb = flip ? vi[b] : vj[b];
+      if (ja !== jb) return ja - jb;
+      const ia = flip ? vj[a] : vi[a], ib = flip ? vj[b] : vi[b];
+      return ja % 2 === 0 ? ia - ib : ib - ia;
+    });
+    list.forEach((v, r) => { frac[v] = list.length > 1 ? r / list.length : 0; });
+  }
+
+  // --- explicit time step limit
+  const hMax = (cal.hNatural + cal.hFanMax + (hasAux ? cal.hAuxMax : 0) + 5) * hScale;
+  let dtc = Infinity;
+  for (let v = 0; v < n; v++) {
+    let g = 0;
+    for (let d = 0; d < 6; d++) g += G[6 * v + d] > 0 ? G[6 * v + d] : hMax * area[d];
+    if (vk[v] === 0) g += hBed;
+    dtc = Math.min(dtc, C[v] / g);
+  }
+  const dt = Math.min(0.9 * dtc, 2.0, Math.max(0.05, printTime / 50));
+
+  // --- per-slab air temperature (hot bed warms the air near it)
+  const tAir = new Float64Array(nz);
+  for (let k = 0; k < nz; k++) tAir[k] = tCh + (tBed - tCh) * 0.35 * Math.exp(-((k + 0.5) * dz) / 10);
+
+  const T = new Float64Array(n).fill(NaN);
+  const Tn = new Float64Array(n);
+  const eps = new Float64Array(n); // relaxed strain
+  const dep = new Uint8Array(n); // number of sublayers deposited so far
+  const depositTime = new Float32Array(n);
+  const snapshots: ThermalResult['snapshots'] = [];
+  const snapStride = Math.max(1, Math.ceil(nz / 120));
+  const active: number[] = [];
+  const tau0 = mat.relaxTau0 * cal.relaxScale;
+  const decK = mat.relaxDecadeK;
+  const relaxCutoff = Ts - 8 * decK; // below this, relaxation over a print is negligible
+  const cte = mat.cte;
+  // open-frame printers see room drafts on every surface
+  const hNat = (cal.hNatural + (s.printer.enclosed ? 0 : 8)) * hScale, hFan = cal.hFanMax * hScale, hAuxM = cal.hAuxMax * hScale;
+  const hExh = (s.printer.enclosed ? 4 * (s.cooling.exhaustFan / 100) : 0) * hScale;
+  const decay = new Float64Array(nz + 1);
+  for (let d = 0; d <= nz; d++) decay[d] = Math.exp(-(d * dz) / cal.fanDecayMm);
+
+  // pending deposition events, processed in time order slab by slab
+  let curSlab = 0, curSub = 0;
+  let slabOrder: number[] = Array.from(slabs[0] ?? []).sort((a, b) => frac[a] - frac[b]);
+  let ptr = 0;
+  let time = 0;
+  const end = printTime;
+  let nextProgress = 0;
+
+  while (curSlab < nz || time < end) {
+    // deposit everything due by `time`
+    while (curSlab < nz) {
+      const lt = slabLayerTime[curSlab];
+      const t0 = slabStart[curSlab] + curSub * lt;
+      while (ptr < slabOrder.length) {
+        const v = slabOrder[ptr];
+        const td = t0 + frac[v] * lt;
+        if (td > time) break;
+        const L = curSlab * subPerSlab + curSub;
+        const Tdep = L === 0 ? s.temps.nozzleFirst : s.temps.nozzle;
+        if (dep[v] === 0) {
+          T[v] = Tdep; eps[v] = 0; depositTime[v] = td; active.push(v);
+        } else {
+          T[v] += (Tdep - T[v]) / (dep[v] + 1);
+        }
+        dep[v]++;
+        ptr++;
+      }
+      if (ptr < slabOrder.length) break;
+      // sublayer finished
+      ptr = 0; curSub++;
+      if (curSub >= subPerSlab) {
+        if (curSlab % snapStride === 0 || curSlab === nz - 1) {
+          const snap = new Float32Array(n).fill(NaN);
+          for (const v of active) snap[v] = T[v];
+          snapshots.push({ t: slabStart[curSlab + 1], slab: curSlab, temp: snap });
+        }
+        curSub = 0; curSlab++;
+        if (curSlab < nz) slabOrder = Array.from(slabs[curSlab]).sort((a, b) => frac[a] - frac[b]);
+      }
+    }
+    if (time >= end) break;
+
+    // conditions for this step
+    const Lnow = Math.min(nz * subPerSlab - 1, curSlab * subPerSlab + curSub);
+    const fanH = hFan * (slabFan[Lnow] / 100);
+    const auxH = hAuxM * (slabAux[Lnow] / 100);
+    const topSlab = Math.min(curSlab, nz - 1);
+
+    for (let a = 0; a < active.length; a++) {
+      const v = active[a];
+      const Tv = T[v];
+      const k = vk[v];
+      const dk = decay[Math.max(0, topSlab - k)];
+      let q = 0;
+      for (let d = 0; d < 6; d++) {
+        const nb = nbr[6 * v + d];
+        if (nb >= 0 && dep[nb] > 0) {
+          q += G[6 * v + d] * (T[nb] - Tv);
+        } else if (d === 4 && k === 0) {
+          q += hBed * (tBed - Tv);
+        } else {
+          const h = hNat + hExh + fanH * wFan[d] * dk + auxH * wAux[d];
+          q += h * area[d] * (tAir[k] - Tv);
+        }
+      }
+      Tn[v] = Tv + (dt * q) / C[v];
+    }
+    for (let a = 0; a < active.length; a++) {
+      const v = active[a];
+      const Tv = Tn[v];
+      T[v] = Tv;
+      if (Tv < relaxCutoff) continue;
+      const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
+      const tau = Tv >= Ts ? tau0 * 0.2 : tau0 * Math.pow(10, (Ts - Tv) / decK);
+      eps[v] += (target - eps[v]) * (1 - Math.exp(-dt / tau));
+    }
+    time += dt;
+    if (onProgress && time / end >= nextProgress) { onProgress(Math.min(1, time / end)); nextProgress += 0.02; }
+  }
+
+  const tempEnd = new Float32Array(n);
+  const relaxedStrain = new Float32Array(n);
+  for (let v = 0; v < n; v++) { tempEnd[v] = T[v]; relaxedStrain[v] = eps[v]; }
+  return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh };
+}

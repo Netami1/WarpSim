@@ -1,0 +1,647 @@
+import { MATERIAL_FAMILIES, materialForType } from './data/materials';
+import { buildSettings, DEFAULT_CALIBRATION, filamentsFor, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor } from './io/bambu';
+import { loadModelFile, placeOnBed } from './io/loadMesh';
+import { SAMPLES } from './io/samples';
+import { defaultParams, setParam } from './sim/optimize';
+import type { Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
+import { renderLayerCharts, renderTornado } from './ui/charts';
+import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
+
+// ------------------------------------------------------------------ state
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+interface State {
+  printerId: string;
+  filamentName: string;
+  processName: string;
+  plate: PlateType;
+  settings: SimSettings;
+  mesh: MeshData | null;
+  rawMesh: MeshData | null;
+  modelName: string;
+  notes: string[];
+  result: SimResult | null;
+  stale: boolean;
+  sens: { baseline: Metrics; entries: SensitivityEntry[] } | null;
+  opt: OptimizeResult | null;
+  paramsOn: Set<ParamKey>;
+  tab: 'summary' | 'layers' | 'sens' | 'opt';
+  busy: boolean;
+}
+
+const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
+const st: State = {
+  printerId: defPrinter.id,
+  filamentName: 'Bambu ABS @BBL X1C',
+  processName: defPrinter.defaultProcess,
+  plate: 'textured_pei',
+  settings: null as unknown as SimSettings,
+  mesh: null, rawMesh: null, modelName: '', notes: [],
+  result: null, stale: false, sens: null, opt: null,
+  paramsOn: new Set(),
+  tab: 'summary',
+  busy: false,
+};
+if (!filamentsFor(st.printerId).some((f) => f.name === st.filamentName)) st.filamentName = filamentsFor(st.printerId)[0].name;
+rebuildSettings();
+
+function rebuildSettings() {
+  const keepRes = st.settings?.resolution;
+  const keepRoom = st.settings?.temps.room;
+  const keepCal = st.settings?.calib;
+  st.settings = buildSettings(st.printerId, st.filamentName, st.processName, st.plate);
+  if (keepRes) st.settings.resolution = keepRes;
+  if (keepRoom !== undefined) st.settings.temps.room = keepRoom;
+  if (keepCal) st.settings.calib = keepCal;
+  st.paramsOn = new Set(defaultParams(st.settings).map((p) => p.key));
+  markStale();
+}
+function markStale() {
+  st.stale = !!st.result;
+  st.sens = st.sens ? st.sens : null;
+  renderMetrics();
+}
+
+// ------------------------------------------------------------------ viewer
+
+const viewer = new Viewer($('viewport'));
+viewer.onLegend = renderLegend;
+viewer.onHover = (h) => {
+  const t = $('tooltip');
+  if (!h) { t.hidden = true; return; }
+  t.hidden = false;
+  t.innerHTML = h.lines.join('<br>');
+  t.style.left = `${h.x + 14}px`;
+  t.style.top = `${h.y + 14}px`;
+};
+function updateBed() {
+  const p = st.settings.printer;
+  viewer.setBed(p.bed[0], p.bed[1], p.auxFan ? (p.fanDirection === 'both' ? 'both' : p.fanDirection === 'right' ? 'right' : 'left') : 'none');
+}
+updateBed();
+
+function renderLegend(l: LegendSpec | null) {
+  const el = $('legend');
+  if (!l) { el.hidden = true; return; }
+  el.hidden = false;
+  if (l.kind === 'ramp') {
+    const digits = (l.max! - l.min!) < 1 ? 2 : (l.max! - l.min!) < 10 ? 1 : 0;
+    el.innerHTML = `<div class="title">${l.title}</div>
+      <div class="bar" style="background:linear-gradient(90deg, ${l.stops!.join(',')})"></div>
+      <div class="ticks"><span>${l.min!.toFixed(digits)}</span><span>${((l.min! + l.max!) / 2).toFixed(digits)}</span><span>${l.max!.toFixed(digits)}</span></div>
+      ${l.note ? `<div class="note">${l.note}</div>` : ''}`;
+  } else {
+    el.innerHTML = `<div class="title">${l.title}</div>` + l.items!.map((i) => `<div class="row"><span class="swatch" style="background:${i.color}"></span>${i.label}</div>`).join('');
+  }
+}
+
+const VIEW_MODES: { id: ViewMode; label: string }[] = [
+  { id: 'model', label: 'Model' },
+  { id: 'onbed', label: 'Warp on the bed' },
+  { id: 'bed', label: 'Bed bond' },
+  { id: 'after', label: 'Distortion after removal' },
+  { id: 'temp', label: 'Temperature during print' },
+  { id: 'strain', label: 'Locked-in shrinkage' },
+  { id: 'fill', label: 'Walls / infill' },
+];
+
+function renderViewControls() {
+  const r = st.result;
+  const host = $('view-controls');
+  const snaps = r?.snapshots ?? [];
+  host.innerHTML = `
+    <label>View <select id="vc-mode">${VIEW_MODES.map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!r && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
+    ${r && ['onbed', 'after', 'bed', 'strain'].includes(viewer.mode) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
+    ${r && viewer.mode === 'temp' && snaps.length ? `<label>Print progress <input id="vc-t" type="range" min="0" max="${snaps.length - 1}" step="1" value="${viewer.snapshot}" style="width:180px"> <span id="vc-tv">${fmtTime(snaps[viewer.snapshot]?.t ?? 0)}</span></label>` : ''}
+    ${r && viewer.mode !== 'model' ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}`;
+  $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; viewer.refresh(); renderViewControls(); };
+  const ex = document.getElementById('vc-ex') as HTMLInputElement | null;
+  if (ex) ex.oninput = () => { viewer.exaggeration = +ex.value; $('vc-exv').textContent = `×${ex.value}`; viewer.refresh(); };
+  const tt = document.getElementById('vc-t') as HTMLInputElement | null;
+  if (tt) tt.oninput = () => { viewer.snapshot = +tt.value; $('vc-tv').textContent = fmtTime(snaps[viewer.snapshot].t); viewer.refresh(); };
+  const gh = document.getElementById('vc-ghost') as HTMLInputElement | null;
+  if (gh) gh.onchange = () => { viewer.showModel = gh.checked; viewer.refresh(); };
+}
+renderViewControls();
+
+// ------------------------------------------------------------------ worker
+
+let worker: Worker;
+let reqId = 0;
+const pending = new Map<number, { resolve: (m: WorkerResponse) => void; reject: (e: Error) => void }>();
+function startWorker() {
+  worker = new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' });
+  worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
+    const m = ev.data;
+    if (m.type === 'progress') { showProgress(m.stage, m.fraction); return; }
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    if (m.type === 'error') p.reject(new Error(m.message)); else p.resolve(m);
+  };
+  worker.onerror = (e) => { for (const p of pending.values()) p.reject(new Error(e.message || 'Worker crashed')); pending.clear(); };
+}
+startWorker();
+type DistOmit<T, K extends keyof any> = T extends any ? Omit<T, K> : never;
+function call(req: DistOmit<WorkerRequest, 'id'>): Promise<WorkerResponse> {
+  const id = ++reqId;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ ...req, id });
+  });
+}
+function cancel() {
+  worker.terminate();
+  for (const p of pending.values()) p.reject(new Error('Cancelled'));
+  pending.clear();
+  startWorker();
+}
+function showProgress(stage: string, f: number) {
+  $('progress').hidden = false;
+  $('progress-label').textContent = stage;
+  $('progress-fill').style.width = `${Math.round(f * 100)}%`;
+}
+function setBusy(b: boolean) {
+  st.busy = b;
+  for (const id of ['btn-sim', 'btn-sens', 'btn-opt']) ($(id) as HTMLButtonElement).disabled = b || !st.mesh;
+  $('progress').hidden = !b;
+}
+$('btn-cancel').onclick = () => { cancel(); setBusy(false); };
+
+async function simulate() {
+  if (!st.mesh || st.busy) return;
+  setBusy(true);
+  showProgress('Starting', 0);
+  try {
+    const m = await call({ type: 'simulate', mesh: st.mesh, settings: st.settings });
+    if (m.type !== 'simulate') return;
+    st.result = m.result;
+    st.stale = false;
+    viewer.setResult(m.result);
+    if (viewer.mode === 'model') viewer.mode = 'onbed';
+    viewer.refresh();
+    renderViewControls();
+    renderMetrics();
+    renderTabs();
+  } catch (e) {
+    if ((e as Error).message !== 'Cancelled') alert(`Simulation failed: ${(e as Error).message}`);
+  } finally { setBusy(false); }
+}
+
+function activeParams(): ParamSpec[] {
+  return defaultParams(st.settings).filter((p) => st.paramsOn.has(p.key));
+}
+
+async function runSensitivity() {
+  if (!st.mesh || st.busy) return;
+  setBusy(true);
+  showProgress('Sensitivity sweep', 0);
+  try {
+    const m = await call({ type: 'sensitivity', mesh: st.mesh, settings: st.settings, params: activeParams() });
+    if (m.type !== 'sensitivity') return;
+    st.sens = { baseline: m.baseline, entries: m.entries };
+    st.tab = 'sens';
+    renderTabs();
+  } catch (e) {
+    if ((e as Error).message !== 'Cancelled') alert(`Sensitivity sweep failed: ${(e as Error).message}`);
+  } finally { setBusy(false); }
+}
+
+async function runOptimize() {
+  if (!st.mesh || st.busy) return;
+  setBusy(true);
+  showProgress('Optimising', 0);
+  try {
+    const m = await call({ type: 'optimize', mesh: st.mesh, settings: st.settings, params: activeParams(), maxEvals: 45 });
+    if (m.type !== 'optimize') return;
+    st.opt = m.result;
+    st.tab = 'opt';
+    renderTabs();
+  } catch (e) {
+    if ((e as Error).message !== 'Cancelled') alert(`Optimisation failed: ${(e as Error).message}`);
+  } finally { setBusy(false); }
+}
+$('btn-sim').onclick = simulate;
+$('btn-sens').onclick = runSensitivity;
+$('btn-opt').onclick = runOptimize;
+setBusy(false);
+
+// ------------------------------------------------------------------ model loading
+
+async function loadFile(file: File) {
+  try {
+    const lm = await loadModelFile(file);
+    st.notes = [...lm.notes];
+    if (lm.bambuConfig) applyBambuConfig(lm.bambuConfig, false);
+    setMesh(lm.mesh, lm.name);
+  } catch (e) {
+    alert(`Could not load ${file.name}: ${(e as Error).message}`);
+  }
+}
+function setMesh(m: MeshData, name: string) {
+  st.rawMesh = m;
+  st.modelName = name;
+  st.mesh = placeOnBed(m, st.settings.printer.bed);
+  st.result = null; st.sens = null; st.opt = null; st.stale = false;
+  viewer.mode = 'model';
+  viewer.setResult(null);
+  viewer.setModel(st.mesh);
+  $('drop-hint').hidden = true;
+  renderSidebar();
+  renderViewControls();
+  renderMetrics();
+  renderTabs();
+  setBusy(false);
+}
+function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
+  const imp = parseBambuConfig(cfg);
+  if (imp.printerId) st.printerId = imp.printerId;
+  // the base preset may belong to another printer: use the same-named preset for this printer
+  const stem = (n: string) => n.replace(/ @.*$/, '');
+  const fils = filamentsFor(st.printerId);
+  if (imp.filamentName) {
+    const base = PRESETS.filaments.find((f) => f.name === imp.filamentName);
+    const match = fils.find((f) => f.name === imp.filamentName) ?? fils.find((f) => stem(f.name) === stem(imp.filamentName!)) ?? fils.find((f) => f.type === base?.type);
+    if (match) st.filamentName = match.name;
+  } else {
+    // unknown/custom preset: pick a system preset of the same filament type for the dropdown
+    const type = String((Array.isArray(cfg.filament_type) ? cfg.filament_type[0] : cfg.filament_type) ?? '');
+    const sameType = fils.filter((f) => f.type === type);
+    const pick = sameType.find((f) => /^Bambu /.test(f.name)) ?? sameType.find((f) => /^Generic /.test(f.name)) ?? sameType[0];
+    if (pick) st.filamentName = pick.name;
+  }
+  if (imp.processName) {
+    const procs = processesFor(st.printerId);
+    const match = procs.find((p) => p.name === imp.processName) ?? procs.find((p) => stem(p.name) === stem(imp.processName!));
+    if (match) st.processName = match.name;
+  }
+  if (!fils.some((f) => f.name === st.filamentName)) st.filamentName = fils[0].name;
+  if (!processesFor(st.printerId).some((p) => p.name === st.processName)) st.processName = PRESETS.printers.find((p) => p.id === st.printerId)?.defaultProcess ?? processesFor(st.printerId)[0].name;
+  if (imp.plate) st.plate = imp.plate;
+  rebuildSettings();
+  imp.apply(st.settings);
+  st.paramsOn = new Set(defaultParams(st.settings).map((p) => p.key));
+  st.notes.push(`Imported from Bambu Studio: ${imp.summary.slice(0, 14).join(', ')}${imp.summary.length > 14 ? '…' : ''}`);
+  updateBed();
+  if (st.rawMesh) st.mesh = placeOnBed(st.rawMesh, st.settings.printer.bed);
+  if (announce) { renderSidebar(); markStale(); }
+}
+
+const vp = $('viewport');
+vp.addEventListener('dragover', (e) => { e.preventDefault(); vp.classList.add('dragover'); });
+vp.addEventListener('dragleave', () => vp.classList.remove('dragover'));
+vp.addEventListener('drop', (e) => {
+  e.preventDefault();
+  vp.classList.remove('dragover');
+  const f = e.dataTransfer?.files[0];
+  if (!f) return;
+  if (f.name.toLowerCase().endsWith('.json')) importConfigFile(f); else loadFile(f);
+});
+async function importConfigFile(f: File) {
+  try {
+    applyBambuConfig(JSON.parse(await f.text()));
+  } catch (e) { alert(`Could not read ${f.name}: ${(e as Error).message}`); }
+}
+
+// ------------------------------------------------------------------ sidebar
+
+interface Field {
+  label: string;
+  kind: 'number' | 'select' | 'check' | 'text';
+  get: () => unknown;
+  set: (v: any) => void;
+  options?: { value: string; label: string; group?: string }[];
+  min?: number; max?: number; step?: number;
+  hint?: string;
+  show?: boolean;
+  rebuild?: boolean; // re-render the whole sidebar after change
+}
+
+function section(title: string, fields: Field[], open = true, extra = '') {
+  const d = document.createElement('details');
+  d.className = 'section';
+  d.open = open;
+  d.innerHTML = `<summary>${title}</summary><div class="fields">${extra}</div>`;
+  const body = d.querySelector('.fields')!;
+  for (const f of fields) {
+    if (f.show === false) continue;
+    const row = document.createElement('div');
+    row.className = `field${f.kind === 'check' ? ' check' : ''}${f.kind === 'select' && (f.options?.length ?? 0) > 0 && f.label === '' ? ' wide' : ''}`;
+    const id = `f-${Math.random().toString(36).slice(2, 9)}`;
+    let input: HTMLInputElement | HTMLSelectElement;
+    if (f.kind === 'select') {
+      const sel = document.createElement('select');
+      const groups = new Map<string, HTMLElement>();
+      for (const o of f.options ?? []) {
+        const opt = document.createElement('option');
+        opt.value = o.value; opt.textContent = o.label;
+        if (o.group) {
+          let g = groups.get(o.group);
+          if (!g) { g = document.createElement('optgroup'); (g as HTMLOptGroupElement).label = o.group; groups.set(o.group, g); sel.appendChild(g); }
+          g.appendChild(opt);
+        } else sel.appendChild(opt);
+      }
+      sel.value = String(f.get());
+      input = sel;
+    } else {
+      const inp = document.createElement('input');
+      inp.type = f.kind === 'check' ? 'checkbox' : f.kind === 'number' ? 'number' : 'text';
+      if (f.kind === 'check') inp.checked = !!f.get();
+      else inp.value = String(f.get());
+      if (f.min !== undefined) inp.min = String(f.min);
+      if (f.max !== undefined) inp.max = String(f.max);
+      if (f.step !== undefined) inp.step = String(f.step);
+      input = inp;
+    }
+    input.id = id;
+    row.innerHTML = `<label for="${id}">${f.label}</label>`;
+    row.appendChild(input);
+    if (f.hint) row.insertAdjacentHTML('beforeend', `<div class="hint">${f.hint}</div>`);
+    input.addEventListener('change', () => {
+      let v: unknown;
+      if (input instanceof HTMLInputElement && input.type === 'checkbox') v = input.checked;
+      else if (input instanceof HTMLInputElement && input.type === 'number') {
+        v = parseFloat(input.value);
+        if (!Number.isFinite(v as number)) { input.value = String(f.get()); return; }
+        if (f.min !== undefined) v = Math.max(f.min, v as number);
+        if (f.max !== undefined) v = Math.min(f.max, v as number);
+        input.value = String(v);
+      } else v = input.value;
+      f.set(v);
+      markStale();
+      if (f.rebuild) renderSidebar();
+    });
+    body.appendChild(row);
+  }
+  return d;
+}
+
+function renderSidebar() {
+  const s = st.settings;
+  const sb = $('sidebar');
+  const scroll = sb.scrollTop;
+  sb.innerHTML = '';
+
+  // Model
+  const model = section('Model', [
+    { label: 'Sample part', kind: 'select', options: [{ value: '', label: 'Choose…' }, ...SAMPLES.map((x) => ({ value: x.id, label: x.label }))], get: () => '', set: (v: string) => { const smp = SAMPLES.find((x) => x.id === v); if (smp) setMesh(smp.make(), smp.label); } },
+  ], true, `
+    <div class="file-row">
+      <button id="btn-open">Open model…</button>
+      <button id="btn-import">Import Bambu settings…</button>
+      <input id="file-model" type="file" accept=".stl,.3mf,.obj,.ply" hidden>
+      <input id="file-cfg" type="file" accept=".json,.3mf,.config" hidden>
+    </div>
+    ${st.modelName ? `<div class="note"><b>${st.modelName}</b>${modelSize()}</div>` : '<div class="note">STL, 3MF (Bambu projects bring their settings), OBJ or PLY, in millimetres.</div>'}
+    ${st.notes.map((n) => `<div class="note">${n}</div>`).join('')}`);
+  sb.appendChild(model);
+  ($('btn-open') as HTMLButtonElement).onclick = () => $('file-model').click();
+  ($('btn-import') as HTMLButtonElement).onclick = () => $('file-cfg').click();
+  ($('file-model') as HTMLInputElement).onchange = (e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) loadFile(f); };
+  ($('file-cfg') as HTMLInputElement).onchange = async (e) => {
+    const f = (e.target as HTMLInputElement).files?.[0];
+    if (!f) return;
+    if (f.name.toLowerCase().endsWith('.3mf')) {
+      const lm = await loadModelFile(f).catch((err) => { alert(err.message); return null; });
+      if (lm?.bambuConfig) applyBambuConfig(lm.bambuConfig); else alert('No Bambu Studio settings found in that 3MF.');
+    } else importConfigFile(f);
+  };
+
+  // Printer & materials
+  const fils = filamentsFor(st.printerId);
+  const procs = processesFor(st.printerId);
+  sb.appendChild(section('Printer & profile', [
+    {
+      label: 'Printer', kind: 'select', options: PRESETS.printers.map((p) => ({ value: p.id, label: p.name })), get: () => st.printerId, rebuild: true,
+      set: (v: string) => {
+        st.printerId = v;
+        const p = PRESETS.printers.find((x) => x.id === v)!;
+        const sameType = filamentsFor(v).find((f) => f.type === s.filamentType && f.name.startsWith('Bambu')) ?? filamentsFor(v).find((f) => f.name === p.defaultFilament) ?? filamentsFor(v)[0];
+        st.filamentName = sameType.name;
+        st.processName = processesFor(v).some((x) => x.name === st.processName) ? st.processName : p.defaultProcess;
+        rebuildSettings(); updateBed();
+        if (st.rawMesh) { st.mesh = placeOnBed(st.rawMesh, st.settings.printer.bed); viewer.setModel(st.mesh); st.result = null; viewer.setResult(null); viewer.mode = 'model'; renderViewControls(); }
+      },
+    },
+    {
+      label: 'Filament', kind: 'select', rebuild: true,
+      options: fils.map((f) => ({ value: f.name, label: f.name.replace(/ @BBL.*$/, ''), group: f.type })).sort((a, b) => a.group!.localeCompare(b.group!)),
+      get: () => st.filamentName, set: (v: string) => { st.filamentName = v; rebuildSettings(); },
+    },
+    { label: 'Process', kind: 'select', rebuild: true, options: procs.map((p) => ({ value: p.name, label: p.name.replace(/ @BBL.*$/, '') })), get: () => st.processName, set: (v: string) => { st.processName = v; rebuildSettings(); } },
+    {
+      label: 'Build plate', kind: 'select', rebuild: true, options: PLATES.map((p) => ({ value: p.id, label: p.label })), get: () => st.plate,
+      set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = PRESETS.filaments.find((x) => x.name === st.filamentName); if (f) s.temps.bed = plateTemp(f, v); },
+      hint: plateHint(),
+    },
+    { label: 'Glue stick', kind: 'check', get: () => s.bed.glue, set: (v: boolean) => { s.bed.glue = v; } },
+  ]));
+
+  // Temperatures
+  sb.appendChild(section('Temperatures', [
+    { label: 'Nozzle (°C)', kind: 'number', min: 150, max: 350, step: 5, get: () => s.temps.nozzle, set: (v) => { s.temps.nozzle = v; } },
+    { label: 'Bed (°C)', kind: 'number', min: 0, max: 130, step: 5, get: () => s.temps.bed, set: (v) => { s.temps.bed = v; } },
+    { label: 'Chamber heater (°C, 0 = off)', kind: 'number', min: 0, max: s.printer.chamberHeaterMax, step: 5, get: () => s.temps.chamberTarget, set: (v) => { s.temps.chamberTarget = v; }, show: s.printer.chamberHeaterMax > 0 },
+    { label: 'Room (°C)', kind: 'number', min: 5, max: 45, step: 1, get: () => s.temps.room, set: (v) => { s.temps.room = v; } },
+  ]));
+
+  // Cooling
+  sb.appendChild(section('Cooling', [
+    { label: 'Part fan min (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.fanMin, set: (v) => { s.cooling.fanMin = v; } },
+    { label: 'Part fan max (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.fanMax, set: (v) => { s.cooling.fanMax = v; } },
+    { label: 'Fan min above layer time (s)', kind: 'number', min: 1, max: 300, step: 1, get: () => s.cooling.fanCoolingLayerTime, set: (v) => { s.cooling.fanCoolingLayerTime = v; } },
+    { label: 'Slow down / max fan below (s)', kind: 'number', min: 0, max: 60, step: 1, get: () => s.cooling.slowDownLayerTime, set: (v) => { s.cooling.slowDownLayerTime = v; } },
+    { label: 'No fan for first layers', kind: 'number', min: 0, max: 20, step: 1, get: () => s.cooling.closeFanFirstLayers, set: (v) => { s.cooling.closeFanFirstLayers = Math.round(v); } },
+    { label: 'Aux (side) fan (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.auxFan, set: (v) => { s.cooling.auxFan = v; }, show: s.printer.auxFan },
+    { label: 'Exhaust / chamber fan (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.exhaustFan, set: (v) => { s.cooling.exhaustFan = v; }, show: s.printer.enclosed },
+    { label: 'Door / lid open', kind: 'check', get: () => s.cooling.doorOpen, set: (v) => { s.cooling.doorOpen = v; }, show: s.printer.enclosed },
+  ]));
+
+  // Process
+  sb.appendChild(section('Part & process', [
+    { label: 'Layer height (mm)', kind: 'number', min: 0.04, max: 0.6, step: 0.02, get: () => s.process.layerHeight, set: (v) => { s.process.layerHeight = v; } },
+    { label: 'Wall loops', kind: 'number', min: 1, max: 10, step: 1, get: () => s.process.wallLoops, set: (v) => { s.process.wallLoops = Math.round(v); } },
+    { label: 'Sparse infill (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => Math.round(s.process.infill * 100), set: (v) => { s.process.infill = v / 100; } },
+    { label: 'Top / bottom shell layers', kind: 'text', get: () => `${s.process.topLayers} / ${s.process.bottomLayers}`, set: (v: string) => { const [a, b] = v.split('/').map((x) => parseInt(x, 10)); if (a >= 0) s.process.topLayers = a; if (b >= 0) s.process.bottomLayers = b; } },
+    { label: 'Brim width (mm, 0 = none)', kind: 'number', min: 0, max: 30, step: 1, get: () => s.process.brimWidth, set: (v) => { s.process.brimWidth = v; } },
+  ], false));
+
+  // Advanced
+  const m = s.material, c = s.calib;
+  sb.appendChild(section('Material model & calibration', [
+    { label: 'Physical model', kind: 'select', options: MATERIAL_FAMILIES.map((x) => ({ value: x, label: x })), get: () => m.name.split(' ')[0], set: (v: string) => { s.material = materialForType(v); }, rebuild: true, hint: `From filament type “${s.filamentType}”.` },
+    { label: 'Shrinkage coeff. (µm/m·K)', kind: 'number', min: 10, max: 250, step: 1, get: () => Math.round(m.cte * 1e6), set: (v) => { m.cte = v * 1e-6; } },
+    { label: 'Stress-free temp. (°C)', kind: 'number', min: 20, max: 250, step: 1, get: () => m.tSolid, set: (v) => { m.tSolid = v; }, hint: 'Glass transition (amorphous) or effective set point (semi-crystalline).' },
+    { label: 'Young’s modulus (MPa)', kind: 'number', min: 10, max: 20000, step: 50, get: () => m.E, set: (v) => { m.E = v; } },
+    { label: 'Bed adhesion (MPa)', kind: 'number', min: 0.01, max: 5, step: 0.05, get: () => m.adhesion, set: (v) => { m.adhesion = v; } },
+    { label: 'Adhesion scale', kind: 'number', min: 0.1, max: 10, step: 0.1, get: () => c.adhesionScale, set: (v) => { c.adhesionScale = v; } },
+    { label: 'Shrinkage scale', kind: 'number', min: 0.1, max: 5, step: 0.1, get: () => c.shrinkScale, set: (v) => { c.shrinkScale = v; } },
+    { label: 'Creep / relaxation scale', kind: 'number', min: 0.01, max: 100, step: 0.1, get: () => c.relaxScale, set: (v) => { c.relaxScale = v; }, hint: 'Multiplies relaxation time: higher = less stress relief.' },
+    { label: 'Part fan h at 100% (W/m²K)', kind: 'number', min: 0, max: 500, step: 5, get: () => c.hFanMax, set: (v) => { c.hFanMax = v; } },
+    { label: 'Aux fan h at 100% (W/m²K)', kind: 'number', min: 0, max: 300, step: 5, get: () => c.hAuxMax, set: (v) => { c.hAuxMax = v; } },
+    { label: 'Enclosure heat gain', kind: 'number', min: 0, max: 1, step: 0.05, get: () => c.passiveChamberGain, set: (v) => { c.passiveChamberGain = v; }, hint: 'Fraction of (bed − room) the closed chamber reaches passively.' },
+    { label: 'Resolution', kind: 'select', options: [{ value: 'fast', label: 'Fast (~4k voxels)' }, { value: 'normal', label: 'Normal (~12k voxels)' }, { value: 'fine', label: 'Fine (~32k voxels)' }], get: () => s.resolution, set: (v) => { s.resolution = v; } },
+  ], false, `<div class="file-row"><button id="btn-cal-reset" class="link">Reset calibration</button></div>`));
+  ($('btn-cal-reset') as HTMLButtonElement).onclick = () => { s.calib = { ...DEFAULT_CALIBRATION }; s.material = materialForType(s.filamentType); renderSidebar(); markStale(); };
+  sb.scrollTop = scroll;
+}
+
+function plateHint() {
+  const f = PRESETS.filaments.find((x) => x.name === st.filamentName);
+  const key = PLATES.find((p) => p.id === st.plate)!.key;
+  if (f && !((f[key] as number) > 0)) return 'This filament profile does not support this plate (bed temperature 0); using the textured PEI temperature.';
+  return undefined;
+}
+function modelSize() {
+  if (!st.mesh) return '';
+  const p = st.mesh.positions;
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], p[i + c]); mx[c] = Math.max(mx[c], p[i + c]); }
+  return ` · ${(mx[0] - mn[0]).toFixed(1)} × ${(mx[1] - mn[1]).toFixed(1)} × ${(mx[2] - mn[2]).toFixed(1)} mm · ${(st.mesh.indices.length / 3).toLocaleString()} triangles`;
+}
+
+// ------------------------------------------------------------------ results
+
+function statusOf(risk: number) {
+  if (risk < 0.7) return { color: 'var(--good)', label: 'Holds', icon: '✓' };
+  if (risk <= 1) return { color: 'var(--warning)', label: 'Marginal', icon: '!' };
+  return { color: 'var(--critical)', label: 'Will lift', icon: '✕' };
+}
+
+function renderMetrics() {
+  const host = $('metrics');
+  const r = st.result;
+  if (!r) {
+    host.innerHTML = st.mesh
+      ? `<p class="muted">Ready. Press <b>Simulate</b> to run the print. <b>Sensitivity</b> shows which settings matter for this part; <b>Optimize</b> searches for settings that minimise warping.</p>`
+      : `<p class="muted">Load a model (or pick a sample part on the left), choose your printer and filament, then press <b>Simulate</b>.</p>`;
+    return;
+  }
+  const m = r.metrics;
+  const sRisk = statusOf(m.peelRisk);
+  const curl = m.rockAfter >= 0 ? 'edges curl up' : 'edges curl down';
+  host.innerHTML = `
+    <div class="tile"><div class="k">Peel risk while printing</div><div class="v">${(m.peelRisk * 100).toFixed(0)}%</div>
+      <div class="s"><span class="status-dot" style="background:${sRisk.color}"></span>${sRisk.icon} ${sRisk.label}</div></div>
+    <div class="tile"><div class="k">Corner lift on bed</div><div class="v">${m.maxLiftOnBed.toFixed(2)} mm</div>
+      <div class="s muted">${(m.detachedFraction * 100).toFixed(0)}% of first layer let go${m.runaway ? ' · still peeling' : ''}</div></div>
+    <div class="tile"><div class="k">Distortion after removal</div><div class="v">${m.flatnessAfter.toFixed(2)} mm</div>
+      <div class="s muted">bottom flatness · ${curl}</div></div>
+    <div class="tile"><div class="k">Warp score</div><div class="v">${m.score.toFixed(2)}</div><div class="s muted">lower is better</div></div>
+    <div class="tile"><div class="k">Chamber air</div><div class="v">${m.chamberTemp.toFixed(0)} °C</div><div class="s muted">${st.settings.printer.enclosed ? (st.settings.cooling.doorOpen ? 'door open' : 'enclosed') : 'open frame'}</div></div>
+    <div class="tile"><div class="k">Print time (est.)</div><div class="v">${fmtTime(m.printTime)}</div><div class="s muted">${r.voxels.length.toLocaleString()} voxels · ${r.grid.dx.toFixed(1)}×${r.grid.dz.toFixed(1)} mm</div></div>
+    ${st.stale ? '<div class="tile" style="align-self:center;border-style:dashed"><div class="k">Settings changed</div><div class="s">Press Simulate to update</div></div>' : ''}`;
+}
+
+function renderTabs() {
+  const tabs: { id: State['tab']; label: string }[] = [
+    { id: 'summary', label: 'Summary' },
+    { id: 'layers', label: 'Cooling per layer' },
+    { id: 'sens', label: 'Sensitivity' },
+    { id: 'opt', label: 'Optimizer' },
+  ];
+  const th = $('tabs');
+  th.innerHTML = tabs.map((t) => `<button data-tab="${t.id}" class="${st.tab === t.id ? 'active' : ''}">${t.label}</button>`).join('');
+  th.querySelectorAll('button').forEach((b) => { (b as HTMLButtonElement).onclick = () => { st.tab = b.dataset.tab as State['tab']; renderTabs(); }; });
+  const body = $('tab-body');
+  body.innerHTML = '';
+  const r = st.result;
+  if (st.tab === 'summary') {
+    if (!r) { body.innerHTML = `<p class="muted">${aboutText()}</p>`; return; }
+    const tips = advice(r);
+    body.innerHTML = `
+      ${r.warnings.length ? `<h4>Warnings</h4><ul class="warnings">${r.warnings.map((w) => `<li>${w}</li>`).join('')}</ul>` : ''}
+      <h4>What the simulation says</h4><ul class="warnings">${tips.map((t) => `<li>${t}</li>`).join('')}</ul>
+      <p class="note">Model: layer-by-layer heat flow with Bambu’s fan logic → temperature-dependent stress relaxation → voxel FEM with the first layer bonded to the plate (bonds let go above the plate’s peel strength). Numbers are only as good as the calibration: compare against a real print and adjust <i>Material model & calibration</i>. Solve times: ${Object.entries(r.timings).map(([k, v]) => `${k} ${v} ms`).join(', ')}.</p>`;
+  } else if (st.tab === 'layers') {
+    if (!r) { body.innerHTML = '<p class="muted">Run a simulation to see the per-layer fan speeds and layer times.</p>'; return; }
+    renderLayerCharts(body, r.layers);
+  } else if (st.tab === 'sens') {
+    body.appendChild(paramPicker('Settings to sweep (each run at its lowest and highest value, fast resolution):'));
+    const host = document.createElement('div');
+    body.appendChild(host);
+    if (!st.sens) { host.innerHTML = '<p class="muted">Press <b>Sensitivity</b> to see which settings change warping the most for this part.</p>'; return; }
+    renderTornado(host, st.sens.baseline.score, st.sens.entries, UNITS);
+  } else {
+    body.appendChild(paramPicker('Settings the optimizer may change (untick to lock one):'));
+    const host = document.createElement('div');
+    body.appendChild(host);
+    if (!st.opt) { host.innerHTML = '<p class="muted">Press <b>Optimize</b> to search for settings that minimise the warp score (pattern search, ~45 fast simulations).</p>'; return; }
+    renderOpt(host, st.opt);
+  }
+}
+
+const UNITS: Record<string, string> = { bedTemp: ' °C', chamberTarget: ' °C', fanMin: '%', fanMax: '%', auxFan: '%', exhaustFan: '%', closeFanFirstLayers: '', brimWidth: ' mm', infill: '%', doorOpen: 'bool', glue: 'bool' };
+
+function paramPicker(title: string) {
+  const d = document.createElement('div');
+  d.innerHTML = `<div class="note" style="margin-bottom:4px">${title}</div><div class="file-row" style="gap:12px;margin-bottom:8px">${defaultParams(st.settings).map((p) => `<label class="muted"><input type="checkbox" data-k="${p.key}" ${st.paramsOn.has(p.key) ? 'checked' : ''}> ${p.label}</label>`).join('')}</div>`;
+  d.querySelectorAll('input').forEach((i) => { (i as HTMLInputElement).onchange = () => { const k = (i as HTMLInputElement).dataset.k as ParamKey; if ((i as HTMLInputElement).checked) st.paramsOn.add(k); else st.paramsOn.delete(k); }; });
+  return d;
+}
+
+function renderOpt(host: HTMLElement, o: OptimizeResult) {
+  const specs = defaultParams(st.settings);
+  const fmt = (k: ParamKey, v: number | undefined) => (v === undefined ? '–' : UNITS[k] === 'bool' ? (v ? 'on' : 'off') : `${+v.toFixed(2)}${UNITS[k] ?? ''}`);
+  const rows = Object.keys(o.values).map((k) => {
+    const key = k as ParamKey;
+    const a = o.baseValues[key], b = o.values[key];
+    const label = specs.find((p) => p.key === key)?.label ?? key;
+    return `<tr><td>${label}</td><td>${fmt(key, a)}</td><td class="${a !== b ? 'changed' : ''}">${fmt(key, b)}</td></tr>`;
+  }).join('');
+  const mrow = (label: string, a: number, b: number, unit: string, pct = false) =>
+    `<tr><td>${label}</td><td>${pct ? (a * 100).toFixed(0) + '%' : a.toFixed(2) + unit}</td><td class="${Math.abs(a - b) > 1e-3 ? 'changed' : ''}">${pct ? (b * 100).toFixed(0) + '%' : b.toFixed(2) + unit}</td></tr>`;
+  host.innerHTML = `
+    <div class="chart-row">
+      <table class="data opt-table"><tr><th>Setting</th><th>Current</th><th>Suggested</th></tr>${rows}</table>
+      <table class="data opt-table"><tr><th>Result (fast resolution)</th><th>Current</th><th>Suggested</th></tr>
+        ${mrow('Peel risk', o.baseline.peelRisk, o.best.peelRisk, '', true)}
+        ${mrow('Distortion after removal', o.baseline.flatnessAfter, o.best.flatnessAfter, ' mm')}
+        ${mrow('Chamber air', o.baseline.chamberTemp, o.best.chamberTemp, ' °C')}
+        ${mrow('Warp score', o.baseline.score, o.best.score, '')}
+      </table>
+    </div>
+    <p class="note">${o.evaluations} simulations. Suggested settings respect the material’s chamber limit; part-fan max is kept at ≥30% for overhangs and bridges; still check quality if fan speeds dropped a lot.</p>
+    <button id="btn-apply" class="primary">Apply suggested settings and simulate</button>`;
+  $('btn-apply').onclick = () => {
+    for (const [k, v] of Object.entries(o.values)) setParam(st.settings, k as ParamKey, v!);
+    renderSidebar();
+    markStale();
+    simulate();
+  };
+}
+
+function advice(r: SimResult): string[] {
+  const m = r.metrics, s = st.settings;
+  const out: string[] = [];
+  if (m.peelRisk > 1) out.push(`The first layer is overloaded at the edges (peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength): corners will lift${m.runaway ? ' and the peel keeps spreading' : ''}.`);
+  else if (m.peelRisk > 0.7) out.push(`Edges are close to letting go (peel load ${(m.peelRisk * 100).toFixed(0)}%): small changes in bed cleanliness or drafts may tip it over.`);
+  else out.push(`The first layer should hold (peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength).`);
+  out.push(`After removal and cool-down the bottom deviates ${m.flatnessAfter.toFixed(2)} mm from flat (${m.rockAfter >= 0 ? 'edges curling up' : 'edges curling down'}).`);
+  if (m.peelRisk > 0.7) {
+    const ideas: string[] = [];
+    if (s.printer.chamberHeaterMax > 0 && s.temps.chamberTarget < Math.min(s.printer.chamberHeaterMax, s.material.maxChamber)) ideas.push('raise the chamber heater');
+    if (s.printer.enclosed && s.cooling.doorOpen) ideas.push('close the door');
+    if (s.cooling.auxFan > 0) ideas.push('turn the aux fan down');
+    if (s.printer.enclosed && s.cooling.exhaustFan > 30) ideas.push('lower the exhaust fan');
+    if (s.process.brimWidth < 5) ideas.push('add a brim');
+    if (!s.bed.glue) ideas.push('use glue stick');
+    if (ideas.length) out.push(`Things that usually help here: ${ideas.join(', ')}. Run <b>Sensitivity</b> to see which matters most for this part.`);
+  }
+  return out;
+}
+
+function aboutText() {
+  return 'WarpSim estimates where an FDM part will warp: it replays the print layer by layer (bed, nozzle, part fan, aux fan, exhaust, enclosure / chamber heater), tracks how much thermal shrinkage creep relaxes away, then solves the part on the build plate and after removal. Start from Bambu Studio system profiles, or import your own presets / project 3MF.';
+}
+
+// ------------------------------------------------------------------ boot
+renderSidebar();
+renderMetrics();
+renderTabs();
+renderLegend(null);
+
+// start with a sample so there is something to look at
+const first = SAMPLES[0];
+setMesh(first.make(), first.label);

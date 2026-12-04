@@ -1,0 +1,24 @@
+{
+  "name": "warpsim",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Browser-native FDM warping simulator: thermal history + viscoelastic relaxation + voxel FEA with bed adhesion, driven by Bambu Lab profiles.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "profiles": "node scripts/extract-bambu-profiles.mjs"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6",
+    "vitest": "^3.2.7"
+  }
+}

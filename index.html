@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WarpSim: FDM warping simulator</title>
+    <link rel="stylesheet" href="/src/ui/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">WarpSim <span class="tag">beta · runs entirely in your browser</span></div>
+      <div class="actions">
+        <button id="btn-sim" class="primary">Simulate</button>
+        <button id="btn-sens">Sensitivity</button>
+        <button id="btn-opt">Optimize</button>
+      </div>
+      <div class="progress" id="progress" hidden>
+        <div class="progress-label" id="progress-label"></div>
+        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+        <button id="btn-cancel" class="link">Cancel</button>
+      </div>
+    </header>
+    <main class="layout">
+      <aside class="sidebar" id="sidebar"></aside>
+      <section class="stage">
+        <div class="viewport" id="viewport">
+          <div class="drop-hint" id="drop-hint">Drop an STL, 3MF, OBJ or PLY here</div>
+          <div class="view-controls" id="view-controls"></div>
+          <div class="legend" id="legend" hidden></div>
+          <div class="tooltip" id="tooltip" hidden></div>
+        </div>
+        <div class="results" id="results">
+          <div class="metrics" id="metrics"><p class="muted">Load a model (or pick a sample), choose your printer and filament, then press <b>Simulate</b>.</p></div>
+          <div class="tabs" id="tabs"></div>
+          <div class="tab-body" id="tab-body"></div>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

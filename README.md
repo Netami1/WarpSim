@@ -1,0 +1,71 @@
+# WarpSim
+
+A browser-native FDM warping simulator. Load an STL / 3MF / OBJ / PLY, pick a Bambu Lab printer,
+filament and process profile (or import your own presets or a Bambu Studio project 3MF), and see
+where the part will lift off the bed while printing and how it will distort after removal. Then use
+**Sensitivity** to see which settings matter for *this* part, and **Optimize** to search for settings
+that minimise warping.
+
+Everything runs client-side (a Web Worker does the simulation); it can be hosted as a static site.
+
+```
+npm install
+npm run dev        # http://localhost:5173
+npm test           # physics trend tests (Node ≥ 18)
+npm run build      # static site in dist/
+npm run profiles   # regenerate src/data/bambu-presets.json from a local Bambu Studio install
+```
+
+## How the simulation works
+
+1. **Voxelise** the mesh (ray-parity fill) on a grid whose layer height is a multiple of the profile's
+   layer height. Each voxel gets a solid fraction from walls, top/bottom shells and sparse infill.
+2. **Thermal history** (`src/sim/thermal.ts`): explicit finite-volume heat conduction, layer by layer.
+   Material is deposited at nozzle temperature in a serpentine order. Bed contact, natural convection,
+   part fan, aux fan and exhaust fan are applied to exposed faces. Fan speeds follow Bambu's logic:
+   `close_fan_the_first_x_layers`, min/max interpolated between `slow_down_layer_time` and
+   `fan_cooling_layer_time`, plus slow-down for short layers. The chamber temperature comes from bed
+   heat, door / lid, exhaust fan and an optional chamber heater.
+3. **Stress relaxation**: each voxel tracks how much of its thermal shrinkage below the stress-free
+   temperature (≈ Tg) creep has relaxed away. The time constant collapses ~1 decade per 3.5 K below Tg
+   (WLF-like). This is why a hot chamber or hot bed reduces warping: material near Tg forgets its stress.
+4. **Mechanics** (`src/sim/mechanics.ts`, `fem.ts`, `multigrid.ts`): linear voxel FEM with 8-node
+   bricks using incompatible modes, so thin plates bend correctly. It is solved by CG with a geometric
+   multigrid preconditioner.
+   - *On the bed*: the first layer is bonded with springs. Bonds whose peel load (averaged over a
+     10 mm process zone) exceeds the plate's adhesion let go, iterating as the peel front advances.
+     The brim adds bond area along the outline.
+   - *After removal*: the free part under its residual (unrelaxed) strain, with uniform shrinkage
+     removed (the slicer's shrink compensation handles that).
+5. **Metrics**: peel risk (bond load / strength at the worst edges, fully bonded), corner lift and
+   detached area, bottom flatness after removal, and a single warp score used by the optimizer.
+
+The optimizer and sensitivity sweep use the fast resolution and the bonded-only solve ("quick mode"),
+which ranks settings consistently with full runs and costs about 2–3 s per evaluation.
+
+## Calibration status: read this
+
+The physics is real, but several constants have **not been fitted to measured prints yet**:
+heat-transfer coefficients, per-plate adhesion strengths, relaxation rates and the enclosure heat gain.
+All of them are exposed under *Material model & calibration*. The current values give qualitatively
+correct trends, checked in `test/sim.test.ts` and `scripts/calibrate.ts`:
+
+- ABS warps more than PLA.
+- Closing the door or heating the chamber reduces warping.
+- The aux fan and an open frame increase it.
+- A brim, glue and a hotter bed help.
+- PC is very hard without a heated chamber.
+
+Absolute millimetres should not be trusted until calibrated against real parts. The open-frame
+penalty (P1P vs X1C) is also smaller than real-world experience suggests.
+
+## Known limitations / roadmap
+
+- Bed-held state assumes new layers attach to an undeformed substrate. An incremental
+  element-birth solve would capture curl that accumulates during tall prints.
+- Peel uses a stress criterion averaged over a fixed length, not a fracture-energy model.
+- No supports, no per-object multi-plate handling (all 3MF build items are simulated as one print).
+- Fan airflow is a direction-weighted heat-transfer coefficient, not CFD.
+- Bambu profile values in `src/data/bambu-presets.json` are extracted from the local Bambu Studio
+  install (settings only, inheritance resolved).
+- Calibration loop: print the sample parts, scan them, fit adhesion / relaxation / h values.

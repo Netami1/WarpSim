@@ -1,0 +1,231 @@
+// Shared types between the UI thread and the simulation worker.
+// Units: mm, s, °C, MPa (N/mm²), W.
+
+export type PlateType = 'textured_pei' | 'smooth_pei' | 'cool' | 'engineering' | 'supertack';
+export type FanDirection = 'left' | 'right' | 'both' | 'undefine';
+export type Resolution = 'fast' | 'normal' | 'fine';
+
+export interface MaterialProps {
+  /** Display name of the physical model used (e.g. "ABS"). */
+  name: string;
+  /** Effective linear shrinkage coefficient below the stress-free temperature, 1/K. */
+  cte: number;
+  /** Stress-free / solidification temperature (Tg for amorphous, effective set point for semi-crystalline), °C. */
+  tSolid: number;
+  /** Young's modulus at room temperature, MPa. */
+  E: number;
+  poisson: number;
+  /** Density, g/cm³. */
+  density: number;
+  /** Thermal conductivity, W/(m·K). */
+  conductivity: number;
+  /** Specific heat, J/(kg·K). */
+  specificHeat: number;
+  /** Peel strength of the first layer on a textured PEI plate at the ideal bed temperature, MPa (voxel-averaged). */
+  adhesion: number;
+  /** Per-plate multiplier on adhesion. */
+  plateAdhesion: Record<PlateType, number>;
+  /** Multiplier when glue stick is used. */
+  glueFactor: number;
+  /** Stress relaxation: time constant at tSolid (s) and kelvin per decade of slow-down below it. */
+  relaxTau0: number;
+  relaxDecadeK: number;
+  /** Highest chamber temperature before heat creep / softening problems, °C. */
+  maxChamber: number;
+  /** Recommended bed temperature range, °C. */
+  bedRange: [number, number];
+}
+
+export interface PrinterSpec {
+  id: string;
+  name: string;
+  bed: [number, number];
+  height: number;
+  enclosed: boolean;
+  auxFan: boolean;
+  fanDirection: FanDirection;
+  chamberHeaterMax: number;
+}
+
+export interface ProcessSettings {
+  layerHeight: number;
+  firstLayerHeight: number;
+  lineWidth: number;
+  wallLoops: number;
+  topLayers: number;
+  bottomLayers: number;
+  /** 0..1 */
+  infill: number;
+  /** mm, 0 = none */
+  brimWidth: number;
+  /** representative print speed, mm/s */
+  printSpeed: number;
+  firstLayerSpeed: number;
+  /** filament max volumetric speed, mm³/s */
+  maxVolSpeed: number;
+}
+
+export interface CoolingSettings {
+  fanMin: number; // %
+  fanMax: number; // %
+  fanCoolingLayerTime: number; // s, layer time above which fan = min
+  slowDownLayerTime: number; // s, layer time below which fan = max and printing slows
+  slowDownEnabled: boolean;
+  closeFanFirstLayers: number;
+  fullFanSpeedLayer: number;
+  auxFan: number; // %
+  exhaustFan: number; // %
+  doorOpen: boolean;
+}
+
+export interface TempSettings {
+  nozzle: number;
+  nozzleFirst: number;
+  bed: number;
+  /** active chamber heater target, 0 = off (passive) */
+  chamberTarget: number;
+  room: number;
+}
+
+export interface BedSettings {
+  plate: PlateType;
+  glue: boolean;
+}
+
+/** Tunable model constants; exposed in the UI so the model can be calibrated against real prints. */
+export interface Calibration {
+  hNatural: number; // W/m²K natural convection + linearised radiation
+  hFanMax: number; // W/m²K part cooling fan at 100% on the freshly printed surface
+  hAuxMax: number; // W/m²K aux fan at 100% on surfaces facing it
+  hBedContact: number; // W/m²K part/bed contact conductance
+  fanDecayMm: number; // how fast part-fan influence fades below the print height
+  passiveChamberGain: number; // fraction of (bed - room) the closed enclosure reaches
+  adhesionScale: number;
+  shrinkScale: number;
+  relaxScale: number; // multiplies relaxation time constants
+}
+
+export interface SimSettings {
+  printer: PrinterSpec;
+  material: MaterialProps;
+  filamentType: string;
+  process: ProcessSettings;
+  cooling: CoolingSettings;
+  temps: TempSettings;
+  bed: BedSettings;
+  calib: Calibration;
+  resolution: Resolution;
+}
+
+export interface MeshData {
+  positions: Float32Array; // xyz triplets
+  indices: Uint32Array; // triangles
+}
+
+export interface LayerStat {
+  z: number;
+  layerTime: number;
+  fan: number;
+  aux: number;
+  area: number;
+}
+
+export interface Metrics {
+  /** max lift of the first layer off the bed at the end of the print, mm */
+  maxLiftOnBed: number;
+  /** fraction of the first-layer area detached from the bed */
+  detachedFraction: number;
+  /** highest bed-bond utilisation (peel force / capacity) among still-attached nodes */
+  peakAdhesionUse: number;
+  /** peel demand / bond capacity at the worst edge spots with every bond intact (>1 = it will lift) */
+  peelRisk: number;
+  /** the peel front kept advancing: the part is likely to come off the bed */
+  runaway: boolean;
+  /** after removal & cool-down: deviation of the bottom face from flat (peak-to-valley), mm */
+  flatnessAfter: number;
+  /** after removal: max corner/edge rise when resting on a table, mm */
+  rockAfter: number;
+  /** max total displacement magnitude after removal, mm */
+  maxDispAfter: number;
+  printTime: number;
+  chamberTemp: number;
+  /** single score the optimizer minimises */
+  score: number;
+}
+
+export interface GridInfo {
+  nx: number; ny: number; nz: number;
+  dx: number; dz: number;
+  origin: [number, number, number];
+}
+
+export interface SimResult {
+  grid: GridInfo;
+  /** grid index (i + nx*(j + ny*k)) per active voxel */
+  voxels: Int32Array;
+  slabOf: Int16Array;
+  fill: Float32Array;
+  /** temperature at the end of the print */
+  tempEnd: Float32Array;
+  /** time each voxel was first deposited */
+  depositTime: Float32Array;
+  /** locked (unrelaxed) eigenstrain driving warp while on the bed */
+  strainOnBed: Float32Array;
+  /** relaxed fraction of the thermal strain, 0..1 */
+  relaxed: Float32Array;
+  /** node grid index per FE node, and its displacement (on bed / after removal) */
+  nodes: Int32Array;
+  dispOnBed: Float32Array;
+  dispAfter: Float32Array;
+  /** per FE node: 1 = bottom node attached, 2 = bottom node detached, 0 = not a bottom node */
+  bedState: Uint8Array;
+  adhesionUse: Float32Array;
+  snapshots: { t: number; slab: number; temp: Float32Array }[];
+  layers: LayerStat[];
+  metrics: Metrics;
+  warnings: string[];
+  timings: Record<string, number>;
+}
+
+export type ParamKey =
+  | 'bedTemp' | 'chamberTarget' | 'doorOpen' | 'fanMin' | 'fanMax' | 'auxFan'
+  | 'exhaustFan' | 'closeFanFirstLayers' | 'brimWidth' | 'infill' | 'glue';
+
+export interface ParamSpec {
+  key: ParamKey;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  integer?: boolean;
+  boolean?: boolean;
+}
+
+export interface SensitivityEntry {
+  key: ParamKey;
+  label: string;
+  base: number;
+  low: { value: number; score: number; lift: number; flat: number };
+  high: { value: number; score: number; lift: number; flat: number };
+}
+
+export interface OptimizeResult {
+  baseline: Metrics;
+  best: Metrics;
+  values: Partial<Record<ParamKey, number>>;
+  baseValues: Partial<Record<ParamKey, number>>;
+  evaluations: number;
+  history: { score: number; values: Partial<Record<ParamKey, number>> }[];
+}
+
+export type WorkerRequest =
+  | { id: number; type: 'simulate'; mesh: MeshData; settings: SimSettings }
+  | { id: number; type: 'sensitivity'; mesh: MeshData; settings: SimSettings; params: ParamSpec[] }
+  | { id: number; type: 'optimize'; mesh: MeshData; settings: SimSettings; params: ParamSpec[]; maxEvals: number };
+
+export type WorkerResponse =
+  | { id: number; type: 'progress'; stage: string; fraction: number }
+  | { id: number; type: 'simulate'; result: SimResult }
+  | { id: number; type: 'sensitivity'; baseline: Metrics; entries: SensitivityEntry[] }
+  | { id: number; type: 'optimize'; result: OptimizeResult }
+  | { id: number; type: 'error'; message: string };

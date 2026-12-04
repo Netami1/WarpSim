@@ -1,0 +1,143 @@
+import type { Metrics, OptimizeResult, ParamKey, ParamSpec, SensitivityEntry, SimSettings } from './types';
+import type { WarpSession } from './warp';
+
+// Settings the optimizer / sensitivity sweep may change.
+
+export function getParam(s: SimSettings, key: ParamKey): number {
+  switch (key) {
+    case 'bedTemp': return s.temps.bed;
+    case 'chamberTarget': return s.temps.chamberTarget;
+    case 'doorOpen': return s.cooling.doorOpen ? 1 : 0;
+    case 'fanMin': return s.cooling.fanMin;
+    case 'fanMax': return s.cooling.fanMax;
+    case 'auxFan': return s.cooling.auxFan;
+    case 'exhaustFan': return s.cooling.exhaustFan;
+    case 'closeFanFirstLayers': return s.cooling.closeFanFirstLayers;
+    case 'brimWidth': return s.process.brimWidth;
+    case 'infill': return Math.round(s.process.infill * 100);
+    case 'glue': return s.bed.glue ? 1 : 0;
+  }
+}
+
+export function setParam(s: SimSettings, key: ParamKey, v: number) {
+  switch (key) {
+    case 'bedTemp': s.temps.bed = v; break;
+    case 'chamberTarget': s.temps.chamberTarget = v; break;
+    case 'doorOpen': s.cooling.doorOpen = v >= 0.5; break;
+    case 'fanMin': s.cooling.fanMin = v; if (s.cooling.fanMax < v) s.cooling.fanMax = v; break;
+    case 'fanMax': s.cooling.fanMax = v; if (s.cooling.fanMin > v) s.cooling.fanMin = v; break;
+    case 'auxFan': s.cooling.auxFan = v; break;
+    case 'exhaustFan': s.cooling.exhaustFan = v; break;
+    case 'closeFanFirstLayers': s.cooling.closeFanFirstLayers = Math.round(v); break;
+    case 'brimWidth': s.process.brimWidth = v; break;
+    case 'infill': s.process.infill = v / 100; break;
+    case 'glue': s.bed.glue = v >= 0.5; break;
+  }
+}
+
+/** Parameters that make sense for this printer/material, with bounds. */
+export function defaultParams(s: SimSettings): ParamSpec[] {
+  const m = s.material, p = s.printer;
+  const out: ParamSpec[] = [
+    { key: 'bedTemp', label: 'Bed temperature (°C)', min: m.bedRange[0], max: m.bedRange[1], step: 5 },
+    { key: 'fanMin', label: 'Part fan min (%)', min: 0, max: 100, step: 10 },
+    // keep some part cooling for overhangs and bridges: never below 30% (or the profile's own max if lower)
+    { key: 'fanMax', label: 'Part fan max (%)', min: Math.min(30, s.cooling.fanMax), max: 100, step: 10 },
+    { key: 'closeFanFirstLayers', label: 'No fan first layers', min: 0, max: 10, step: 1, integer: true },
+    { key: 'brimWidth', label: 'Brim width (mm)', min: 0, max: 15, step: 1 },
+    { key: 'glue', label: 'Glue stick', min: 0, max: 1, step: 1, boolean: true },
+  ];
+  if (p.auxFan) out.push({ key: 'auxFan', label: 'Aux fan (%)', min: 0, max: 100, step: 10 });
+  if (p.enclosed) {
+    out.push({ key: 'exhaustFan', label: 'Exhaust fan (%)', min: 0, max: 100, step: 10 });
+    out.push({ key: 'doorOpen', label: 'Door / lid open', min: 0, max: 1, step: 1, boolean: true });
+  }
+  if (p.chamberHeaterMax > 0) {
+    out.push({ key: 'chamberTarget', label: 'Chamber heater (°C)', min: 0, max: Math.min(p.chamberHeaterMax, m.maxChamber), step: 5 });
+  }
+  return out;
+}
+
+function evaluate(session: WarpSession, base: SimSettings, values: Partial<Record<ParamKey, number>>): Metrics {
+  const s: SimSettings = structuredClone(base);
+  for (const [k, v] of Object.entries(values)) setParam(s, k as ParamKey, v!);
+  const r = session.run(s, undefined, false);
+  // keep the material within its comfort zone
+  let penalty = 0;
+  if (r.metrics.chamberTemp > s.material.maxChamber) penalty += 0.2 * (r.metrics.chamberTemp - s.material.maxChamber);
+  return { ...r.metrics, score: r.metrics.score + penalty };
+}
+
+export function sensitivity(session: WarpSession, base: SimSettings, params: ParamSpec[], onProgress?: (f: number) => void) {
+  const baseline = evaluate(session, base, {});
+  const entries: SensitivityEntry[] = [];
+  let done = 0;
+  for (const p of params) {
+    const cur = getParam(base, p.key);
+    const lowV = p.boolean ? 0 : p.min, highV = p.boolean ? 1 : p.max;
+    const lo = lowV === cur ? baseline : evaluate(session, base, { [p.key]: lowV });
+    onProgress?.(++done / (2 * params.length));
+    const hi = highV === cur ? baseline : evaluate(session, base, { [p.key]: highV });
+    onProgress?.(++done / (2 * params.length));
+    entries.push({
+      key: p.key, label: p.label, base: cur,
+      low: { value: lowV, score: lo.score, lift: lo.maxLiftOnBed, flat: lo.flatnessAfter },
+      high: { value: highV, score: hi.score, lift: hi.maxLiftOnBed, flat: hi.flatnessAfter },
+    });
+  }
+  entries.sort((a, b) => Math.abs(b.high.score - b.low.score) - Math.abs(a.high.score - a.low.score));
+  return { baseline, entries };
+}
+
+/** Pattern search (coordinate descent with step halving) over the chosen parameters. */
+export function optimize(session: WarpSession, base: SimSettings, params: ParamSpec[], maxEvals: number, onProgress?: (f: number) => void): OptimizeResult {
+  const baseValues: Partial<Record<ParamKey, number>> = {};
+  for (const p of params) baseValues[p.key] = getParam(base, p.key);
+  const baseline = evaluate(session, base, {});
+  let bestV = { ...baseValues };
+  let best = baseline;
+  let evals = 1;
+  const history = [{ score: best.score, values: { ...bestV } }];
+  const steps = new Map<ParamKey, number>();
+  for (const p of params) steps.set(p.key, p.boolean ? 1 : Math.max(p.step, (p.max - p.min) / 4));
+  const clampQ = (p: ParamSpec, v: number) => {
+    v = Math.min(p.max, Math.max(p.min, v));
+    if (p.boolean) return v >= 0.5 ? 1 : 0;
+    if (p.integer) return Math.round(v);
+    return Math.round(v / p.step) * p.step;
+  };
+  let improved = true;
+  while (evals < maxEvals && improved) {
+    improved = false;
+    for (const p of params) {
+      if (evals >= maxEvals) break;
+      const st = steps.get(p.key)!;
+      const cur = bestV[p.key]!;
+      const cands = p.boolean ? [1 - cur] : [cur - st, cur + st];
+      for (const c0 of cands) {
+        const c = clampQ(p, c0);
+        if (c === cur) continue;
+        const vals = { ...bestV, [p.key]: c };
+        const m = evaluate(session, base, vals);
+        evals++;
+        onProgress?.(Math.min(1, evals / maxEvals));
+        if (m.score < best.score - 1e-4) {
+          best = m; bestV = vals; improved = true;
+          history.push({ score: m.score, values: { ...vals } });
+          break;
+        }
+      }
+    }
+    if (!improved) {
+      // refine steps and keep going while any can still shrink
+      let any = false;
+      for (const p of params) {
+        if (p.boolean) continue;
+        const st = steps.get(p.key)!;
+        if (st / 2 >= p.step) { steps.set(p.key, st / 2); any = true; }
+      }
+      improved = any;
+    }
+  }
+  return { baseline, best, values: bestV, baseValues, evaluations: evals, history };
+}
