@@ -38,6 +38,9 @@ them. Drag a part to move it anywhere, onto another plate or off the plates. Cli
 the *Plate* menu, to select it. Only the selected plate is simulated, with all its parts together, as
 one print. Parts that stick out past a plate edge show in amber. A part belongs to the plate under
 its centre. *Add plate* adds an empty plate. Moving parts or switching plates clears the results.
+Drag the edge of the settings panel or of the results panel to resize it (double-click the edge to put it
+back); the sizes are remembered. In a narrow window the page becomes one column: the view, the results,
+then the settings.
 **Reset** (top right) starts over as if WarpSim had just been opened: no model, no results, and every
 setting, preset choice and imported preset source back to its default.
 While a simulation runs, the parts are hidden and the viewport shows one overall progress ring.

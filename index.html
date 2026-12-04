@@ -18,8 +18,9 @@
       </div>
       <button id="btn-reset" class="reset" title="Start over as if WarpSim had just been opened: the model, results and all settings go back to their defaults">Reset</button>
     </header>
-    <main class="layout">
+    <main class="layout" id="layout">
       <aside class="sidebar" id="sidebar"></aside>
+      <div class="splitter vertical" id="edge-sidebar" role="separator" aria-orientation="vertical" aria-label="Resize the settings panel" aria-controls="sidebar" tabindex="0" title="Drag to resize · double-click to reset"></div>
       <section class="stage">
         <div class="viewport" id="viewport">
           <div class="drop-hint" id="drop-hint">Drop an STL, 3MF, OBJ or PLY here</div>
@@ -38,6 +39,7 @@
             </div>
           </div>
         </div>
+        <div class="splitter horizontal" id="edge-results" role="separator" aria-orientation="horizontal" aria-label="Resize the results panel" aria-controls="results" tabindex="0" title="Drag to resize · double-click to reset"></div>
         <div class="results" id="results">
           <div class="metrics" id="metrics"><p class="muted">Load a model (or pick a sample), choose your printer and filament, then press <b>Simulate</b>.</p></div>
           <div class="tabs" id="tabs"></div>

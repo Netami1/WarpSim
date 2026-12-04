@@ -19,6 +19,7 @@
   --viewport-bg: #e9ecf0;
   font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   font-size: 13px;
+  --topbar-h: 48px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -54,7 +55,7 @@ input[type='checkbox'] { width: 16px; height: 16px; }
 input[type='range'] { padding: 0; }
 
 .topbar {
-  height: 48px; display: flex; align-items: center; gap: 16px; padding: 0 16px;
+  height: var(--topbar-h); display: flex; align-items: center; gap: 16px; padding: 0 16px; min-width: 0;
   background: var(--surface-1); border-bottom: 1px solid var(--border);
 }
 .brand { font-weight: 650; font-size: 15px; }
@@ -78,9 +79,27 @@ input[type='range'] { padding: 0; }
 .busy-label { color: var(--text-secondary); font-size: 14px; max-width: 320px; text-align: center; }
 @media (prefers-reduced-motion: reduce) { .busy.indeterminate .busy-arc { animation-duration: 3s; } }
 
-.layout { display: grid; grid-template-columns: 340px 1fr; height: calc(100% - 48px); }
-.sidebar { overflow-y: auto; border-right: 1px solid var(--border); background: var(--surface-1); padding: 8px 0 40px; }
-.stage { display: grid; grid-template-rows: 1fr 300px; min-height: 0; min-width: 0; }
+.layout {
+  display: grid; grid-template-columns: var(--sidebar-w, 360px) auto minmax(0, 1fr);
+  height: calc(100% - var(--topbar-h)); min-height: 0;
+}
+.sidebar { overflow-y: auto; background: var(--surface-1); padding: 8px 0 40px; min-width: 0; container-type: inline-size; }
+.stage { display: grid; grid-template-rows: minmax(0, 1fr) auto var(--results-h, 300px); min-height: 0; min-width: 0; }
+
+/* draggable panel edges (src/ui/splitters.ts): a 1 px line with a wider grab area */
+.splitter { position: relative; z-index: 6; background: var(--border); touch-action: none; outline: none; }
+.splitter.vertical { width: 1px; cursor: col-resize; }
+.splitter.horizontal { height: 1px; cursor: row-resize; }
+.splitter::before { content: ''; position: absolute; }
+.splitter.vertical::before { inset: 0 -4px; }
+.splitter.horizontal::before { inset: -4px 0; }
+.splitter::after { content: ''; position: absolute; background: var(--accent); opacity: 0; transition: opacity 0.12s; }
+.splitter.vertical::after { inset: 0 -1px; }
+.splitter.horizontal::after { inset: -1px 0; }
+.splitter:hover::after, .splitter.dragging::after, .splitter:focus-visible::after { opacity: 1; }
+body.resizing-x { cursor: col-resize; user-select: none; }
+body.resizing-y { cursor: row-resize; user-select: none; }
+body.resizing-x .viewport, body.resizing-y .viewport { pointer-events: none; }
 
 details.section { border-bottom: 1px solid var(--border); }
 details.section > summary {
@@ -88,8 +107,15 @@ details.section > summary {
 }
 details.section > summary::after { content: '▾'; color: var(--text-secondary); }
 details.section:not([open]) > summary::after { content: '▸'; }
-.fields { padding: 0 14px 12px; display: grid; gap: 7px; }
-.field { display: grid; grid-template-columns: 1fr 120px; align-items: center; gap: 8px; }
+.fields { padding: 0 14px 12px; display: grid; gap: 7px; grid-template-columns: fit-content(45%) minmax(0, 1fr); }
+.fields > * { grid-column: 1 / -1; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(72px, 120px); align-items: center; gap: 8px; }
+/* preset and option pickers: the label takes what it needs, the menu all the rest */
+/* the menus of one section line up: their labels share a column as wide as the longest */
+.fields > .field.choice { grid-template-columns: subgrid; }
+.local-presets .field.choice { grid-template-columns: fit-content(45%) minmax(0, 1fr); }
+.fields > .field.choice.wide { grid-template-columns: minmax(0, 1fr); }
+.field label { overflow-wrap: anywhere; }
 .field.wide { grid-template-columns: 1fr; }
 .field label { color: var(--text-secondary); }
 .field .hint { grid-column: 1 / -1; color: var(--text-secondary); font-size: 11.5px; margin-top: -3px; }
@@ -165,3 +191,22 @@ table.data th { color: var(--text-secondary); font-weight: 500; }
 .opt-table td.changed { font-weight: 650; }
 .local-presets { display: grid; gap: 6px; padding: 8px 10px; margin-bottom: 4px; background: var(--surface-2); border-radius: 8px; }
 .local-presets code { word-break: break-all; font-size: 11.5px; background: var(--surface-1); padding: 0 3px; border-radius: 3px; }
+
+/* a narrow settings panel: labels go above their controls */
+@container (max-width: 300px) {
+  .field:not(.check), .fields > .field.choice, .local-presets .field.choice { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+}
+
+/* small windows and phones: one column, the model first, the settings below it, the page scrolls */
+@media (max-width: 760px) {
+  :root { --topbar-h: auto; }
+  html, body { height: auto; }
+  .topbar { flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; }
+  .brand .tag { display: none; }
+  .layout { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .splitter { display: none; }
+  .stage { order: -1; height: 100svh; grid-template-rows: minmax(0, 1fr) minmax(200px, 42%); border-bottom: 1px solid var(--border); }
+  .sidebar { overflow: visible; padding-bottom: 16px; }
+  .legend { min-width: 0; }
+  .legend .dev-bar { height: 80px; }
+}

@@ -10,6 +10,7 @@ import { defaultParams, setParam } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
+import { initSplitters, LAYOUT_KEY } from './ui/splitters';
 import { DEVIATION, deviationGradient, fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 
 // ------------------------------------------------------------------ state
@@ -356,7 +357,7 @@ $('btn-opt').onclick = runOptimize;
 // source, then reload. (The copy of the slicer's presets stays cached; it is data, not a setting.)
 $('btn-reset').onclick = () => {
   if (!confirm('Reset WarpSim? This removes the loaded model and results and puts every setting back to its default.')) return;
-  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); } catch { /* private mode */ }
+  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); localStorage.removeItem(LAYOUT_KEY); } catch { /* private mode */ }
   location.reload();
 };
 setBusy(false);
@@ -577,7 +578,7 @@ function localPresetsHtml() {
       return `<option value="${x.id}" ${st.slicer === x.id ? 'selected' : ''}>${x.name}${found ? (found.found ? ' (found)' : ' (not installed)') : ''}</option>`;
     }),
   ].join('');
-  const select = `<div class="field"><label for="sel-slicer">Presets from</label><select id="sel-slicer">${options}</select></div>`;
+  const select = `<div class="field choice"><label for="sel-slicer">Presets from</label><select id="sel-slicer">${options}</select></div>`;
   if (!info) {
     return `<div class="local-presets">${select}<div class="note">Pick Bambu Studio or OrcaSlicer to use the printers, filaments and processes you print with, including your own presets.</div></div>`;
   }
@@ -642,6 +643,8 @@ function presetHint(p: { source?: string; inherits?: string } | undefined) {
   return undefined;
 }
 
+initSplitters($('layout'), $('edge-sidebar'), $('viewport').parentElement!, $('edge-results'));
+
 const vp = $('viewport');
 vp.addEventListener('dragover', (e) => { e.preventDefault(); vp.classList.add('dragover'); });
 vp.addEventListener('dragleave', () => vp.classList.remove('dragover'));
@@ -681,7 +684,7 @@ function section(title: string, fields: Field[], open = true, extra = '') {
   for (const f of fields) {
     if (f.show === false) continue;
     const row = document.createElement('div');
-    row.className = `field${f.kind === 'check' ? ' check' : ''}${f.kind === 'select' && (f.options?.length ?? 0) > 0 && f.label === '' ? ' wide' : ''}`;
+    row.className = `field${f.kind === 'check' ? ' check' : ''}${f.kind === 'select' ? ' choice' : ''}${f.kind === 'select' && (f.options?.length ?? 0) > 0 && f.label === '' ? ' wide' : ''}`;
     const id = `f-${Math.random().toString(36).slice(2, 9)}`;
     let input: HTMLInputElement | HTMLSelectElement;
     if (f.kind === 'select') {
@@ -697,6 +700,9 @@ function section(title: string, fields: Field[], open = true, extra = '') {
         } else sel.appendChild(opt);
       }
       sel.value = String(f.get());
+      const tip = () => { sel.title = sel.selectedOptions[0]?.textContent ?? ''; };
+      tip();
+      sel.addEventListener('change', tip);
       input = sel;
     } else {
       const inp = document.createElement('input');
