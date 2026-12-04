@@ -37,6 +37,7 @@ export const DEFAULT_CALIBRATION: Calibration = {
   hFanMax: 110,
   hAuxMax: 45,
   hBedContact: 400,
+  plateResistance: 0.004,
   fanDecayMm: 6,
   passiveChamberGain: 0.3,
   adhesionScale: 1,

@@ -7,6 +7,7 @@ import { loadModelFile, type LoadedModel } from './io/loadMesh';
 import { centreOnPlate, placement, plateMesh, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
 import { SAMPLES } from './io/samples';
 import { defaultParams, setParam } from './sim/optimize';
+import { bedSurfaceTemp } from './sim/thermal';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
 import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
@@ -755,9 +756,9 @@ function renderSidebar() {
   // Temperatures
   sb.appendChild(section('Temperatures', [
     { label: 'Nozzle (°C)', kind: 'number', min: 150, max: 350, step: 5, get: () => s.temps.nozzle, set: (v) => { s.temps.nozzle = v; } },
-    { label: 'Bed (°C)', kind: 'number', min: 0, max: 130, step: 5, rebuild: true, get: () => s.temps.bed, set: (v) => followPrinterFan(() => { s.temps.bed = v; }) },
+    { label: 'Bed (°C)', kind: 'number', min: 0, max: 130, step: 5, rebuild: true, get: () => s.temps.bed, set: (v) => followPrinterFan(() => { s.temps.bed = v; }), hint: `Plate surface about ${bedSurfaceTemp(s).toFixed(0)} °C: the sheet runs cooler than the heater, more so on an open frame.` },
     { label: 'Chamber heater (°C, 0 = off)', kind: 'number', min: 0, max: s.printer.chamberHeaterMax, step: 5, rebuild: true, get: () => s.temps.chamberTarget, set: (v) => followPrinterFan(() => { s.temps.chamberTarget = v; if (v > 0) s.printer.enclosed = true; }), show: s.printer.chamberHeaterMax > 0 },
-    { label: 'Room (°C)', kind: 'number', min: 5, max: 45, step: 1, get: () => s.temps.room, set: (v) => { s.temps.room = v; } },
+    { label: 'Room (°C)', kind: 'number', min: 5, max: 45, step: 1, rebuild: true, get: () => s.temps.room, set: (v) => { s.temps.room = v; } },
   ]));
 
   // Cooling
@@ -803,6 +804,7 @@ function renderSidebar() {
     { label: 'Creep / relaxation scale', kind: 'number', min: 0.01, max: 100, step: 0.1, get: () => c.relaxScale, set: (v) => { c.relaxScale = v; }, hint: 'Multiplies relaxation time: higher = less stress relief.' },
     { label: 'Part fan h at 100% (W/m²K)', kind: 'number', min: 0, max: 500, step: 5, get: () => c.hFanMax, set: (v) => { c.hFanMax = v; } },
     { label: 'Aux fan h at 100% (W/m²K)', kind: 'number', min: 0, max: 300, step: 5, get: () => c.hAuxMax, set: (v) => { c.hAuxMax = v; } },
+    { label: 'Plate resistance (m²K/W)', kind: 'number', min: 0, max: 0.05, step: 0.001, get: () => c.plateResistance, set: (v) => { c.plateResistance = v; }, hint: 'Heater to plate surface (sheet, magnet, coating). Higher = the surface runs cooler than the set bed temperature.' },
     { label: 'Enclosure heat gain', kind: 'number', min: 0, max: 1, step: 0.05, get: () => c.passiveChamberGain, set: (v) => { c.passiveChamberGain = v; }, hint: 'Fraction of (bed − room) the closed chamber reaches passively.' },
     { label: 'Resolution', kind: 'select', options: [{ value: 'fast', label: 'Fast (~4k voxels)' }, { value: 'normal', label: 'Normal (~12k voxels)' }, { value: 'fine', label: 'Fine (~32k voxels)' }], get: () => s.resolution, set: (v) => { s.resolution = v; } },
   ], false, `<div class="file-row"><button id="btn-cal-reset" class="link">Reset calibration</button></div>`));

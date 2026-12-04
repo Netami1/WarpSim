@@ -49,6 +49,19 @@ export function chamberState(s: SimSettings): { temp: number; fan: number } {
   return { temp: t, fan };
 }
 
+/** Extra convection on an open-frame printer: room drafts reach every surface. */
+export const OPEN_DRAFT_H = 15;
+
+/**
+ * Temperature of the plate surface the part sits on. The set point is measured in the heater;
+ * the sheet, magnet and coating above it lose heat to the air, more so in drafts on an open frame.
+ */
+export function bedSurfaceTemp(s: SimSettings): number {
+  const air = chamberTemperature(s);
+  const rh = s.calib.plateResistance * (s.calib.hNatural + (s.printer.enclosed ? 0 : OPEN_DRAFT_H));
+  return s.temps.bed - (rh / (1 + rh)) * Math.max(0, s.temps.bed - air);
+}
+
 /** Bambu-style part-cooling fan speed for a layer (percent). */
 export function layerFan(s: SimSettings, layerIndex: number, layerTime: number): number {
   const c = s.cooling;
@@ -76,7 +89,7 @@ export function runThermal(
   const mat = s.material, proc = s.process, cal = s.calib;
   const Ts = mat.tSolid;
   const tCh = chamberTemperature(s);
-  const tBed = s.temps.bed;
+  const tBed = bedSurfaceTemp(s);
 
   // --- material properties in mm units
   const rho = mat.density * 1e-6; // kg/mm³
@@ -167,9 +180,10 @@ export function runThermal(
   }
   const dt = Math.min(0.9 * dtc, 2.0, Math.max(0.05, printTime / 50));
 
-  // --- per-slab air temperature (hot bed warms the air near it)
+  // --- per-slab air temperature (hot bed warms the air near it; on an open frame drafts sweep most of that away)
   const tAir = new Float64Array(nz);
-  for (let k = 0; k < nz; k++) tAir[k] = tCh + (tBed - tCh) * 0.35 * Math.exp(-((k + 0.5) * dz) / 10);
+  const bedPlume = s.printer.enclosed ? 0.35 : 0.15;
+  for (let k = 0; k < nz; k++) tAir[k] = tCh + (tBed - tCh) * bedPlume * Math.exp(-((k + 0.5) * dz) / 10);
 
   const T = new Float64Array(n).fill(NaN);
   const Tn = new Float64Array(n);
@@ -184,7 +198,7 @@ export function runThermal(
   const relaxCutoff = Ts - 8 * decK; // below this, relaxation over a print is negligible
   const cte = mat.cte;
   // open-frame printers see room drafts on every surface
-  const hNat = (cal.hNatural + (s.printer.enclosed ? 0 : 8)) * hScale, hFan = cal.hFanMax * hScale, hAuxM = cal.hAuxMax * hScale;
+  const hNat = (cal.hNatural + (s.printer.enclosed ? 0 : OPEN_DRAFT_H)) * hScale, hFan = cal.hFanMax * hScale, hAuxM = cal.hAuxMax * hScale;
   const hExh = (s.printer.enclosed ? 4 * chamberState(s).fan : 0) * hScale;
   const decay = new Float64Array(nz + 1);
   for (let d = 0; d <= nz; d++) decay[d] = Math.exp(-(d * dz) / cal.fanDecayMm);

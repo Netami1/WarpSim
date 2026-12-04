@@ -1,5 +1,5 @@
 import { assemble, buildFEModel, solveFree, solveOnBed, type FEModel } from './mechanics';
-import { runThermal } from './thermal';
+import { bedSurfaceTemp, runThermal } from './thermal';
 import type { MeshData, Metrics, SimResult, SimSettings } from './types';
 import { chooseResolution, computeFill, voxelize, type VoxelModel } from './voxelize';
 
@@ -61,7 +61,7 @@ export class WarpSession {
     let wsum = 0, meanOff = 0;
     for (let v = 0; v < n; v++) {
       const T = th.tempEnd[v];
-      const soft = Math.min(1, Math.max(0.02, (Ts - T) / 15));
+      const soft = Math.min(1, Math.max(0.02, (Ts - T) / 10));
       Eon[v] = mat.E * fill[v] * soft;
       Eoff[v] = mat.E * fill[v];
       const thermal = mat.cte * (Math.min(T, Ts) - Ts);
@@ -78,7 +78,7 @@ export class WarpSession {
 
     // --- bed adhesion
     const plateMul = mat.plateAdhesion[s.bed.plate] ?? 1;
-    const bedFactor = Math.min(1, Math.max(0.25, (s.temps.bed - s.temps.room) / Math.max(5, Ts - 10 - s.temps.room)));
+    const bedFactor = Math.min(1, Math.max(0.25, (bedSurfaceTemp(s) - s.temps.room) / Math.max(5, Ts - 10 - s.temps.room)));
     const sigma = mat.adhesion * plateMul * (s.bed.glue ? mat.glueFactor : 1) * bedFactor * cal.adhesionScale;
     const nb = fe.bottom.length;
     const capacity = new Float64Array(nb), kBond = new Float64Array(nb);
@@ -97,6 +97,9 @@ export class WarpSession {
     progress?.('Warp after removal', at(SPAN.free, 0));
     const off = assemble(fe, dx, dz, mat.poisson, Eoff, eigOff);
     const uFree = solveFree(fe, off.A, off.load);
+    // Curl from edges that let go stays in the part: later layers were laid onto the lifted shape.
+    // (Held parts only distort by what creep relaxed; the bonded-only quick mode adds nothing here.)
+    for (let i = 0; i < uFree.length; i++) uFree[i] += bed.u[i] - bed.uBonded[i];
     lap('solveFree');
 
     // --- metrics
@@ -166,9 +169,10 @@ export class WarpSession {
 }
 
 /**
- * Single number to minimise. Uses only quantities the quick (optimizer) mode also computes, so
- * optimizer and full runs rank settings the same way: distortion after removal (mm) plus the
- * peel risk while printing, with a steep extra cost once the edges would actually let go.
+ * Single number to minimise: distortion after removal (mm) plus the peel risk while printing, with a
+ * steep extra cost once the edges would actually let go. The quick (optimizer) mode computes the same
+ * quantities, except that full runs add the curl of edges that let go to the distortion, which only
+ * raises the score of settings the peel risk already marks as bad, so both rank settings alike.
  */
 export function scoreOf(m: Metrics): number {
   return m.flatnessAfter + 2 * m.peelRisk + 4 * Math.max(0, m.peelRisk - 1);

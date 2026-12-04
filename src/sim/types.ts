@@ -27,7 +27,7 @@ export interface MaterialProps {
   plateAdhesion: Record<PlateType, number>;
   /** Multiplier when glue stick is used. */
   glueFactor: number;
-  /** Stress relaxation: time constant at tSolid (s) and kelvin per decade of slow-down below it. */
+  /** Stress relaxation: time constant at tSolid (s; ~100 s at a DSC glass transition) and kelvin per decade of slow-down below it. */
   relaxTau0: number;
   relaxDecadeK: number;
   /** Highest chamber temperature before heat creep / softening problems, °C. */
@@ -106,6 +106,7 @@ export interface Calibration {
   hFanMax: number; // W/m²K part cooling fan at 100% on the freshly printed surface
   hAuxMax: number; // W/m²K aux fan at 100% on surfaces facing it
   hBedContact: number; // W/m²K part/bed contact conductance
+  plateResistance: number; // m²K/W from the heater to the plate surface (sheet, magnet, coating)
   fanDecayMm: number; // how fast part-fan influence fades below the print height
   passiveChamberGain: number; // fraction of (bed - room) the closed enclosure reaches
   adhesionScale: number;

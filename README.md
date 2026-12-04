@@ -76,9 +76,15 @@ and strips g-code and other unused keys.
    `fan_cooling_layer_time`, plus slow-down for short layers. The chamber temperature comes from bed
    heat, door / lid, the chamber fan (off, a fixed speed, or auto-cooling that vents only above its set
    temperature) and an optional chamber heater.
+   The part sits on the plate *surface*, which runs cooler than the bed set point: the sheet, magnet and
+   coating (*Plate resistance*) lose heat to the air above. On an open frame, room drafts add convection
+   to every surface and sweep away most of the warm air over the bed, so the plate surface runs about
+   7 °C under a 100 °C set point (about 3 °C in an enclosure).
 3. **Stress relaxation**: each voxel tracks how much of its thermal shrinkage below the stress-free
-   temperature (≈ Tg) creep has relaxed away. The time constant collapses ~1 decade per 3.5 K below Tg
-   (WLF-like). This is why a hot chamber or hot bed reduces warping: material near Tg forgets its stress.
+   temperature (≈ Tg: ABS 105 °C, ASA 104 °C, PLA 60 °C, PC 145 °C) creep has relaxed away. The time
+   constant is about 100 s at Tg (how a DSC glass transition is defined) and grows ~1 decade per 3.5 K
+   below it (WLF-like). Material held just under Tg by the bed forgets its stress. Material well under Tg,
+   like the upper layers in a 45–65 °C chamber, keeps it. Stiffness fades over the last 10 K below Tg.
 4. **Mechanics** (`src/sim/mechanics.ts`, `fem.ts`, `multigrid.ts`): linear voxel FEM with 8-node
    bricks using incompatible modes, so thin plates bend correctly. It is solved by CG with a geometric
    multigrid preconditioner.
@@ -86,7 +92,9 @@ and strips g-code and other unused keys.
      10 mm process zone) exceeds the plate's adhesion let go, iterating as the peel front advances.
      The brim adds bond area along the outline.
    - *After removal*: the free part under its residual (unrelaxed) strain, with uniform shrinkage
-     removed (the slicer's shrink compensation handles that).
+     removed (the slicer's shrink compensation handles that). A part held flat throughout comes off
+     nearly flat, apart from what creep relaxed. Curl from edges that let go on the bed is added on
+     top: later layers were laid onto the lifted shape, so it stays.
 5. **Metrics**: peel risk (bond load / strength at the worst edges, fully bonded), corner lift and
    detached area, bottom flatness after removal, and a single warp score used by the optimizer.
 
@@ -106,8 +114,12 @@ correct trends, checked in `test/sim.test.ts` and `scripts/calibrate.ts`:
 - A brim, glue and a hotter bed help.
 - PC is very hard without a heated chamber.
 
-Absolute millimetres should not be trusted until calibrated against real parts. The open-frame
-penalty (P1P vs X1C) is also smaller than real-world experience suggests.
+Absolute millimetres should not be trusted until calibrated against real parts.
+`scripts/calibrate.ts` lists the expected peel risks. They are judgement, not measurements: an open
+P1P lifts a 150 mm ABS plate (≈ 1.2), an enclosed X1C just holds it (≈ 0.95), and a 200 mm ASA bar
+lifts on an open frame (≈ 1.7) but holds in a 65 °C chamber (≈ 0.5). Before the 2026-12 recalibration,
+ABS and ASA were treated as stress-free at about 100 °C. With their 100 °C beds, that made the bottom
+layers soft and stress-free, so open frames came out *better* than enclosed printers.
 
 ## Known limitations / roadmap
 

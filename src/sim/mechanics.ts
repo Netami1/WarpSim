@@ -162,6 +162,8 @@ export interface BedSolve {
   use: Float64Array; // peel utilisation per bottom node (final state)
   /** utilisation per bottom node with every bond intact (smooth "how hard is the part pulling" measure) */
   useBonded: Float64Array;
+  /** displacement with every bond intact: u − uBonded is the curl the part took on by letting go */
+  uBonded: Float64Array;
   iterations: number;
   /** the peel front was still advancing when iterations ran out: the part is likely to pop off */
   runaway: boolean;
@@ -180,6 +182,7 @@ export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Fl
   const u = new Float64Array(A.n);
   const use = new Float64Array(nb);
   let useBonded = new Float64Array(nb);
+  let uBonded = new Float64Array(A.n);
   let iter = 0;
   let runaway = false;
   for (; iter < maxRounds; iter++) {
@@ -217,7 +220,7 @@ export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Fl
       }
       use[b] = c > 0 ? t / c : (t > 0 ? 1e3 : 0);
     }
-    if (iter === 0) useBonded = use.slice();
+    if (iter === 0) { useBonded = use.slice(); uBonded = u.slice(); }
     if (iter === maxRounds - 1) {
       runaway = maxRounds > 1 && use.some((x, b) => state[b] === 1 && x > 1);
       break;
@@ -232,7 +235,7 @@ export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Fl
   }
   const out = new Uint8Array(nb);
   for (let b = 0; b < nb; b++) out[b] = state[b] === 1 ? 1 : 2;
-  return { u, state: out, use, useBonded, iterations: iter + 1, runaway };
+  return { u, state: out, use, useBonded, uBonded, iterations: iter + 1, runaway };
 }
 
 /** Peel process-zone length (mm) over which bond demand and capacity are averaged. */

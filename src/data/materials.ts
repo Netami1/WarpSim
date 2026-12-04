@@ -14,73 +14,73 @@ const BASE: Record<string, Base> = {
   PLA: {
     cte: 68e-6, tSolid: 60, E: 3300, poisson: 0.35, density: 1.24, conductivity: 0.13, specificHeat: 1800,
     adhesion: 0.9, plateAdhesion: plates(1, 1.1, 1.05, 0.8, 1.5), glueFactor: 1.2,
-    relaxTau0: 2, relaxDecadeK: 3.5, maxChamber: 38, bedRange: [35, 65],
+    relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 38, bedRange: [35, 65],
   },
   PETG: {
     cte: 68e-6, tSolid: 80, E: 2000, poisson: 0.38, density: 1.27, conductivity: 0.2, specificHeat: 1300,
     adhesion: 1.1, plateAdhesion: plates(1, 1.2, 0.8, 0.9, 1.4), glueFactor: 1.1,
-    relaxTau0: 2, relaxDecadeK: 3.5, maxChamber: 45, bedRange: [60, 85],
+    relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 45, bedRange: [60, 85],
   },
   ABS: {
-    cte: 90e-6, tSolid: 100, E: 2100, poisson: 0.35, density: 1.04, conductivity: 0.17, specificHeat: 1450,
+    cte: 90e-6, tSolid: 105, E: 2100, poisson: 0.35, density: 1.04, conductivity: 0.17, specificHeat: 1450,
     adhesion: 0.45, plateAdhesion: plates(1, 0.9, 0.35, 0.85, 1.3), glueFactor: 1.4,
-    relaxTau0: 2, relaxDecadeK: 3.5, maxChamber: 80, bedRange: [80, 110],
+    relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 80, bedRange: [80, 110],
   },
   ASA: {
-    cte: 95e-6, tSolid: 98, E: 2000, poisson: 0.35, density: 1.07, conductivity: 0.17, specificHeat: 1400,
+    cte: 95e-6, tSolid: 104, E: 2000, poisson: 0.35, density: 1.07, conductivity: 0.17, specificHeat: 1400,
     adhesion: 0.45, plateAdhesion: plates(1, 0.9, 0.35, 0.85, 1.3), glueFactor: 1.4,
-    relaxTau0: 2, relaxDecadeK: 3.5, maxChamber: 80, bedRange: [80, 110],
+    relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 80, bedRange: [80, 110],
   },
   HIPS: {
-    cte: 85e-6, tSolid: 95, E: 1900, poisson: 0.35, density: 1.04, conductivity: 0.17, specificHeat: 1400,
+    cte: 85e-6, tSolid: 100, E: 1900, poisson: 0.35, density: 1.04, conductivity: 0.17, specificHeat: 1400,
     adhesion: 0.45, plateAdhesion: plates(1, 0.9, 0.35, 0.85, 1.3), glueFactor: 1.4,
-    relaxTau0: 2, relaxDecadeK: 3.5, maxChamber: 80, bedRange: [80, 110],
+    relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 80, bedRange: [80, 110],
   },
   PC: {
     cte: 68e-6, tSolid: 145, E: 2300, poisson: 0.37, density: 1.2, conductivity: 0.2, specificHeat: 1250,
     adhesion: 0.35, plateAdhesion: plates(0.8, 1, 0.3, 1, 1.2), glueFactor: 1.5,
-    relaxTau0: 2, relaxDecadeK: 3.5, maxChamber: 90, bedRange: [90, 120],
+    relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 90, bedRange: [90, 120],
   },
   PCTG: {
     cte: 70e-6, tSolid: 80, E: 1900, poisson: 0.38, density: 1.23, conductivity: 0.2, specificHeat: 1300,
     adhesion: 1.0, plateAdhesion: plates(1, 1.2, 0.8, 0.9, 1.4), glueFactor: 1.1,
-    relaxTau0: 2, relaxDecadeK: 3.5, maxChamber: 45, bedRange: [60, 85],
+    relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 45, bedRange: [60, 85],
   },
   // Semi-crystalline: shrinkage dominated by crystallisation, modelled as a high effective CTE and set point.
   PA: {
     cte: 105e-6, tSolid: 120, E: 1800, poisson: 0.4, density: 1.12, conductivity: 0.25, specificHeat: 1700,
     adhesion: 0.25, plateAdhesion: plates(0.8, 0.7, 0.3, 1, 1.3), glueFactor: 2.5,
-    relaxTau0: 2, relaxDecadeK: 5, maxChamber: 80, bedRange: [80, 110],
+    relaxTau0: 100, relaxDecadeK: 5, maxChamber: 80, bedRange: [80, 110],
   },
   PP: {
     cte: 150e-6, tSolid: 95, E: 1300, poisson: 0.42, density: 0.9, conductivity: 0.2, specificHeat: 1900,
     adhesion: 0.08, plateAdhesion: plates(0.6, 0.4, 0.3, 0.6, 1.5), glueFactor: 1.5,
-    relaxTau0: 2, relaxDecadeK: 5, maxChamber: 60, bedRange: [80, 100],
+    relaxTau0: 100, relaxDecadeK: 5, maxChamber: 60, bedRange: [80, 100],
   },
   PE: {
     cte: 160e-6, tSolid: 90, E: 900, poisson: 0.42, density: 0.95, conductivity: 0.35, specificHeat: 1900,
     adhesion: 0.08, plateAdhesion: plates(0.6, 0.4, 0.3, 0.6, 1.5), glueFactor: 1.5,
-    relaxTau0: 2, relaxDecadeK: 5, maxChamber: 60, bedRange: [70, 100],
+    relaxTau0: 100, relaxDecadeK: 5, maxChamber: 60, bedRange: [70, 100],
   },
   PPS: {
     cte: 55e-6, tSolid: 130, E: 3500, poisson: 0.38, density: 1.35, conductivity: 0.25, specificHeat: 1100,
     adhesion: 0.3, plateAdhesion: plates(0.8, 0.8, 0.3, 1, 1.2), glueFactor: 2,
-    relaxTau0: 2, relaxDecadeK: 5, maxChamber: 90, bedRange: [90, 120],
+    relaxTau0: 100, relaxDecadeK: 5, maxChamber: 90, bedRange: [90, 120],
   },
   PPA: {
     cte: 70e-6, tSolid: 140, E: 3000, poisson: 0.38, density: 1.2, conductivity: 0.25, specificHeat: 1400,
     adhesion: 0.3, plateAdhesion: plates(0.8, 0.8, 0.3, 1, 1.2), glueFactor: 2,
-    relaxTau0: 2, relaxDecadeK: 5, maxChamber: 90, bedRange: [90, 120],
+    relaxTau0: 100, relaxDecadeK: 5, maxChamber: 90, bedRange: [90, 120],
   },
   TPU: {
     cte: 150e-6, tSolid: 60, E: 40, poisson: 0.45, density: 1.21, conductivity: 0.2, specificHeat: 1800,
     adhesion: 0.8, plateAdhesion: plates(1, 1.1, 1, 0.9, 1.2), glueFactor: 1,
-    relaxTau0: 2, relaxDecadeK: 3.5, maxChamber: 38, bedRange: [30, 60],
+    relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 38, bedRange: [30, 60],
   },
   PVA: {
     cte: 80e-6, tSolid: 75, E: 2500, poisson: 0.38, density: 1.23, conductivity: 0.2, specificHeat: 1600,
     adhesion: 0.6, plateAdhesion: plates(1, 1, 0.8, 0.9, 1.2), glueFactor: 1.2,
-    relaxTau0: 2, relaxDecadeK: 3.5, maxChamber: 40, bedRange: [45, 65],
+    relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 40, bedRange: [45, 65],
   },
 };
 
