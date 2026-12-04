@@ -68,6 +68,8 @@ const st: State = {
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
+/** set once the viewer exists: settings change before it does, at start-up */
+let viewerReady = false;
 if (savedSel) restoreSelection(savedSel);
 validateSelection();
 rebuildSettings();
@@ -106,6 +108,7 @@ function rebuildSettings() {
   markStale();
 }
 function markStale() {
+  if (viewerReady) showAuxFan();
   st.stale = !!st.result;
   st.sens = st.sens ? st.sens : null;
   renderMetrics();
@@ -114,6 +117,12 @@ function markStale() {
 // ------------------------------------------------------------------ viewer
 
 const viewer = new Viewer($('viewport'));
+viewerReady = true;
+/** The aux fan arrow follows the printer's fan side and the speed set; at 0% it is hidden. */
+function showAuxFan() {
+  const p = st.settings.printer;
+  viewer.setAuxFan(p.auxFan ? (p.fanDirection === 'both' ? 'both' : p.fanDirection === 'right' ? 'right' : 'left') : 'none', st.settings.cooling.auxFan);
+}
 viewer.onLegend = renderLegend;
 viewer.onHover = (h) => {
   const t = $('tooltip');
@@ -133,12 +142,12 @@ const layout = (): PlateLayout => ({ n: st.plates, w: st.settings.printer.bed[0]
 let shownLayout: PlateLayout | null = null;
 /** Draws the plates for the current printer; on a new bed size the parts keep their spot on their plate. */
 function updateBed() {
-  const p = st.settings.printer;
   const L = layout();
   const resized = !!shownLayout && st.objects.length > 0 && (shownLayout.w !== L.w || shownLayout.d !== L.d);
   if (resized) relayout(st.objects, shownLayout!, L);
   shownLayout = L;
-  viewer.setPlates(L, st.plateSel, p.auxFan ? (p.fanDirection === 'both' ? 'both' : p.fanDirection === 'right' ? 'right' : 'left') : 'none');
+  viewer.setPlates(L, st.plateSel);
+  showAuxFan();
   if (resized) sceneChanged(true);
 }
 updateBed();

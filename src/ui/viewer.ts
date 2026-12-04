@@ -28,6 +28,27 @@ function plateLabel(n: number, selected: boolean, ox: number, oy: number, size: 
   return m;
 }
 
+/** A short label that always faces the camera, about 5 mm tall. */
+function textSprite(text: string) {
+  const c = document.createElement('canvas');
+  const g = c.getContext('2d')!;
+  const font = '600 44px system-ui, sans-serif';
+  g.font = font;
+  c.width = Math.ceil(g.measureText(text).width) + 28; c.height = 64;
+  g.font = font;
+  g.fillStyle = 'rgba(30,32,36,0.78)';
+  g.beginPath(); g.roundRect(0, 0, c.width, c.height, 14); g.fill();
+  g.fillStyle = '#e6e8eb'; g.textBaseline = 'middle';
+  g.fillText(text, 14, 34);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, depthTest: false }));
+  sp.renderOrder = 10; // over the see-through plate
+  const h = 9;
+  sp.scale.set((h * c.width) / c.height, h, 1);
+  return sp;
+}
+
 function ramp(stops: string[]) {
   const cols = stops.map((s) => new THREE.Color(s));
   return (t: number, out: THREE.Color) => {
@@ -111,6 +132,8 @@ export class Viewer {
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
   private bedGroup = new THREE.Group();
+  private auxGroup = new THREE.Group();
+  private aux: { side: 'left' | 'right' | 'both' | 'none'; speed: number } = { side: 'none', speed: 0 };
   private plateMat = new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.9, metalness: 0.1, transparent: true, opacity: 0.92 });
   private plateSelMat = new THREE.MeshStandardMaterial({ color: 0x4a4f57, roughness: 0.9, metalness: 0.1, transparent: true, opacity: 0.92 });
   private plateMeshes: THREE.Mesh[] = [];
@@ -159,7 +182,7 @@ export class Viewer {
     const dir2 = new THREE.DirectionalLight(0xffffff, 0.5);
     dir2.position.set(1, 0.6, 0.3);
     this.scene.add(dir2);
-    this.scene.add(this.bedGroup, this.objGroup, this.resultGroup);
+    this.scene.add(this.bedGroup, this.auxGroup, this.objGroup, this.resultGroup);
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
     const loop = () => {
@@ -262,7 +285,7 @@ export class Viewer {
   }
 
   /** Draws the build plates (Bambu Studio layout) with the selected one highlighted. */
-  setPlates(L: PlateLayout, selected: number, auxSide: 'left' | 'right' | 'both' | 'none') {
+  setPlates(L: PlateLayout, selected: number) {
     this.layout = { ...L };
     this.selectedPlate = selected;
     this.bedGroup.clear();
@@ -292,13 +315,35 @@ export class Viewer {
       }
       if (L.n > 1) this.bedGroup.add(plateLabel(i + 1, sel, ox, oy, Math.min(w, d)));
     }
-    // aux fan position marker, at the selected plate
     const [sx, sy] = plateOrigin(selected, L);
-    const mk = (x: number, dirX: number) => this.bedGroup.add(new THREE.ArrowHelper(new THREE.Vector3(dirX, 0, 0), new THREE.Vector3(x, sy + d / 2, 40), 40, 0x8a8f98, 10, 8));
-    if (auxSide === 'left' || auxSide === 'both') mk(sx - 50, 1);
-    if (auxSide === 'right' || auxSide === 'both') mk(sx + w + 50, -1);
     this.resultGroup.position.set(sx, sy, 0);
+    this.drawAux();
     this.tintObjects();
+  }
+
+  /** Which side the aux (side) fan blows from, and how hard: an arrow at the selected plate, hidden at 0%. */
+  setAuxFan(side: 'left' | 'right' | 'both' | 'none', speed: number) {
+    if (side === this.aux.side && speed === this.aux.speed) return;
+    this.aux = { side, speed };
+    this.drawAux();
+  }
+
+  private drawAux() {
+    for (const o of this.auxGroup.children) o.traverse((m) => { if (m instanceof THREE.Sprite) { m.material.map?.dispose(); m.material.dispose(); } });
+    this.auxGroup.clear();
+    const { side, speed } = this.aux;
+    if (side === 'none' || !(speed > 0) || !this.layout) return;
+    const L = this.layout;
+    const [sx, sy] = plateOrigin(this.selectedPlate, L);
+    const mk = (x: number, dirX: number) => {
+      const y = sy + L.d / 2, z = 40;
+      this.auxGroup.add(new THREE.ArrowHelper(new THREE.Vector3(dirX, 0, 0), new THREE.Vector3(x, y, z), 40, 0x8a8f98, 10, 8));
+      const label = textSprite(`Aux fan ${Math.round(speed)}%`);
+      label.position.set(x + dirX * 40, y, z + 11); // over the arrowhead, where the plate keeps it in view
+      this.auxGroup.add(label);
+    };
+    if (side === 'left' || side === 'both') mk(sx - 50, 1);
+    if (side === 'right' || side === 'both') mk(sx + L.w + 50, -1);
   }
 
   /** The parts, each its own mesh so it can be dragged. */
