@@ -111,7 +111,7 @@ function rebuildSettings() {
   markStale();
 }
 function markStale() {
-  if (viewerReady) showAuxFan();
+  if (viewerReady) showSettingsInView();
   st.stale = !!st.result;
   st.sens = st.sens ? st.sens : null;
   renderMetrics();
@@ -122,6 +122,11 @@ function markStale() {
 const viewer = new Viewer($('viewport'));
 viewerReady = true;
 /** The aux fan arrow follows the printer's fan side and the speed set; at 0% it is hidden. */
+/** What the 3D view draws from the settings: the aux fan arrow and the brim. */
+function showSettingsInView() {
+  showAuxFan();
+  viewer.setBrim(st.settings.process.brimWidth, st.settings.process.firstLayerHeight);
+}
 function showAuxFan() {
   const p = st.settings.printer;
   viewer.setAuxFan(p.auxFan ? (p.fanDirection === 'both' ? 'both' : p.fanDirection === 'right' ? 'right' : 'left') : 'none', st.settings.cooling.auxFan);
@@ -150,7 +155,7 @@ function updateBed() {
   if (resized) relayout(st.objects, shownLayout!, L);
   shownLayout = L;
   viewer.setPlates(L, st.plateSel);
-  showAuxFan();
+  showSettingsInView();
   if (resized) sceneChanged(true);
 }
 updateBed();

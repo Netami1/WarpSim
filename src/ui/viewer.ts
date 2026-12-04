@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { placement, plateOrigin, type PlateLayout, type SceneObject } from '../io/plates';
 import type { MeshData, SimResult } from '../sim/types';
+import { brimMesh } from './brim';
 import { buildWarpMesh, warpAt, type WarpMesh } from './meshwarp';
 
 export type ViewMode = 'model' | 'onbed' | 'after' | 'temp' | 'strain' | 'bed' | 'fill';
@@ -11,7 +12,7 @@ const BLUE = ['#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', 
 const ORANGE = ['#fde5d6', '#fbc4a3', '#f8a271', '#f47230', '#d45a1c', '#a84410', '#7a300a'];
 export const STATUS = { good: '#0aac23', warning: '#fbb315', critical: '#dc3c3d' };
 const NEUTRAL = '#b8bcc2';
-const PART = 0xa9b0ba, PART_OTHER = 0x7d838c;
+const PART = 0xa9b0ba, PART_OTHER = 0x7d838c, BRIM = 0x8c939c;
 
 /** A plate number lying on the plate's front-left corner, like Bambu Studio's. */
 function plateLabel(n: number, selected: boolean, ox: number, oy: number, size: number) {
@@ -149,6 +150,8 @@ export class Viewer {
   private objGroup = new THREE.Group();
   private objMeshes = new Map<number, THREE.Mesh>();
   private objects: SceneObject[] = [];
+  /** brim width and first-layer height from the settings: each part gets its brim drawn around it */
+  private brim = { width: 0, firstLayer: 0.2 };
   /** results are in the selected plate's coordinates */
   private resultGroup = new THREE.Group();
   private drag: { id: number; off: THREE.Vector2; moved: boolean } | null = null;
@@ -359,17 +362,18 @@ export class Viewer {
   setObjects(objs: SceneObject[]) {
     this.objects = objs;
     const keep = new Set(objs.map((o) => o.id));
-    for (const [id, m] of this.objMeshes) if (!keep.has(id)) { this.objGroup.remove(m); m.geometry.dispose(); this.objMeshes.delete(id); }
+    for (const [id, m] of this.objMeshes) if (!keep.has(id)) { this.objGroup.remove(m); this.disposeObj(m); this.objMeshes.delete(id); }
     for (const o of objs) {
       let m = this.objMeshes.get(o.id);
       if (!m || m.userData.mesh !== o.mesh) {
-        if (m) { this.objGroup.remove(m); m.geometry.dispose(); }
+        if (m) { this.objGroup.remove(m); this.disposeObj(m); }
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(o.mesh.positions, 3));
         g.setIndex(new THREE.BufferAttribute(o.mesh.indices, 1));
         g.computeVertexNormals();
         m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: PART, roughness: 0.65, metalness: 0.05, transparent: true, opacity: 1, side: THREE.DoubleSide }));
         m.userData = { id: o.id, mesh: o.mesh };
+        this.attachBrim(m);
         this.objGroup.add(m);
         this.objMeshes.set(o.id, m);
       }
@@ -377,6 +381,32 @@ export class Viewer {
     }
     this.tintObjects();
     this.refresh();
+  }
+
+  /** The brim from the current settings (0 = none), drawn around every part's first layer. */
+  setBrim(width: number, firstLayer: number) {
+    if (width === this.brim.width && firstLayer === this.brim.firstLayer) return;
+    this.brim = { width, firstLayer };
+    for (const m of this.objMeshes.values()) this.attachBrim(m);
+  }
+
+  private attachBrim(m: THREE.Mesh) {
+    this.disposeBrim(m);
+    const b = brimMesh(m.userData.mesh as MeshData, this.brim.width, this.brim.firstLayer, BRIM);
+    if (b) m.add(b);
+  }
+  private disposeBrim(m: THREE.Mesh) {
+    const b = m.getObjectByName('brim') as THREE.Mesh | undefined;
+    if (!b) return;
+    m.remove(b);
+    b.geometry.dispose();
+    const mat = b.material as THREE.MeshStandardMaterial;
+    mat.map?.dispose();
+    mat.dispose();
+  }
+  private disposeObj(m: THREE.Mesh) {
+    this.disposeBrim(m);
+    m.geometry.dispose();
   }
 
   /** Parts across a plate edge or off every plate show in the warning colour. */
