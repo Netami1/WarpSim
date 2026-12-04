@@ -109,9 +109,12 @@ export function buildFEModel(vm: VoxelModel, brimWidth: number): FEModel {
   };
 }
 
-/** Assemble K (CSR) and the eigenstrain load for per-element modulus E and isotropic eigenstrain e. */
-export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Float64Array, eig: Float64Array) {
-  const { K: Ke, f: fe0 } = brickMatrices(dx, dx, dz, nu);
+/**
+ * Assemble K (CSR) and the eigenstrain load for per-element modulus E, isotropic eigenstrain `eig`
+ * and, optionally, an in-plane eigenstrain (εxx, εyy, γxy per element) on top of it.
+ */
+export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Float64Array, eig: Float64Array, plane?: Float64Array) {
+  const { K: Ke, f: fe0, fPlane } = brickMatrices(dx, dx, dz, nu);
   const nN = fe.nNodes;
   const blocks = new Float64Array(27 * 9 * nN);
   const load = new Float64Array(3 * nN);
@@ -120,7 +123,11 @@ export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Flo
     const Ee = E[e];
     for (let a = 0; a < 8; a++) {
       const NA = fe.elemNodes[8 * e + a];
-      for (let c = 0; c < 3; c++) load[3 * NA + c] += Ee * eig[e] * fe0[3 * a + c];
+      for (let c = 0; c < 3; c++) {
+        let f = eig[e] * fe0[3 * a + c];
+        if (plane) f += plane[3 * e] * fPlane[0][3 * a + c] + plane[3 * e + 1] * fPlane[1][3 * a + c] + plane[3 * e + 2] * fPlane[2][3 * a + c];
+        load[3 * NA + c] += Ee * f;
+      }
       for (let b = 0; b < 8; b++) {
         const s = (CORNER[b][0] - CORNER[a][0] + 1) + 3 * (CORNER[b][1] - CORNER[a][1] + 1) + 9 * (CORNER[b][2] - CORNER[a][2] + 1);
         const o = (27 * NA + s) * 9;
@@ -174,12 +181,12 @@ export interface BedSolve {
  * Bonds over capacity release; released nodes may still push against the bed (contact).
  * With maxRounds = 1 only the fully bonded state is solved.
  */
-export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8, onRound?: (f: number) => void): BedSolve {
+export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8, onRound?: (f: number) => void, guess?: Float64Array, tol = 1e-5): BedSolve {
   const nb = fe.bottom.length;
   const state = new Uint8Array(nb).fill(1); // 1 bonded, 2 free, 3 free-in-contact
   const hood = peelNeighbourhoods(fe, Math.max(PEEL_LENGTH, 1.01 * fe.spacing[0]));
   const base = A.val.slice();
-  const u = new Float64Array(A.n);
+  const u = guess ? guess.slice() : new Float64Array(A.n);
   const use = new Float64Array(nb);
   let useBonded = new Float64Array(nb);
   let uBonded = new Float64Array(A.n);
@@ -199,7 +206,7 @@ export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Fl
     }
     // coarse levels must see the current bonds, so the hierarchy is rebuilt every round
     const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
-    const cg = pcg(A, load, u, mg.apply, 1e-5, 400);
+    const cg = pcg(A, load, u, mg.apply, tol, 400);
     if ((globalThis as any).WARP_DEBUG) console.log('contact round', iter, cg, 'bonded', state.filter((x) => x === 1).length);
     let changed = 0;
     // bond tension, averaged over a fixed physical length so results don't depend on voxel size
@@ -236,6 +243,18 @@ export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Fl
   const out = new Uint8Array(nb);
   for (let b = 0; b < nb; b++) out[b] = state[b] === 1 ? 1 : 2;
   return { u, state: out, use, useBonded, uBonded, iterations: iter + 1, runaway };
+}
+
+/**
+ * In-plane strain (εxx, εyy, γxy) of the bottom face of element e under displacement u: the surface
+ * a voxel is laid onto. Bottom corners are 0 (0,0), 1 (1,0), 2 (1,1), 3 (0,1).
+ */
+export function bottomFaceStrain(fe: FEModel, u: Float64Array, e: number, dx: number, out: Float64Array, o: number) {
+  const n = fe.elemNodes;
+  const a = 3 * n[8 * e], b = 3 * n[8 * e + 1], c = 3 * n[8 * e + 2], d = 3 * n[8 * e + 3];
+  out[o] = (u[b] - u[a] + u[c] - u[d]) / (2 * dx);
+  out[o + 1] = (u[d + 1] - u[a + 1] + u[c + 1] - u[b + 1]) / (2 * dx);
+  out[o + 2] = (u[d] - u[a] + u[c] - u[b] + u[b + 1] - u[a + 1] + u[c + 1] - u[d + 1]) / (2 * dx);
 }
 
 /** Peel process-zone length (mm) over which bond demand and capacity are averaged. */

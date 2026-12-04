@@ -31,7 +31,8 @@ Deformed views rest the part on the bed: the lowest point is at z = 0 at any exa
 the signed distance of the warped surface from the original, along each face's outward normal. Blue
 means sunk into the original surface; then cyan, green at zero, yellow, and red for standing proud of
 it. The scale is ± a round number that fits the largest deviation, or a value you type under *Scale ±*.
-Values past it show in a darker blue or red cap. *Stepped* draws the colours in bands, like a contour
+Values past it show in a darker blue or red cap. The automatic scale is never under ±0.05 mm, so
+deviations too small to print or measure stay green. *Stepped* draws the colours in bands, like a contour
 map. On the bed, the reference is the part as placed. After removal, the warped part is best-fit
 aligned to the original first. These two views draw the part's own mesh, split into triangles about
 half a voxel across. Each vertex moves by the displacement interpolated from the simulation's voxel
@@ -102,10 +103,17 @@ and strips g-code and other unused keys.
    - *On the bed*: the first layer is bonded with springs. Bonds whose peel load (averaged over a
      10 mm process zone) exceeds the plate's adhesion let go, iterating as the peel front advances.
      The brim adds bond area along the outline.
-   - *After removal*: the free part under its residual (unrelaxed) strain, with uniform shrinkage
-     removed (the slicer's shrink compensation handles that). A part held flat throughout comes off
-     nearly flat, apart from what creep relaxed. Curl from edges that let go on the bed is added on
-     top: later layers were laid onto the lifted shape, so it stays.
+   - *The build*: every *Build step* (10 mm by default) the part printed so far is solved on the bed,
+     and the next step's material is laid stress-free onto it as it is by then: shrunk wherever it
+     has cooled and the bed does not hold it. So upper layers start out shorter than the bed-held
+     bottom. That layer-on-layer mismatch is what pulls a tall part's edges up on the bed and leaves
+     a large bottom face bowed after removal. Parts lower than one step skip this.
+     A real layer lands on a body its own heat has just softened and expanded again, so the true
+     per-layer mismatch is smaller than these steps-apart solves give. The step length stands in for
+     that: it is a calibration value, not a mesh setting, and finer steps lock in more.
+   - *After removal*: the free part under its residual (unrelaxed and layer-on-layer) strain, with
+     uniform shrinkage removed (the slicer's shrink compensation handles that). Curl from edges that
+     let go on the bed is added on top: later layers were laid onto the lifted shape, so it stays.
 5. **Metrics**: peel risk (bond load / strength at the worst edges, fully bonded), corner lift and
    detached area, bottom flatness after removal, and a single warp score used by the optimizer.
 
@@ -134,8 +142,8 @@ layers soft and stress-free, so open frames came out *better* than enclosed prin
 
 ## Known limitations / roadmap
 
-- Bed-held state assumes new layers attach to an undeformed substrate. An incremental
-  element-birth solve would capture curl that accumulates during tall prints.
+- The build is solved in steps of *Build step* mm, not layer by layer, and the step length sets how
+  much layer-on-layer mismatch is locked in. It needs fitting against scanned tall parts.
 - Peel uses a stress criterion averaged over a fixed length, not a fracture-energy model.
 - No supports. Parts can be moved but not rotated or scaled.
 - Fan airflow is a direction-weighted heat-transfer coefficient, not CFD.

@@ -96,6 +96,11 @@ export function deviationGradient(stepped: boolean) {
   } else for (let i = 0; i <= 32; i++) parts.push(`#${devRamp(i / 32, c).getHexString()} ${(i / 32 * 100).toFixed(2)}%`);
   return `linear-gradient(to top, ${parts.join(', ')})`;
 }
+/**
+ * The smallest automatic deviation scale (mm): below about a twentieth of a millimetre a print or a
+ * scan cannot tell, so tinier deviations stay green instead of being stretched over the whole ramp.
+ */
+export const MIN_DEV_RANGE = 0.05;
 /** A round number at or above x, close enough that the scale hugs the data. */
 export function niceCeil(x: number) {
   if (!(x > 0)) return 0.01;
@@ -562,7 +567,7 @@ export class Viewer {
     if (deviation) {
       let lo = 0, hi = 0;
       for (const v of vertVal) { if (v < lo) lo = v; if (v > hi) hi = v; }
-      const range = this.devRange ?? niceCeil(Math.max(-lo, hi));
+      const range = this.devRange ?? niceCeil(Math.max(-lo, hi, MIN_DEV_RANGE));
       for (let i = 0; i < vertVal.length; i++) { devColor(vertVal[i], range, this.devStepped, c); col[3 * i] = c.r; col[3 * i + 1] = c.g; col[3 * i + 2] = c.b; }
       legend.range = range; legend.peak = [lo, hi];
       digits = range < 0.1 ? 3 : range < 10 ? 2 : 1;
@@ -605,7 +610,7 @@ export class Viewer {
     }
     // rest on the bed: lowest point at z = 0, whatever the exaggeration
     if (Number.isFinite(minZ) && minZ !== 0) for (let v = 0; v < nv; v++) pos[3 * v + 2] -= minZ;
-    const range = this.devRange ?? niceCeil(Math.max(-lo, hi));
+    const range = this.devRange ?? niceCeil(Math.max(-lo, hi, MIN_DEV_RANGE));
     const c = new THREE.Color();
     for (let v = 0; v < nv; v++) { devColor(val[v], range, this.devStepped, c); col[3 * v] = c.r; col[3 * v + 1] = c.g; col[3 * v + 2] = c.b; }
     legend.range = range; legend.peak = [lo, hi];

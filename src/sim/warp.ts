@@ -1,5 +1,5 @@
-import { assemble, buildFEModel, solveFree, solveOnBed, type FEModel } from './mechanics';
-import { bedSurfaceTemp, runThermal } from './thermal';
+import { assemble, bottomFaceStrain, buildFEModel, solveFree, solveOnBed, type FEModel } from './mechanics';
+import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
 import type { MeshData, Metrics, SimResult, SimSettings } from './types';
 import { chooseResolution, computeFill, voxelize, type VoxelModel } from './voxelize';
 
@@ -54,28 +54,6 @@ export class WarpSession {
     const { dx, dz } = vm.grid;
     const fe = this.feModel(vm, s.process.brimWidth);
 
-    // --- eigenstrains and stiffness
-    const Eon = new Float64Array(n), Eoff = new Float64Array(n);
-    const eigOn = new Float64Array(n), eigOff = new Float64Array(n);
-    const strainOnBed = new Float32Array(n), relaxed = new Float32Array(n);
-    let wsum = 0, meanOff = 0;
-    for (let v = 0; v < n; v++) {
-      const T = th.tempEnd[v];
-      const soft = Math.min(1, Math.max(0.02, (Ts - T) / 10));
-      Eon[v] = mat.E * fill[v] * soft;
-      Eoff[v] = mat.E * fill[v];
-      const thermal = mat.cte * (Math.min(T, Ts) - Ts);
-      eigOn[v] = cal.shrinkScale * (thermal - th.relaxedStrain[v]);
-      eigOff[v] = cal.shrinkScale * (mat.cte * (s.temps.room - Ts) - th.relaxedStrain[v]);
-      strainOnBed[v] = eigOn[v];
-      const full = mat.cte * (s.temps.room - Ts);
-      relaxed[v] = full < 0 ? Math.min(1, Math.max(0, th.relaxedStrain[v] / full)) : 0;
-      wsum += Eoff[v]; meanOff += Eoff[v] * eigOff[v];
-    }
-    // uniform shrinkage is compensated by the slicer's shrink factor; keep only the distortion
-    meanOff /= wsum || 1;
-    for (let v = 0; v < n; v++) eigOff[v] -= meanOff;
-
     // --- bed adhesion
     const plateMul = mat.plateAdhesion[s.bed.plate] ?? 1;
     const bedFactor = Math.min(1, Math.max(0.25, (bedSurfaceTemp(s) - s.temps.room) / Math.max(5, Ts - 10 - s.temps.room)));
@@ -86,16 +64,79 @@ export class WarpSession {
       capacity[b] = sigma * (fe.bottomArea[b] + fe.brimArea[b]);
       kBond[b] = (5 * mat.E * Math.max(fe.bottomArea[b], 0.25 * dx * dx)) / dz;
     }
+    const soften = (T: number) => Math.min(1, Math.max(0.02, (Ts - T) / 10));
 
-    progress?.('Warp on the bed', at(SPAN.onBed, 0));
-    const on = assemble(fe, dx, dz, mat.poisson, Eon, eigOn);
+    // --- the build, in steps of `buildStep` mm: each new step is laid stress-free onto the part as it
+    // is by then, already shrunk wherever it has cooled and the bed does not hold it, so it starts life
+    // that much shorter (its in-plane "birth strain"). Upper layers laid onto a cooled, contracted body
+    // end up shorter than the bed-held bottom: that mismatch is what bends a part once it comes off.
+    // (A real layer lands on a body its heat has just softened and expanded again, so the per-layer
+    // mismatch is smaller than this steps-apart solve gives; the step length stands in for that and
+    // is a calibration value, not a mesh setting: finer steps lock in more.)
+    const n0 = n;
+    const birth = new Float64Array(3 * n0);
+    const vk = vm.vk;
+    const stages = pickStages(th.snapshots, vm.grid.nz, dz, cal.buildStep > 0 ? cal.buildStep : 10, full ? 32 : 8);
+    let uPrev: Float64Array | null = null, bornTo = -1;
+    const Es = new Float64Array(n0), eigS = new Float64Array(n0), planeS = new Float64Array(3 * n0);
+    for (let si = 0; si < stages.length; si++) {
+      const snap = stages[si];
+      progress?.('Warp on the bed', at(SPAN.onBed, (0.5 * si) / Math.max(1, stages.length)));
+      for (let v = 0; v < n0; v++) {
+        if (vk[v] <= bornTo || vk[v] > snap.slab) continue;
+        if (uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
+      }
+      bornTo = snap.slab;
+      for (let v = 0; v < n0; v++) {
+        if (vk[v] <= snap.slab) {
+          const T = snap.temp[v];
+          Es[v] = mat.E * fill[v] * soften(T);
+          eigS[v] = cal.shrinkScale * (mat.cte * (Math.min(T, Ts) - Ts) - snap.relaxed[v]);
+          planeS[3 * v] = birth[3 * v]; planeS[3 * v + 1] = birth[3 * v + 1]; planeS[3 * v + 2] = birth[3 * v + 2];
+        } else {
+          // not printed yet: a near-weightless placeholder that just follows the surface below
+          Es[v] = 1e-3 * mat.E * fill[v];
+          eigS[v] = 0; planeS[3 * v] = planeS[3 * v + 1] = planeS[3 * v + 2] = 0;
+        }
+      }
+      const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
+      uPrev = solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, uPrev ?? undefined, 1e-4).u;
+    }
+    for (let v = 0; v < n0; v++) if (vk[v] > bornTo && uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
+    lap('build');
+
+    // --- eigenstrains and stiffness at the end of the print, and after removal at room temperature
+    const Eon = new Float64Array(n), Eoff = new Float64Array(n);
+    const eigOn = new Float64Array(n), eigOff = new Float64Array(n);
+    const strainOnBed = new Float32Array(n), relaxed = new Float32Array(n);
+    let wsum = 0, meanOff = 0, meanXX = 0, meanYY = 0;
+    for (let v = 0; v < n; v++) {
+      const T = th.tempEnd[v];
+      Eon[v] = mat.E * fill[v] * soften(T);
+      Eoff[v] = mat.E * fill[v];
+      const thermal = mat.cte * (Math.min(T, Ts) - Ts);
+      eigOn[v] = cal.shrinkScale * (thermal - th.relaxedStrain[v]);
+      eigOff[v] = cal.shrinkScale * (mat.cte * (s.temps.room - Ts) - th.relaxedStrain[v]);
+      strainOnBed[v] = eigOn[v] + 0.5 * (birth[3 * v] + birth[3 * v + 1]);
+      const full = mat.cte * (s.temps.room - Ts);
+      relaxed[v] = full < 0 ? Math.min(1, Math.max(0, th.relaxedStrain[v] / full)) : 0;
+      wsum += Eoff[v]; meanOff += Eoff[v] * eigOff[v];
+      meanXX += Eoff[v] * birth[3 * v]; meanYY += Eoff[v] * birth[3 * v + 1];
+    }
+    // uniform shrinkage is compensated by the slicer's shrink factor; keep only the distortion
+    meanOff /= wsum || 1; meanXX /= wsum || 1; meanYY /= wsum || 1;
+    const birthOff = birth.slice();
+    for (let v = 0; v < n; v++) { eigOff[v] -= meanOff; birthOff[3 * v] -= meanXX; birthOff[3 * v + 1] -= meanYY; }
+
+    progress?.('Warp on the bed', at(SPAN.onBed, 0.5));
+    const on = assemble(fe, dx, dz, mat.poisson, Eon, eigOn, birth);
     lap('assemble');
     const rounds = full ? 8 : 1;
-    const bed = solveOnBed(fe, on.A, on.load, capacity, kBond, rounds, (f) => progress?.('Warp on the bed', at(SPAN.onBed, 0.1 + 0.9 * f)));
+    const bed = solveOnBed(fe, on.A, on.load, capacity, kBond, rounds, (f) => progress?.('Warp on the bed', at(SPAN.onBed, 0.55 + 0.45 * f)));
     lap('solveOnBed');
 
     progress?.('Warp after removal', at(SPAN.free, 0));
-    const off = assemble(fe, dx, dz, mat.poisson, Eoff, eigOff);
+    const off = assemble(fe, dx, dz, mat.poisson, Eoff, eigOff, birthOff);
     const uFree = solveFree(fe, off.A, off.load);
     // Curl from edges that let go stays in the part: later layers were laid onto the lifted shape.
     // (Held parts only distort by what creep relaxed; the bonded-only quick mode adds nothing here.)
@@ -159,13 +200,35 @@ export class WarpSession {
       dispAfter: Float32Array.from(uFree),
       bedState,
       adhesionUse,
-      snapshots: full ? th.snapshots : [],
+      snapshots: full ? th.snapshots.map(({ t, slab, temp }) => ({ t, slab, temp })) : [],
       layers: th.layers,
       metrics,
       warnings,
       timings,
     };
   }
+}
+
+/**
+ * Snapshots at which the part so far is solved on the bed: one every `step` mm of height (fewer and
+ * wider apart if that would make more than `maxCount`). The last slab is left out: the end-of-print
+ * solve covers it. A part lower than one step has none, and comes out as before.
+ */
+function pickStages(snaps: ThermalResult['snapshots'], nz: number, dz: number, step: number, maxCount: number) {
+  const pool = snaps.filter((x) => x.slab < nz - 1);
+  const height = nz * dz;
+  // heights at which to solve: every `step` mm below the top, or maxCount evenly spread
+  let heights: number[] = [];
+  for (let h = step; h < height - 0.5 * dz; h += step) heights.push(h);
+  if (heights.length > maxCount) heights = Array.from({ length: maxCount }, (_, i) => ((i + 1) * height) / (maxCount + 1));
+  const out: typeof pool = [];
+  for (const h of heights) {
+    const want = h / dz - 1; // the slab whose top is at h
+    let best = pool[0];
+    for (const p of pool) if (Math.abs(p.slab - want) < Math.abs(best.slab - want)) best = p;
+    if (best && !out.includes(best)) out.push(best);
+  }
+  return out.sort((x, y) => x.slab - y.slab);
 }
 
 /**

@@ -107,6 +107,12 @@ export interface Calibration {
   hAuxMax: number; // W/m²K aux fan at 100% on surfaces facing it
   hBedContact: number; // W/m²K part/bed contact conductance
   plateResistance: number; // m²K/W from the heater to the plate surface (sheet, magnet, coating)
+  /**
+   * mm of build between the on-bed solves that lay new material onto the part as it is by then.
+   * Each step is laid onto a body that has cooled and shrunk since the last, so the step sets how
+   * much layer-on-layer mismatch is locked in: smaller steps, more curl after removal.
+   */
+  buildStep: number;
   fanDecayMm: number; // how fast part-fan influence fades below the print height
   passiveChamberGain: number; // fraction of (bed - room) the closed enclosure reaches
   adhesionScale: number;

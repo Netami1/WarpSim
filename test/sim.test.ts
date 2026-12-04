@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildSettings } from '../src/io/bambu';
-import { plate, tray } from '../src/io/samples';
+import { block, plate, tray } from '../src/io/samples';
 import { brickMatrices } from '../src/sim/fem';
 import type { SimSettings } from '../src/sim/types';
 import { WarpSession } from '../src/sim/warp';
@@ -50,6 +50,15 @@ describe('warp trends', () => {
     const ro = run(p1p), re = run(abs());
     console.log('P1P ', fmt(ro), 'bed', p1p.temps.bed);
     expect(ro.metrics.peelRisk).toBeGreaterThan(1.15 * re.metrics.peelRisk);
+  });
+  it('a tall part laid down in build steps comes off less flat than one treated as printed at once', () => {
+    const petg = () => buildSettings('X1 Carbon', 'Bambu PETG Basic @BBL X1C', '0.20mm Standard @BBL X1C', 'textured_pei');
+    const steps = petg(), once = petg();
+    once.calib.buildStep = 1000;
+    const rs = run(steps, block()), ro = run(once, block());
+    console.log('steps', fmt(rs)); console.log('once ', fmt(ro));
+    expect(rs.metrics.flatnessAfter).toBeGreaterThan(1.5 * ro.metrics.flatnessAfter);
+    expect(rs.metrics.peelRisk).toBeGreaterThan(ro.metrics.peelRisk);
   });
   it('peel risk does not depend much on voxel size', () => {
     const f = abs(); f.resolution = 'fast';

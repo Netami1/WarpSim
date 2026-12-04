@@ -11,7 +11,8 @@ export interface ThermalResult {
   depositTime: Float32Array;
   /** relaxed thermal strain (≤ 0) per voxel at the end of the print */
   relaxedStrain: Float32Array;
-  snapshots: { t: number; slab: number; temp: Float32Array }[];
+  /** temperatures (NaN = not printed yet) and relaxed strain at the end of some slabs */
+  snapshots: { t: number; slab: number; temp: Float32Array; relaxed: Float32Array }[];
   layers: LayerStat[];
   printTime: number;
   chamberTemp: number;
@@ -235,9 +236,9 @@ export function runThermal(
       ptr = 0; curSub++;
       if (curSub >= subPerSlab) {
         if (curSlab % snapStride === 0 || curSlab === nz - 1) {
-          const snap = new Float32Array(n).fill(NaN);
-          for (const v of active) snap[v] = T[v];
-          snapshots.push({ t: slabStart[curSlab + 1], slab: curSlab, temp: snap });
+          const snap = new Float32Array(n).fill(NaN), rel = new Float32Array(n);
+          for (const v of active) { snap[v] = T[v]; rel[v] = eps[v]; }
+          snapshots.push({ t: slabStart[curSlab + 1], slab: curSlab, temp: snap, relaxed: rel });
         }
         curSub = 0; curSlab++;
         if (curSlab < nz) slabOrder = Array.from(slabs[curSlab]).sort((a, b) => frac[a] - frac[b]);

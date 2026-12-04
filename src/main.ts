@@ -841,6 +841,7 @@ function renderSidebar() {
     { label: 'Part fan h at 100% (W/m²K)', kind: 'number', min: 0, max: 500, step: 5, get: () => c.hFanMax, set: (v) => { c.hFanMax = v; } },
     { label: 'Aux fan h at 100% (W/m²K)', kind: 'number', min: 0, max: 300, step: 5, get: () => c.hAuxMax, set: (v) => { c.hAuxMax = v; } },
     { label: 'Plate resistance (m²K/W)', kind: 'number', min: 0, max: 0.05, step: 0.001, get: () => c.plateResistance, set: (v) => { c.plateResistance = v; }, hint: 'Heater to plate surface (sheet, magnet, coating). Higher = the surface runs cooler than the set bed temperature.' },
+    { label: 'Build step (mm)', kind: 'number', min: 2, max: 100, step: 1, get: () => c.buildStep, set: (v) => { c.buildStep = v; }, hint: 'How often the part is solved on the bed while it grows. Each step is laid onto the cooled, shrunk part below, so smaller steps lock in more layer-on-layer mismatch: more curl after removal and more pull on the bed.' },
     { label: 'Enclosure heat gain', kind: 'number', min: 0, max: 1, step: 0.05, get: () => c.passiveChamberGain, set: (v) => { c.passiveChamberGain = v; }, hint: 'Fraction of (bed − room) the closed chamber reaches passively.' },
     { label: 'Resolution', kind: 'select', options: [{ value: 'fast', label: 'Fast (~4k voxels)' }, { value: 'normal', label: 'Normal (~12k voxels)' }, { value: 'fine', label: 'Fine (~32k voxels)' }], get: () => s.resolution, set: (v) => { s.resolution = v; } },
   ], false, `<div class="file-row"><button id="btn-cal-reset" class="link">Reset calibration</button></div>`));

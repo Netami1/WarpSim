@@ -1,7 +1,10 @@
 // Linear-elastic voxel FEM: 8-node bricks with Wilson incompatible modes (statically condensed),
 // which removes shear locking so a plate only one or two elements thick still bends correctly.
 
-/** Element stiffness (24x24, row-major) for E = 1 and a unit isotropic eigenstrain load vector (24). */
+/**
+ * Element stiffness (24x24, row-major) for E = 1, the load vector (24) of a unit isotropic eigenstrain,
+ * and those of unit in-plane eigenstrains εxx, εyy and γxy (for layers laid onto a strained surface).
+ */
 export function brickMatrices(a: number, b: number, c: number, nu: number) {
   const lam = nu / ((1 + nu) * (1 - 2 * nu));
   const mu = 1 / (2 * (1 + nu));
@@ -26,6 +29,10 @@ export function brickMatrices(a: number, b: number, c: number, nu: number) {
   const f = new Float64Array(24);
   const eps0 = [1, 1, 1, 0, 0, 0];
   const De0 = D.map((row) => row.reduce((s, v, i) => s + v * eps0[i], 0));
+  // unit εxx, εyy, γxy (B row 3 is γxy)
+  const planeUnit = [[1, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0], [0, 0, 0, 1, 0, 0]];
+  const DeP = planeUnit.map((e) => D.map((row) => row.reduce((s, v, i) => s + v * e[i], 0)));
+  const fPlane = [new Float64Array(24), new Float64Array(24), new Float64Array(24)];
 
   for (const xi of [-g, g]) for (const et of [-g, g]) for (const ze of [-g, g]) {
     // B (6x24) and Ba (6x9)
@@ -62,6 +69,7 @@ export function brickMatrices(a: number, b: number, c: number, nu: number) {
           for (let j = 0; j < 9; j++) Kua[i * 9 + j] += bi * DBa[r][j] * detJ;
         }
         f[i] += B[r][i] * De0[r] * detJ;
+        for (let q = 0; q < 3; q++) fPlane[q][i] += B[r][i] * DeP[q][r] * detJ;
       }
       for (let i = 0; i < 9; i++) {
         const bi = Ba[r][i];
@@ -84,7 +92,7 @@ export function brickMatrices(a: number, b: number, c: number, nu: number) {
     K[i * 24 + j] = Kuu[i * 24 + j] - s;
   }
   // the incompatible-mode part of a constant-strain load integrates to zero for box elements
-  return { K, f };
+  return { K, f, fPlane };
 }
 
 function invert(A: Float64Array, n: number): Float64Array {
