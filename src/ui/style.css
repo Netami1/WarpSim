@@ -119,6 +119,17 @@ details.section:not([open]) > summary::after { content: '▸'; }
 .legend .ticks { display: flex; justify-content: space-between; color: var(--text-secondary); font-size: 11.5px; margin-top: 3px; }
 .legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 .legend .row { margin: 2px 0; }
+.legend .dev { display: grid; gap: 4px; margin-bottom: 6px; }
+.legend .dev-end { color: var(--text-secondary); font-size: 11.5px; }
+.legend .dev-body { display: flex; gap: 8px; }
+.legend .dev-ramp { display: flex; flex-direction: column; width: 16px; }
+.legend .dev-cap { height: 8px; }
+.legend .dev-cap:first-child { border-radius: 3px 3px 0 0; margin-bottom: 2px; }
+.legend .dev-cap:last-child { border-radius: 0 0 3px 3px; margin-top: 2px; }
+.legend .dev-bar { height: 110px; }
+.legend .dev-ticks { position: relative; width: 56px; margin: 10px 0; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.legend .dev-ticks span { position: absolute; left: 0; transform: translateY(-50%); }
+.legend .dev-ticks span::before { content: ''; display: inline-block; width: 5px; height: 1px; background: var(--text-secondary); margin-right: 4px; vertical-align: middle; }
 .tooltip {
   position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 4px 14px rgb(0 0 0 / 0.12); white-space: nowrap; z-index: 5;

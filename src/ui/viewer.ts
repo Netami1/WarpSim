@@ -40,11 +40,55 @@ function ramp(stops: string[]) {
 }
 const blueAt = ramp(BLUE), orangeAt = ramp(ORANGE);
 
+/**
+ * Deviation colours, read the way scan-inspection software reads them: blue (sunk into the
+ * original surface) through cyan, a saturated green at zero, yellow, to red (standing proud of it).
+ * Values past the ± range take a darker cap, so an off-scale reading never passes for the end colour.
+ */
+export const DEVIATION = {
+  stops: ['#0000ff', '#00ffff', '#00c800', '#ffff00', '#ff0000'],
+  under: '#00006e',
+  over: '#820000',
+  /** odd, so zero sits in the middle of the green band */
+  bands: 11,
+};
+const devRamp = ramp(DEVIATION.stops), devUnder = new THREE.Color(DEVIATION.under), devOver = new THREE.Color(DEVIATION.over);
+/** Ramp position (0…1) of a deviation on a ± range, snapped to band centres when stepped. */
+export function devPosition(v: number, range: number, stepped: boolean) {
+  const t = Math.min(1, Math.max(0, (v / range + 1) / 2));
+  if (!stepped) return t;
+  const n = DEVIATION.bands;
+  return (Math.min(n - 1, Math.floor(t * n)) + 0.5) / n;
+}
+function devColor(v: number, range: number, stepped: boolean, out: THREE.Color) {
+  if (v > range) return out.copy(devOver);
+  if (v < -range) return out.copy(devUnder);
+  return devRamp(devPosition(v, range, stepped), out);
+}
+/** CSS gradient of the deviation ramp, low end at the bottom, matching the viewport (stepped or not). */
+export function deviationGradient(stepped: boolean) {
+  const c = new THREE.Color(), parts: string[] = [];
+  if (stepped) {
+    const n = DEVIATION.bands;
+    for (let i = 0; i < n; i++) parts.push(`#${devRamp((i + 0.5) / n, c).getHexString()} ${(i / n * 100).toFixed(2)}% ${((i + 1) / n * 100).toFixed(2)}%`);
+  } else for (let i = 0; i <= 32; i++) parts.push(`#${devRamp(i / 32, c).getHexString()} ${(i / 32 * 100).toFixed(2)}%`);
+  return `linear-gradient(to top, ${parts.join(', ')})`;
+}
+/** A round number at or above x, close enough that the scale hugs the data. */
+export function niceCeil(x: number) {
+  if (!(x > 0)) return 0.01;
+  const p = Math.pow(10, Math.floor(Math.log10(x)));
+  for (const m of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 10]) if (m * p >= x * (1 - 1e-9)) return +(m * p).toPrecision(3);
+  return 10 * p;
+}
+
 export interface LegendSpec {
   title: string;
-  kind: 'ramp' | 'status';
+  kind: 'ramp' | 'status' | 'deviation';
   stops?: string[];
   min?: number; max?: number; unit?: string;
+  /** deviation: the ± range the ramp spans, whether it is stepped, and the largest value found */
+  range?: number; stepped?: boolean; peak?: [number, number];
   items?: { color: string; label: string }[];
   note?: string;
 }
@@ -90,6 +134,9 @@ export class Viewer {
   private nodeMap: Int32Array | null = null;
   mode: ViewMode = 'model';
   exaggeration = 10;
+  /** ± mm the deviation colours span; null fits it to the largest deviation */
+  devRange: number | null = null;
+  devStepped = false;
   snapshot = -1;
   showModel = true;
   onLegend: (l: LegendSpec | null) => void = () => {};
@@ -365,13 +412,15 @@ export class Viewer {
     let voxVal: Float32Array | null = null;
     let legend: LegendSpec;
     let label = '', unit = '', digits = 2;
-    if (mode === 'onbed' || mode === 'after') {
-      const d = disp!;
-      nodeVal = new Float32Array(d.length / 3);
-      for (let i = 0; i < nodeVal.length; i++) nodeVal[i] = Math.hypot(d[3 * i], d[3 * i + 1], d[3 * i + 2]);
-      const max = maxOf(nodeVal);
+    const deviation = mode === 'onbed' || mode === 'after';
+    if (deviation) {
+      // signed distance of the warped surface from the original, along each face's outward normal,
+      // worked out per face below; the colours go on once the range is known
       label = mode === 'onbed' ? 'Warp on the bed' : 'Distortion after removal'; unit = 'mm'; digits = 2;
-      legend = { title: `${label} (mm)`, kind: 'ramp', stops: BLUE, min: 0, max, unit: 'mm', note: `Shape exaggerated ×${this.exaggeration}` };
+      legend = {
+        title: `${label} (mm)`, kind: 'deviation', unit: 'mm', stepped: this.devStepped,
+        note: mode === 'onbed' ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned · shape ×${this.exaggeration}`,
+      };
     } else if (mode === 'temp') {
       voxVal = snap ? snap.temp : r.tempEnd;
       let mn = Infinity, mx = -Infinity;
@@ -423,7 +472,9 @@ export class Viewer {
           const px = origin[0] + (i + a) * dx, py = origin[1] + (j + b) * dx, pz = origin[2] + (k + cc) * dz;
           const u = disp && node >= 0 ? [disp[3 * node] * ex, disp[3 * node + 1] * ex, disp[3 * node + 2] * ex] : [0, 0, 0];
           let val: number;
-          if (nodeVal) val = node >= 0 ? nodeVal[node] : 0;
+          // outward normal of face d is ±x, ±y, ±z: the deviation is that displacement component
+          if (deviation) val = node >= 0 ? (d % 2 ? 1 : -1) * disp![3 * node + (d >> 1)] : 0;
+          else if (nodeVal) val = node >= 0 ? nodeVal[node] : 0;
           else if (voxVal) val = voxVal[v];
           else {
             // bed status, bottom faces only
@@ -437,7 +488,8 @@ export class Viewer {
           for (const q of t) {
             const { p, val } = quad[q];
             pos.push(p[0], p[1], p[2]);
-            if (legend.kind === 'ramp') (mode === 'temp' ? orangeAt : blueAt)((val - vmin) / (vmax - vmin), c);
+            if (deviation) c.setRGB(0, 0, 0);
+            else if (legend.kind === 'ramp') (mode === 'temp' ? orangeAt : blueAt)((val - vmin) / (vmax - vmin), c);
             else c.copy(val < 0 ? statusCols.neutral : val === 2 ? statusCols.critical : val >= 0.7 ? statusCols.warning : statusCols.good);
             col.push(c.r, c.g, c.b);
             vertVal.push(val);
@@ -453,6 +505,14 @@ export class Viewer {
       let minZ = Infinity;
       for (let i = 2; i < pos.length; i += 3) if (pos[i] < minZ) minZ = pos[i];
       if (Number.isFinite(minZ) && minZ !== 0) for (let i = 2; i < pos.length; i += 3) pos[i] -= minZ;
+    }
+    if (deviation) {
+      let lo = 0, hi = 0;
+      for (const v of vertVal) { if (v < lo) lo = v; if (v > hi) hi = v; }
+      const range = this.devRange ?? niceCeil(Math.max(-lo, hi));
+      for (let i = 0; i < vertVal.length; i++) { devColor(vertVal[i], range, this.devStepped, c); col[3 * i] = c.r; col[3 * i + 1] = c.g; col[3 * i + 2] = c.b; }
+      legend.range = range; legend.peak = [lo, hi];
+      digits = range < 0.1 ? 3 : range < 10 ? 2 : 1;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -484,6 +544,9 @@ export class Viewer {
     const lines: string[] = [];
     if (this.mode === 'bed') {
       lines.push(val < 0 ? 'Not on the bed' : val === 2 ? '<b>Lifted off the bed</b>' : `<b>Bond load ${(val * 100).toFixed(0)}%</b> of strength`);
+    } else if (this.mode === 'onbed' || this.mode === 'after') {
+      const where = Math.abs(val) < 0.5 * 10 ** -info.digits ? 'on the original surface' : val > 0 ? 'proud of the original surface' : 'sunk into the original surface';
+      lines.push(`<b>${info.label}: ${val > 0 ? '+' : val < 0 ? '−' : ''}${Math.abs(val).toFixed(info.digits)} ${info.unit}</b> ${where}`);
     } else {
       lines.push(`<b>${info.label}: ${val.toFixed(info.digits)} ${info.unit}</b>`);
     }

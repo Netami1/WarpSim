@@ -27,6 +27,14 @@ its centre. *Add plate* adds an empty plate. Moving parts or switching plates cl
 While a simulation runs, the parts are hidden and the viewport shows one overall progress ring.
 Deformed views rest the part on the bed: the lowest point is at z = 0 at any exaggeration.
 
+*Warp on the bed* and *Distortion after removal* are coloured like a scan-inspection deviation map:
+the signed distance of the warped surface from the original, along each face's outward normal. Blue
+means sunk into the original surface; then cyan, green at zero, yellow, and red for standing proud of
+it. The scale is ± a round number that fits the largest deviation, or a value you type under *Scale ±*.
+Values past it show in a darker blue or red cap. *Stepped* draws the colours in bands, like a contour
+map. On the bed, the reference is the part as placed. After removal, the warped part is best-fit
+aligned to the original first.
+
 ## Using your own slicer presets (Bambu Studio or OrcaSlicer)
 
 Under *Printer & profile*, set **Presets from** to Bambu Studio or OrcaSlicer.

@@ -10,7 +10,7 @@ import { defaultParams, setParam } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
-import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
+import { DEVIATION, deviationGradient, fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 
 // ------------------------------------------------------------------ state
 
@@ -147,7 +147,28 @@ function renderLegend(l: LegendSpec | null) {
   const el = $('legend');
   if (!l) { el.hidden = true; return; }
   el.hidden = false;
-  if (l.kind === 'ramp') {
+  if (l.kind === 'deviation') {
+    const R = l.range!, d = R < 0.1 ? 3 : R < 10 ? 2 : 1;
+    const f = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(d)}`;
+    const ticks = [1, 0.5, 0, -0.5, -1].map((k, i) => `<span style="top:${i * 25}%">${f(k * R)}</span>`).join('');
+    const [lo, hi] = l.peak ?? [0, 0];
+    const off = lo < -R || hi > R;
+    el.innerHTML = `<div class="title">${l.title}</div>
+      <div class="dev">
+        <div class="dev-end">+ proud of the original</div>
+        <div class="dev-body">
+          <div class="dev-ramp">
+            <div class="dev-cap" style="background:${DEVIATION.over}" title="Beyond +${R} mm"></div>
+            <div class="dev-bar" style="background:${deviationGradient(!!l.stepped)}"></div>
+            <div class="dev-cap" style="background:${DEVIATION.under}" title="Beyond −${R} mm"></div>
+          </div>
+          <div class="dev-ticks">${ticks}</div>
+        </div>
+        <div class="dev-end">− sunk into it</div>
+      </div>
+      <div class="note">Range ${f(lo)} to ${f(hi)} mm${off ? ' · past the scale in the dark caps' : ''}</div>
+      ${l.note ? `<div class="note">${l.note}</div>` : ''}`;
+  } else if (l.kind === 'ramp') {
     const digits = (l.max! - l.min!) < 1 ? 2 : (l.max! - l.min!) < 10 ? 1 : 0;
     el.innerHTML = `<div class="title">${l.title}</div>
       <div class="bar" style="background:linear-gradient(90deg, ${l.stops!.join(',')})"></div>
@@ -177,6 +198,8 @@ function renderViewControls() {
   host.innerHTML = `
     <label>View <select id="vc-mode">${VIEW_MODES.map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!r && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
     ${r && ['onbed', 'after', 'bed', 'strain'].includes(viewer.mode) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
+    ${r && (viewer.mode === 'onbed' || viewer.mode === 'after') ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
+    <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
     ${r && viewer.mode === 'temp' && snaps.length ? `<label>Print progress <input id="vc-t" type="range" min="0" max="${snaps.length - 1}" step="1" value="${viewer.snapshot}" style="width:180px"> <span id="vc-tv">${fmtTime(snaps[viewer.snapshot]?.t ?? 0)}</span></label>` : ''}
     ${r && viewer.mode !== 'model' ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}
     ${st.objects.length ? `<label>Plate <select id="vc-plate">${Array.from({ length: st.plates }, (_, i) => `<option value="${i}" ${i === st.plateSel ? 'selected' : ''}>${i + 1}${plateCount(i) ? ` · ${plateCount(i)} part${plateCount(i) === 1 ? '' : 's'}` : ' · empty'}</option>`).join('')}</select></label>
@@ -199,6 +222,10 @@ function renderViewControls() {
   if (ex) ex.oninput = () => { viewer.exaggeration = +ex.value; $('vc-exv').textContent = `×${ex.value}`; viewer.refresh(); };
   const tt = document.getElementById('vc-t') as HTMLInputElement | null;
   if (tt) tt.oninput = () => { viewer.snapshot = +tt.value; $('vc-tv').textContent = fmtTime(snaps[viewer.snapshot].t); viewer.refresh(); };
+  const rg = document.getElementById('vc-range') as HTMLInputElement | null;
+  if (rg) rg.onchange = () => { const v = parseFloat(rg.value); viewer.devRange = v > 0 ? v : null; if (!(v > 0)) rg.value = ''; viewer.refresh(); };
+  const stp = document.getElementById('vc-steps') as HTMLInputElement | null;
+  if (stp) stp.onchange = () => { viewer.devStepped = stp.checked; viewer.refresh(); };
   const gh = document.getElementById('vc-ghost') as HTMLInputElement | null;
   if (gh) gh.onchange = () => { viewer.showModel = gh.checked; viewer.refresh(); };
 }
