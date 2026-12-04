@@ -1,7 +1,8 @@
 import { MATERIAL_FAMILIES, materialForType } from './data/materials';
 import { buildSettings, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
-import { buildLocalLibrary, type LocalLibrary } from './io/profiles';
-import { canPickFolder, forget, libraryFromCache, permission, pickFolder, recall, remember, scanFileList, scanHandle, type ScanResult } from './io/localProfiles';
+import type { LocalLibrary } from './io/profiles';
+import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
+import { buildLibrary, canPickFolder, forget, permission, pickFolder, recall, remember, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, placeOnBed } from './io/loadMesh';
 import { SAMPLES } from './io/samples';
 import { defaultParams, setParam } from './sim/optimize';
@@ -30,8 +31,12 @@ interface State {
   paramsOn: Set<ParamKey>;
   tab: 'summary' | 'layers' | 'sens' | 'opt';
   busy: boolean;
-  /** presets read from the user's Bambu Studio folder */
-  local: { lib: LocalLibrary; folderName: string; version?: string; when: number; live: boolean } | null;
+  /** where presets come from: '' = built in, else the user's slicer */
+  slicer: SlicerId | '';
+  /** slicer folders WarpSim's local server found; null when there is no such server */
+  server: ServerSlicer[] | null;
+  /** presets read from the user's slicer */
+  local: { lib: LocalLibrary; folderName: string; version?: string; when: number; live: boolean; via: 'server' | 'folder' } | null;
   localHandle: FileSystemDirectoryHandle | null;
   localMsg: string;
 }
@@ -51,7 +56,7 @@ const st: State = {
   paramsOn: new Set(),
   tab: 'summary',
   busy: false,
-  local: null, localHandle: null, localMsg: '',
+  slicer: '', server: null, local: null, localHandle: null, localMsg: '',
 };
 if (savedSel) restoreSelection(savedSel);
 validateSelection();
@@ -321,27 +326,30 @@ function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
   if (announce) { renderSidebar(); markStale(); }
 }
 
-// ------------------------------------------------------------------ local Bambu Studio presets
+// ------------------------------------------------------------------ presets from the user's slicer
 
 let pendingSel: Selection | null = savedSel;
 const currentSel = (): Selection => ({ printerId: st.printerId, filamentName: st.filamentName, processName: st.processName, plate: st.plate });
+const SLICER_KEY = 'warpsim.slicer';
+const slicerName = () => (st.slicer ? slicerInfo(st.slicer).name : 'Built-in');
+const readingLabel = () => `Reading ${slicerName()} presets`;
+const serverHas = (id: SlicerId | '') => !!id && !!st.server?.find((x) => x.id === id && x.found);
 
-/** Swaps in the presets read from a Bambu Studio folder and keeps (or restores) the selection. */
-async function useScan(scan: ScanResult, handle: FileSystemDirectoryHandle | null) {
-  await useLocalPresets(buildLocalLibrary(scan.files, PRESETS), scan, true, handle, true);
-}
-async function useLocalPresets(lib: LocalLibrary, scan: Pick<ScanResult, 'folderName' | 'version'>, live: boolean, handle: FileSystemDirectoryHandle | null, save: boolean) {
+/** Swaps in a library read from the slicer and keeps (or restores) the selection. */
+async function useLocalPresets(lib: LocalLibrary, meta: Pick<ScanResult, 'folderName' | 'version'>, live: boolean, via: 'server' | 'folder', handle: FileSystemDirectoryHandle | null, save: boolean) {
+  const slicer = st.slicer;
+  if (!slicer) return;
   const empty = !lib.systemFromInstall && !lib.counts.filaments && !lib.counts.processes && !lib.counts.printers;
   if (empty) {
-    st.localMsg = `No Bambu Studio presets found in “${scan.folderName}”. Choose the BambuStudio folder itself (%APPDATA%\\BambuStudio) or one of its user folders.`;
+    st.localMsg = `No ${slicerName()} presets found in “${meta.folderName}”. Choose the ${slicerInfo(slicer).folder} folder itself (${folderHint(slicerInfo(slicer))}) or one of its user folders.`;
     renderSidebar();
     return;
   }
-  st.local = { lib, folderName: scan.folderName, version: scan.version, when: Date.now(), live };
-  st.localHandle = handle;
+  st.local = { lib, folderName: meta.folderName, version: meta.version, when: Date.now(), live, via };
+  if (handle) st.localHandle = handle;
   st.localMsg = '';
   setLibrary(lib.set);
-  if (save) await remember(lib, scan as ScanResult, handle ?? undefined).catch(() => { /* storage full / private mode */ });
+  if (save) await remember(slicer, lib, meta, via, handle ?? undefined).catch(() => { /* storage full / private mode */ });
   const prevPrinter = st.printerId;
   restoreSelection(pendingSel ?? currentSel());
   pendingSel = null;
@@ -357,81 +365,134 @@ function applyPresetChange(printerChanged: boolean) {
   }
   renderSidebar();
 }
-async function scanFolder(h: FileSystemDirectoryHandle) {
-  const label = 'Reading Bambu Studio presets';
+async function withProgress(fn: (p: (f: number) => void) => Promise<void>) {
+  const label = readingLabel();
   showProgress(label, 0);
-  try {
-    const scan = await scanHandle(h, (f) => showProgress(label, f));
-    await useScan(scan, h);
-  } catch (e) {
-    st.localMsg = `Could not read “${h.name}”: ${(e as Error).message}`;
-    renderSidebar();
-  } finally { $('progress').hidden = !st.busy; }
+  try { await fn((f) => showProgress(label, f)); }
+  catch (e) { st.localMsg = (e as Error).message; renderSidebar(); }
+  finally { $('progress').hidden = !st.busy; }
 }
-async function connectBambuFolder() {
-  if (!canPickFolder) { $('dir-bambu').click(); return; }
+/** Auto-find: the local server reads the slicer folder. */
+async function loadFromServer() {
+  const id = st.slicer;
+  if (!id) return;
+  await withProgress(async (p) => {
+    p(0.2);
+    const scan = await serverScan(id);
+    p(0.7);
+    if (st.slicer !== id) return;
+    await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'server', null, true);
+  });
+}
+async function scanFolder(h: FileSystemDirectoryHandle) {
+  await withProgress(async (p) => {
+    const scan = await scanHandle(h, p);
+    await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', h, true);
+  });
+}
+async function connectFolder() {
+  if (!st.slicer) return;
+  if (!canPickFolder) { $('dir-slicer').click(); return; }
   let h: FileSystemDirectoryHandle;
-  try { h = await pickFolder(); } catch (e) {
+  try { h = await pickFolder(st.slicer); } catch (e) {
     if ((e as Error).name !== 'AbortError') { st.localMsg = (e as Error).message; renderSidebar(); }
     return;
   }
   await scanFolder(h);
 }
-async function rescanBambuFolder() {
+async function rescan() {
+  if (serverHas(st.slicer)) return loadFromServer();
   const h = st.localHandle;
-  if (!h) return connectBambuFolder();
+  if (!h) return connectFolder();
   if ((await permission(h, true)) !== 'granted') { st.localMsg = 'The browser did not allow reading the folder again; use Change folder.'; renderSidebar(); return; }
   await scanFolder(h);
 }
-async function disconnectBambuFolder() {
-  await forget().catch(() => {});
-  st.local = null; st.localHandle = null; st.localMsg = '';
-  setLibrary(null);
-  const prev = st.printerId;
-  validateSelection();
-  applyPresetChange(prev !== st.printerId);
+async function disconnect() {
+  if (st.slicer) await forget(st.slicer).catch(() => {});
+  await setSlicer('');
 }
-/** On start: user presets from the saved copy at once, then a live rescan if the folder is still allowed. */
-async function bootLocalPresets() {
-  const { cache, handle } = await recall();
-  if (cache) await useLocalPresets(libraryFromCache(cache, PRESETS), cache, false, handle ?? null, false);
-  if (handle) {
-    st.localHandle = handle;
-    if ((await permission(handle)) === 'granted') await scanFolder(handle);
-    else renderSidebar();
+/** Switches where presets come from: '' = the presets built into WarpSim. */
+async function setSlicer(id: SlicerId | '') {
+  st.slicer = id;
+  try { localStorage.setItem(SLICER_KEY, id || 'builtin'); } catch { /* private mode */ }
+  st.local = null; st.localHandle = null; st.localMsg = '';
+  if (!id) {
+    setLibrary(null);
+    const prev = st.printerId;
+    validateSelection();
+    applyPresetChange(prev !== st.printerId);
+    return;
   }
+  // the saved copy at once, then a live read when possible
+  const { cache, handle } = await recall(id);
+  if (st.slicer !== id) return;
+  if (cache) await useLocalPresets(cache.lib, cache, false, cache.via, handle ?? null, false);
+  else { setLibrary(null); renderSidebar(); }
+  if (handle) st.localHandle = handle;
+  if (serverHas(id)) await loadFromServer();
+  else if (handle && (await permission(handle)) === 'granted') await scanFolder(handle);
+  else renderSidebar();
+}
+async function bootSlicerPresets() {
+  st.server = await serverSlicers();
+  renderSidebar();
+  const saved = (() => { try { return localStorage.getItem(SLICER_KEY); } catch { return null; } })();
+  let id: SlicerId | '' = saved === 'bambu' || saved === 'orca' ? saved : '';
+  // first visit through the local server: use the slicer it found
+  if (saved === null && st.server) id = (['bambu', 'orca'] as const).find((x) => serverHas(x)) ?? '';
+  if (id) await setSlicer(id);
 }
 
 function localPresetsHtml() {
   const L = st.local;
   const n = L?.lib.counts;
+  const info = st.slicer ? slicerInfo(st.slicer) : null;
+  const srv = st.server?.find((x) => x.id === st.slicer);
+  const options = [
+    `<option value="" ${!st.slicer ? 'selected' : ''}>Built-in Bambu Lab presets</option>`,
+    ...SLICERS.map((x) => {
+      const found = st.server?.find((y) => y.id === x.id);
+      return `<option value="${x.id}" ${st.slicer === x.id ? 'selected' : ''}>${x.name}${found ? (found.found ? ' (found)' : ' (not installed)') : ''}</option>`;
+    }),
+  ].join('');
+  const select = `<div class="field"><label for="sel-slicer">Presets from</label><select id="sel-slicer">${options}</select></div>`;
+  if (!info) {
+    return `<div class="local-presets">${select}<div class="note">Pick Bambu Studio or OrcaSlicer to use the printers, filaments and processes you print with, including your own presets.</div></div>`;
+  }
+  const w = L?.lib.warnings.length ?? 0;
   const status = L
-    ? `<div class="note"><b>Bambu Studio presets</b> from “${esc(L.folderName)}”: ${n!.printers} printer, ${n!.filaments} filament and ${n!.processes} process user presets. ${L.lib.systemFromInstall ? `System presets from your install${L.version ? ` (v${esc(L.version)})` : ''}.` : L.live ? 'System presets: bundled copy.' : ''}${L.live ? '' : ' <span class="muted">(saved copy; rescan for changes)</span>'}</div>`
-      + (L.lib.warnings.length ? `<div class="note" title="${esc(L.lib.warnings.join('\n'))}">${L.lib.warnings.length} preset${L.lib.warnings.length > 1 ? 's' : ''} inherit from a preset not found here; ${L.lib.warnings.length > 1 ? 'they use' : 'it uses'} only ${L.lib.warnings.length > 1 ? 'their' : 'its'} own values.${L.lib.systemFromInstall ? '' : ' Including the system folder usually fixes this.'}</div>` : '')
-    : `<div class="note">Use the printers, filaments and processes from your own Bambu Studio, including your user presets.</div>`;
-  const buttons = L
-    ? `${st.localHandle ? '<button id="btn-bambu-rescan">Rescan</button>' : ''}<button id="btn-bambu-connect">Change folder…</button><button id="btn-bambu-forget" class="link">Disconnect</button>`
-    : '<button id="btn-bambu-connect">Connect Bambu Studio…</button>';
-  const how = L ? '' : `<div class="note">Pick the folder <code>%APPDATA%\\BambuStudio</code>: paste that into the folder picker’s address bar. <button id="btn-copy-path" class="link">Copy path</button></div>`;
-  return `<div class="local-presets">${status}<div class="file-row">${buttons}</div>${how}${st.localMsg ? `<div class="note warn">${esc(st.localMsg)}</div>` : ''}<input id="dir-bambu" type="file" webkitdirectory hidden></div>`;
+    ? `<div class="note">${L.via === 'server' ? `Read automatically from <code>${esc(srv?.dir ?? L.folderName)}</code>` : `From the folder “${esc(L.folderName)}”`}: ${n!.printers} printer, ${n!.filaments} filament and ${n!.processes} process user presets. ${L.lib.systemFromInstall ? `System presets from your install${L.version ? ` (v${esc(L.version)})` : ''}.` : L.live ? 'System presets: the built-in Bambu Lab copy.' : ''}${L.live ? '' : ' <span class="muted">(saved copy)</span>'}</div>`
+      + (w ? `<div class="note" title="${esc(L.lib.warnings.join('\n'))}">${w} preset${w > 1 ? 's' : ''} inherit from a preset not found here; ${w > 1 ? 'they use' : 'it uses'} only ${w > 1 ? 'their' : 'its'} own values.${L.lib.systemFromInstall ? '' : ' Including the system folder usually fixes this.'}</div>` : '')
+    : '';
+  const auto = serverHas(st.slicer);
+  const buttons = auto
+    ? `<button id="btn-slicer-rescan">Reload</button>${L ? '<button id="btn-slicer-forget" class="link">Stop using</button>' : ''}`
+    : L
+      ? `${st.localHandle ? '<button id="btn-slicer-rescan">Rescan</button>' : ''}<button id="btn-slicer-connect">Change folder…</button><button id="btn-slicer-forget" class="link">Stop using</button>`
+      : `<button id="btn-slicer-connect">Choose ${info.name} folder…</button>`;
+  const how = auto || L ? '' : `<div class="note">${st.server ? `${info.name} was not found in its usual place. ` : 'A web page cannot search your disk, so point it at the folder once (it is remembered): '}paste <code>${esc(folderHint(info))}</code> into the folder picker’s address bar. <button id="btn-copy-path" class="link">Copy path</button>${st.server ? '' : '<br>Running WarpSim locally (<code>npm run dev</code>) finds it automatically.'}</div>`;
+  return `<div class="local-presets">${select}${status}<div class="file-row">${buttons}</div>${how}${st.localMsg ? `<div class="note warn">${esc(st.localMsg)}</div>` : ''}<input id="dir-slicer" type="file" webkitdirectory hidden></div>`;
 }
 function wireLocalPresets() {
   const on = (id: string, fn: () => void) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
-  on('btn-bambu-connect', connectBambuFolder);
-  on('btn-bambu-rescan', rescanBambuFolder);
-  on('btn-bambu-forget', disconnectBambuFolder);
-  on('btn-copy-path', () => { navigator.clipboard?.writeText('%APPDATA%\\BambuStudio'); const b = $('btn-copy-path'); b.textContent = 'Copied'; });
-  ($('dir-bambu') as HTMLInputElement).onchange = async (e) => {
-    const list = (e.target as HTMLInputElement).files;
+  ($('sel-slicer') as HTMLSelectElement).onchange = (e) => { setSlicer((e.target as HTMLSelectElement).value as SlicerId | ''); };
+  on('btn-slicer-connect', connectFolder);
+  on('btn-slicer-rescan', rescan);
+  on('btn-slicer-forget', disconnect);
+  on('btn-copy-path', () => { if (st.slicer) navigator.clipboard?.writeText(folderHint(slicerInfo(st.slicer))); $('btn-copy-path').textContent = 'Copied'; });
+  const dir = document.getElementById('dir-slicer') as HTMLInputElement | null;
+  if (dir) dir.onchange = async () => {
+    const list = dir.files;
     if (!list?.length) return;
-    showProgress('Reading Bambu Studio presets', 0);
-    try { await useScan(await scanFileList(list, (f) => showProgress('Reading Bambu Studio presets', f)), null); }
-    finally { $('progress').hidden = !st.busy; }
+    await withProgress(async (p) => {
+      const scan = await scanFileList(list, p);
+      await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', null, true);
+    });
   };
 }
 
 const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
-const sysGroup = () => (st.local?.lib.systemFromInstall ? 'System presets' : 'System presets (bundled)');
+const sysGroup = () => (st.local?.lib.systemFromInstall ? 'System presets' : 'Built-in system presets');
 function printerOptions() {
   const hasUser = LIB.printers.some((p) => p.source === 'user');
   return LIB.printers.map((p) => ({ value: p.id, label: p.name, group: hasUser ? (p.source === 'user' ? 'User presets' : sysGroup()) : undefined }))
@@ -439,7 +500,7 @@ function printerOptions() {
 }
 /** Like Bambu Studio: user presets first (full name), then system presets by type (short name). */
 function filamentOptions(fils: ReturnType<typeof filamentsFor>) {
-  const short = (n: string) => n.replace(/ @(BBL|Bambu Lab) .*$/, '');
+  const short = (n: string) => n.replace(/ @(BBL|Bambu Lab|System).*$/, '');
   const sys = fils.filter((f) => f.source !== 'user');
   const counts = new Map<string, number>();
   for (const f of sys) counts.set(short(f.name), (counts.get(short(f.name)) ?? 0) + 1);
@@ -455,7 +516,7 @@ function processOptions(procs: ReturnType<typeof processesFor>) {
 }
 function presetHint(p: { source?: string; inherits?: string } | undefined) {
   if (p?.source === 'user') return `Your preset${p.inherits ? `, based on “${esc(p.inherits)}”` : ''}.`;
-  if (p?.source === 'system') return 'System preset from your Bambu Studio install.';
+  if (p?.source === 'system') return `System preset from your ${slicerName()} install.`;
   return undefined;
 }
 
@@ -629,6 +690,7 @@ function renderSidebar() {
     { label: 'Slow down / max fan below (s)', kind: 'number', min: 0, max: 60, step: 1, get: () => s.cooling.slowDownLayerTime, set: (v) => { s.cooling.slowDownLayerTime = v; } },
     { label: 'No fan for first layers', kind: 'number', min: 0, max: 20, step: 1, get: () => s.cooling.closeFanFirstLayers, set: (v) => { s.cooling.closeFanFirstLayers = Math.round(v); } },
     { label: 'Aux (side) fan (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.auxFan, set: (v) => { s.cooling.auxFan = v; }, show: s.printer.auxFan },
+    { label: 'Enclosed printer', kind: 'check', rebuild: true, get: () => s.printer.enclosed, set: (v: boolean) => { s.printer.enclosed = v; if (!v) { s.cooling.exhaustFan = 0; s.cooling.doorOpen = false; } }, hint: /^Bambu Lab /.test(s.printer.name) ? undefined : 'Slicer profiles do not say whether a printer is enclosed; check this matches yours.' },
     { label: 'Exhaust / chamber fan (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.exhaustFan, set: (v) => { s.cooling.exhaustFan = v; }, show: s.printer.enclosed },
     { label: 'Door / lid open', kind: 'check', get: () => s.cooling.doorOpen, set: (v) => { s.cooling.doorOpen = v; }, show: s.printer.enclosed },
   ]));
@@ -821,5 +883,5 @@ renderLegend(null);
 const first = SAMPLES[0];
 setMesh(first.make(), first.label);
 
-// your own Bambu Studio presets, if a folder was connected before
-bootLocalPresets();
+// presets from the user's slicer: found by the local server, or the folder connected before
+bootSlicerPresets();

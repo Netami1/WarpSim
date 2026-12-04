@@ -13,20 +13,34 @@ npm install
 npm run dev        # http://localhost:5173
 npm test           # physics trend tests (Node ≥ 18)
 npm run build      # static site in dist/
-npm run profiles   # regenerate src/data/bambu-presets.json from a local Bambu Studio install
+npm run profiles   # regenerate the built-in presets (src/data/bambu-presets.json) from a local Bambu Studio install
 ```
 
-## Using your own Bambu Studio presets
+## Using your own slicer presets (Bambu Studio or OrcaSlicer)
 
-Under *Printer & profile*, **Connect Bambu Studio…** and choose the folder `%APPDATA%\BambuStudio`
-(paste it into the folder picker's address bar; on macOS `~/Library/Application Support/BambuStudio`).
-WarpSim reads the system presets of your install and your user presets (`user/<id>/machine|filament|process`),
-resolves `inherits` / `include` the way Bambu Studio does, and lists your presets first, as Bambu Studio does.
-Picking a filament then sets temperatures, part / aux / exhaust fans, chamber temperature and the
-layer-time fan curve from that preset; a user machine preset can switch the aux fan off, for example.
-Nothing leaves the browser. The resolved user presets are kept in IndexedDB, so they survive a reload.
-In Chrome / Edge the folder is also remembered and rescanned on start, after one permission click
-when the browser asks again. The last printer / filament / process choice is restored too.
+Under *Printer & profile*, set **Presets from** to Bambu Studio or OrcaSlicer.
+
+- **Run locally (`npm run dev` / `npm run preview`)**: WarpSim's local server finds the slicer's data
+  folder itself (`%APPDATA%\BambuStudio`, `%APPDATA%\OrcaSlicer`; `~/Library/Application Support/…`
+  on macOS, `~/.config/…` on Linux) and reads it on every start. Nothing to pick.
+- **Hosted as a static site**: a web page cannot search the disk, so choose the folder once.
+  Chrome / Edge remember it and rescan on start, after one permission click if the browser asks
+  again. Other browsers use a folder upload.
+
+WarpSim reads the system presets of your install plus your user presets (`user/<id>/machine|filament|process`).
+It resolves `inherits` / `include` the way the slicer does and lists your presets first. Picking a
+filament then sets temperatures, part / aux / exhaust fans, chamber temperature and the layer-time fan
+curve from that preset. A user machine preset can, for example, switch the aux fan off.
+The last read is cached per slicer in IndexedDB, and the last printer / filament / process choice is restored.
+
+OrcaSlicer 2.4+ keeps its system presets in one binary cache per vendor (`system/<Vendor>.opc`).
+`src/io/orcaOpc.ts` reads them, following Orca's `PresetCacheFormat.cpp` (cache format version 2).
+Orca vendors inherit from each other: Voron printers use the OrcaFilamentLibrary filaments, for example.
+Non-Bambu printers work too: the bed size and aux fan come from the machine preset. Profiles do not
+say whether a printer is enclosed, so that is a guess, with a switch under *Cooling*.
+
+The local server only answers same-origin `GET /__slicers[/bambu|/orca]` requests. It is read-only
+and strips g-code and other unused keys.
 
 ## How the simulation works
 

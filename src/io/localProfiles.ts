@@ -1,10 +1,16 @@
-// Reading presets from the user's Bambu Studio folder in the browser.
-// Chromium (Chrome, Edge) gets the File System Access API: the folder handle is kept in IndexedDB so
-// a reload can rescan it (after one permission click if the browser asks again). Other browsers use a
-// folder <input>. Either way the user presets last read are cached, so they survive a reload even
-// without folder access.
+// Reading presets from the user's slicer folder (Bambu Studio or OrcaSlicer).
+//
+// Three ways in, best first:
+//  1. Auto-find: when WarpSim runs from its own local server (`npm run dev` / `npm run preview`), the
+//     server finds the slicer folders itself and serves their presets (see vite.config.ts).
+//     A web page cannot look at the disk on its own, so a static host cannot do this.
+//  2. Chromium (Chrome, Edge): the File System Access API. The folder handle is kept in IndexedDB so
+//     a reload can rescan it (after one permission click if the browser asks again).
+//  3. Other browsers: a folder <input>.
+// Whatever was read last is cached per slicer (resolved), so it survives a reload either way.
 
-import { classifyPath, type LocalLibrary, type PresetSet, type Raw, type RawFile } from './profiles';
+import { buildLocalLibrary, enterPresetDir, type LocalLibrary, type PresetSet, type RawFile } from './profiles';
+import { isPresetPath, presetsFromFile, versionFromFile, type SlicerId } from './slicerFiles';
 
 const DB = 'warpsim', STORE = 'kv';
 function idb(): Promise<IDBDatabase> {
@@ -29,113 +35,85 @@ const idbDel = (k: string) => idbOp<void>('readwrite', (s) => s.delete(k));
 
 export const canPickFolder = typeof window !== 'undefined' && 'showDirectoryPicker' in window;
 
-// Folders worth descending into; everything else in %APPDATA%/BambuStudio (logs, caches, plugins) is skipped.
-const ENTER = /^(BambuStudio|user|system|BBL|machine|filament|process|base|default|\d+)$/;
-const enterDir = (name: string, depth: number, parents: string[]) =>
-  depth === 0 || ENTER.test(name) || (parents.includes('system') && parents.includes('filament')); // vendor subfolders
-
 export interface ScanResult { files: RawFile[]; folderName: string; version?: string }
-
-async function parseFile(path: string, file: File): Promise<RawFile | null> {
-  const c = classifyPath(path);
-  if (!c) return null;
-  try {
-    const data = JSON.parse(await file.text()) as Raw;
-    if (!data || typeof data.name !== 'string') return null;
-    // keep only what the simulator reads: drop g-code blobs (most of a machine preset's size)
-    for (const k of Object.keys(data)) if (/gcode/.test(k)) delete data[k];
-    return { ...c, path, data };
-  } catch { return null; }
-}
 
 /** Walks a picked folder (FileSystemDirectoryHandle). */
 export async function scanHandle(root: FileSystemDirectoryHandle, onProgress?: (n: number) => void): Promise<ScanResult> {
   const jobs: { path: string; h: FileSystemFileHandle }[] = [];
-  let version: string | undefined;
   const walk = async (dir: FileSystemDirectoryHandle, parents: string[], depth: number) => {
     if (depth > 6) return;
     for await (const [name, h] of (dir as any).entries() as AsyncIterable<[string, FileSystemHandle]>) {
+      const path = [...parents, name].join('/');
       if (h.kind === 'directory') {
-        if (enterDir(name, depth + 1, parents)) await walk(h as FileSystemDirectoryHandle, [...parents, name], depth + 1);
-      } else if (name.endsWith('.json')) {
-        if (name === 'BBL.json' && parents[parents.length - 1] === 'system') {
-          try { version = JSON.parse(await (await (h as FileSystemFileHandle).getFile()).text()).version; } catch { /* ignore */ }
-        } else if (classifyPath([...parents, name].join('/'))) jobs.push({ path: [...parents, name].join('/'), h: h as FileSystemFileHandle });
-      }
+        if (enterPresetDir(name, depth + 1, parents)) await walk(h as FileSystemDirectoryHandle, [...parents, name], depth + 1);
+      } else if (isPresetPath(path) || /system\/BBL\.json$/.test(path)) jobs.push({ path, h: h as FileSystemFileHandle });
     }
   };
   await walk(root, [root.name], 0);
-  const files: RawFile[] = [];
-  for (let i = 0; i < jobs.length; i += 64) {
-    const batch = await Promise.all(jobs.slice(i, i + 64).map(async (j) => parseFile(j.path, await j.h.getFile())));
-    for (const b of batch) if (b) files.push(b);
-    onProgress?.(Math.min(jobs.length, i + 64) / jobs.length);
-  }
-  return { files, folderName: root.name, version };
+  return readAll(jobs.map((j) => ({ path: j.path, file: () => j.h.getFile() })), root.name, onProgress);
 }
 
 /** Same, from an <input type=file webkitdirectory> selection. */
 export async function scanFileList(list: FileList, onProgress?: (n: number) => void): Promise<ScanResult> {
-  const all = [...list];
+  const all = [...list] as (File & { webkitRelativePath: string })[];
+  const sel = all.filter((f) => { const p = f.webkitRelativePath || f.name; return isPresetPath(p) || /system\/BBL\.json$/.test(p); });
+  const top = (all[0]?.webkitRelativePath ?? '').split('/')[0];
+  return readAll(sel.map((f) => ({ path: f.webkitRelativePath || f.name, file: async () => f })), top || 'folder', onProgress);
+}
+
+async function readAll(jobs: { path: string; file: () => Promise<File> }[], folderName: string, onProgress?: (n: number) => void): Promise<ScanResult> {
   const files: RawFile[] = [];
   let version: string | undefined;
-  const sel = all.filter((f) => {
-    const p = (f as File & { webkitRelativePath: string }).webkitRelativePath || f.name;
-    return classifyPath(p) || /(^|\/)system\/BBL\.json$/.test(p);
-  });
-  for (let i = 0; i < sel.length; i += 64) {
-    const batch = await Promise.all(sel.slice(i, i + 64).map(async (f) => {
-      const p = (f as File & { webkitRelativePath: string }).webkitRelativePath || f.name;
-      if (p.endsWith('system/BBL.json')) { try { version = JSON.parse(await f.text()).version; } catch { /* ignore */ } return null; }
-      return parseFile(p, f);
+  for (let i = 0; i < jobs.length; i += 64) {
+    await Promise.all(jobs.slice(i, i + 64).map(async (j) => {
+      const bytes = new Uint8Array(await (await j.file()).arrayBuffer());
+      version = versionFromFile(j.path, bytes) ?? version;
+      try { files.push(...presetsFromFile(j.path, bytes)); } catch (e) { console.warn(`Skipped ${j.path}: ${(e as Error).message}`); }
     }));
-    for (const b of batch) if (b) files.push(b);
-    onProgress?.(Math.min(sel.length, i + 64) / sel.length);
+    onProgress?.(Math.min(jobs.length, i + 64) / jobs.length);
   }
-  const top = ((all[0] as File & { webkitRelativePath: string })?.webkitRelativePath ?? '').split('/')[0];
-  return { files, folderName: top || 'folder', version };
+  return { files, folderName, version };
 }
 
-export async function pickFolder(): Promise<FileSystemDirectoryHandle> {
-  return (window as any).showDirectoryPicker({ id: 'bambu-studio', mode: 'read' });
+export async function pickFolder(slicer: SlicerId): Promise<FileSystemDirectoryHandle> {
+  return (window as any).showDirectoryPicker({ id: `slicer-${slicer}`, mode: 'read' });
 }
 
-// ---- persistence
+// ---- auto-find through WarpSim's local server
 
-/**
- * The saved copy holds the user presets already resolved (against the install's system presets when
- * those were read), so a reload restores them exactly without needing the folder again.
- */
-export interface CachedProfiles { user: PresetSet; systemFromInstall: boolean; warnings: string[]; folderName: string; version?: string; when: number }
-
-export async function remember(lib: LocalLibrary, scan: ScanResult, handle?: FileSystemDirectoryHandle) {
-  const own = <T extends { source?: string }>(l: T[]) => l.filter((x) => x.source === 'user');
-  const cached: CachedProfiles = {
-    user: { printers: own(lib.set.printers), filaments: own(lib.set.filaments), processes: own(lib.set.processes) },
-    systemFromInstall: lib.systemFromInstall, warnings: lib.warnings,
-    folderName: scan.folderName, version: scan.version, when: Date.now(),
-  };
-  await idbSet('bambu-cache', cached);
-  if (handle) await idbSet('bambu-handle', handle);
-  else await idbDel('bambu-handle');
-}
-/** Library from the saved copy: its user presets over the bundled system presets. */
-export function libraryFromCache(c: CachedProfiles, bundled: PresetSet): LocalLibrary {
-  return {
-    set: { printers: [...bundled.printers, ...c.user.printers], filaments: [...c.user.filaments, ...bundled.filaments], processes: [...c.user.processes, ...bundled.processes] },
-    systemFromInstall: false,
-    counts: { printers: c.user.printers.length, filaments: c.user.filaments.length, processes: c.user.processes.length },
-    warnings: c.warnings,
-  };
-}
-export async function forget() {
-  await idbDel('bambu-cache');
-  await idbDel('bambu-handle');
-}
-export async function recall(): Promise<{ cache?: CachedProfiles; handle?: FileSystemDirectoryHandle }> {
+export interface ServerSlicer { id: SlicerId; name: string; dir: string; found: boolean }
+/** The slicer folders the local server found, or null when there is no such server (static hosting). */
+export async function serverSlicers(): Promise<ServerSlicer[] | null> {
   try {
-    const cache = await idbGet<CachedProfiles>('bambu-cache');
-    return { cache: cache?.user ? cache : undefined, handle: await idbGet<FileSystemDirectoryHandle>('bambu-handle') };
+    const r = await fetch('./__slicers', { cache: 'no-store' });
+    if (!r.ok || !(r.headers.get('content-type') ?? '').includes('json')) return null;
+    return (await r.json()).slicers as ServerSlicer[];
+  } catch { return null; }
+}
+export async function serverScan(id: SlicerId): Promise<ScanResult & { dir: string }> {
+  const r = await fetch(`./__slicers/${id}`, { cache: 'no-store' });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+// ---- persistence (per slicer)
+
+/** The whole resolved library from the last read, so a reload restores it exactly. */
+export interface CachedProfiles { lib: LocalLibrary; folderName: string; version?: string; when: number; via: 'server' | 'folder' }
+
+export async function remember(slicer: SlicerId, lib: LocalLibrary, scan: Pick<ScanResult, 'folderName' | 'version'>, via: CachedProfiles['via'], handle?: FileSystemDirectoryHandle) {
+  const cached: CachedProfiles = { lib, folderName: scan.folderName, version: scan.version, when: Date.now(), via };
+  await idbSet(`${slicer}-cache`, cached);
+  if (handle) await idbSet(`${slicer}-handle`, handle);
+}
+export async function forget(slicer: SlicerId) {
+  await idbDel(`${slicer}-cache`);
+  await idbDel(`${slicer}-handle`);
+}
+export async function recall(slicer: SlicerId): Promise<{ cache?: CachedProfiles; handle?: FileSystemDirectoryHandle }> {
+  try {
+    const cache = await idbGet<CachedProfiles>(`${slicer}-cache`);
+    return { cache: cache?.lib?.set ? cache : undefined, handle: await idbGet<FileSystemDirectoryHandle>(`${slicer}-handle`) };
   } catch { return {}; }
 }
 /** 'granted' | 'prompt' | 'denied'; requesting needs a user gesture. */
@@ -147,3 +125,5 @@ export async function permission(h: FileSystemDirectoryHandle, request = false):
     return await anyH.requestPermission({ mode: 'read' });
   } catch { return 'denied'; }
 }
+
+export const buildLibrary = (scan: ScanResult, bundled: PresetSet) => buildLocalLibrary(scan.files, bundled);

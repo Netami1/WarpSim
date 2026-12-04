@@ -45,14 +45,14 @@ export const DEFAULT_CALIBRATION: Calibration = {
 };
 
 const modelOf = (printerId: string) => findPrinter(printerId)?.model ?? printerId;
-/** Presets offered for a printer; user presets with no compatible printers listed fit all of them. */
+/** Presets offered for a printer; presets that list no compatible printers fit all of them. */
 export function filamentsFor(printerId: string) {
   const m = modelOf(printerId);
-  return LIB.filaments.filter((f) => f.printers.includes(m) || (f.source === 'user' && f.printers.length === 0));
+  return LIB.filaments.filter((f) => f.printers.length === 0 || f.printers.includes(m));
 }
 export function processesFor(printerId: string) {
   const m = modelOf(printerId);
-  return LIB.processes.filter((p) => p.printers.includes(m) || (p.source === 'user' && p.printers.length === 0));
+  return LIB.processes.filter((p) => p.printers.length === 0 || p.printers.includes(m));
 }
 
 export function plateTemp(f: FilamentPreset, plate: PlateType): number {
