@@ -33,7 +33,10 @@ means sunk into the original surface; then cyan, green at zero, yellow, and red 
 it. The scale is ± a round number that fits the largest deviation, or a value you type under *Scale ±*.
 Values past it show in a darker blue or red cap. *Stepped* draws the colours in bands, like a contour
 map. On the bed, the reference is the part as placed. After removal, the warped part is best-fit
-aligned to the original first.
+aligned to the original first. These two views draw the part's own mesh, split into triangles about
+half a voxel across. Each vertex moves by the displacement interpolated from the simulation's voxel
+nodes, so the shape is smooth but the colours vary only over a voxel or so. The other views show the
+voxels themselves.
 
 ## Using your own slicer presets (Bambu Studio or OrcaSlicer)
 

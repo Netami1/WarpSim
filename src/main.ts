@@ -305,7 +305,7 @@ async function simulate() {
     if (m.type !== 'simulate') return;
     st.result = m.result;
     st.stale = false;
-    viewer.setResult(m.result);
+    viewer.setResult(m.result, st.mesh);
     if (viewer.mode === 'model') viewer.mode = 'onbed';
     viewer.refresh();
     renderViewControls();

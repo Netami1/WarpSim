@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { placement, plateOrigin, type PlateLayout, type SceneObject } from '../io/plates';
-import type { SimResult } from '../sim/types';
+import type { MeshData, SimResult } from '../sim/types';
+import { buildWarpMesh, warpAt, type WarpMesh } from './meshwarp';
 
 export type ViewMode = 'model' | 'onbed' | 'after' | 'temp' | 'strain' | 'bed' | 'fill';
 
@@ -155,6 +156,9 @@ export class Viewer {
   private result: SimResult | null = null;
   private voxMap: Int32Array | null = null;
   private nodeMap: Int32Array | null = null;
+  /** the simulated mesh, and (built on first use) its refined copy that carries the warp */
+  private simMesh: MeshData | null = null;
+  private warpMesh: WarpMesh | null = null;
   mode: ViewMode = 'model';
   exaggeration = 10;
   /** ± mm the deviation colours span; null fits it to the largest deviation */
@@ -411,8 +415,11 @@ export class Viewer {
     this.camera.updateProjectionMatrix();
   }
 
-  setResult(r: SimResult | null) {
+  /** `mesh` is the mesh that was simulated (the plate's parts, in the grid's coordinates). */
+  setResult(r: SimResult | null, mesh: MeshData | null = null) {
     this.result = r;
+    this.simMesh = r ? mesh : null;
+    this.warpMesh = null;
     if (r) {
       const { nx, ny, nz } = r.grid;
       this.voxMap = new Int32Array(nx * ny * nz).fill(-1);
@@ -436,7 +443,8 @@ export class Viewer {
       m.needsUpdate = true;
     }
     if (!r || this.mode === 'model') { this.onLegend(null); return; }
-    this.buildSurface(r);
+    if ((this.mode === 'onbed' || this.mode === 'after') && this.simMesh) this.buildWarpSurface(r);
+    else this.buildSurface(r);
   }
 
   private buildSurface(r: SimResult) {
@@ -569,6 +577,51 @@ export class Viewer {
     this.onLegend(legend);
   }
 
+  /**
+   * The warp views on the part's own mesh: every vertex moves by the displacement interpolated from
+   * the FE nodes around it, coloured by its signed deviation along the original outward normal.
+   */
+  private buildWarpSurface(r: SimResult) {
+    const m = (this.warpMesh ??= buildWarpMesh(this.simMesh!, r, this.nodeMap!, this.voxMap!));
+    const onBed = this.mode === 'onbed';
+    const disp = onBed ? r.dispOnBed : removeRigid(r, r.dispAfter);
+    const label = onBed ? 'Warp on the bed' : 'Distortion after removal';
+    const legend: LegendSpec = {
+      title: `${label} (mm)`, kind: 'deviation', unit: 'mm', stepped: this.devStepped,
+      note: onBed ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned · shape ×${this.exaggeration}`,
+    };
+    const nv = m.pos.length / 3, ex = this.exaggeration;
+    const pos = new Float32Array(3 * nv), val = new Float32Array(nv), col = new Float32Array(3 * nv);
+    const u = [0, 0, 0];
+    let minZ = Infinity, lo = 0, hi = 0;
+    for (let v = 0; v < nv; v++) {
+      warpAt(m, disp, v, u);
+      for (let c = 0; c < 3; c++) pos[3 * v + c] = m.pos[3 * v + c] + ex * u[c];
+      if (pos[3 * v + 2] < minZ) minZ = pos[3 * v + 2];
+      const d = u[0] * m.nrm[3 * v] + u[1] * m.nrm[3 * v + 1] + u[2] * m.nrm[3 * v + 2];
+      val[v] = d;
+      if (d < lo) lo = d;
+      if (d > hi) hi = d;
+    }
+    // rest on the bed: lowest point at z = 0, whatever the exaggeration
+    if (Number.isFinite(minZ) && minZ !== 0) for (let v = 0; v < nv; v++) pos[3 * v + 2] -= minZ;
+    const range = this.devRange ?? niceCeil(Math.max(-lo, hi));
+    const c = new THREE.Color();
+    for (let v = 0; v < nv; v++) { devColor(val[v], range, this.devStepped, c); col[3 * v] = c.r; col[3 * v + 1] = c.g; col[3 * v + 2] = c.b; }
+    legend.range = range; legend.peak = [lo, hi];
+    const digits = range < 0.1 ? 3 : range < 10 ? 2 : 1;
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setIndex(new THREE.BufferAttribute(m.index, 1));
+    geo.computeVertexNormals();
+    this.surface = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: 1 }));
+    this.resultGroup.add(this.surface);
+    this.surfaceInfo = { triVoxel: m.triVoxel, vertVal: val, triVal: new Float32Array(0), label, unit: 'mm', digits };
+    this.onLegend(legend);
+  }
+
   private hover(e: PointerEvent) {
     if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.pickObject(e) !== null ? 'grab' : '';
     if (!this.surface || !this.surfaceInfo || !this.result || this.busy) { this.onHover(null); return; }
@@ -595,8 +648,10 @@ export class Viewer {
     } else {
       lines.push(`<b>${info.label}: ${val.toFixed(info.digits)} ${info.unit}</b>`);
     }
-    lines.push(`T at end ${r.tempEnd[v].toFixed(0)} °C · solid ${(r.fill[v] * 100).toFixed(0)}%`);
-    lines.push(`z ${((Math.floor(r.voxels[v] / (r.grid.nx * r.grid.ny)) + 0.5) * r.grid.dz).toFixed(1)} mm · printed at ${fmtTime(r.depositTime[v])}`);
+    if (v >= 0) {
+      lines.push(`T at end ${r.tempEnd[v].toFixed(0)} °C · solid ${(r.fill[v] * 100).toFixed(0)}%`);
+      lines.push(`z ${((Math.floor(r.voxels[v] / (r.grid.nx * r.grid.ny)) + 0.5) * r.grid.dz).toFixed(1)} mm · printed at ${fmtTime(r.depositTime[v])}`);
+    }
     this.onHover({ x: e.clientX - this.el.getBoundingClientRect().left, y: e.clientY - this.el.getBoundingClientRect().top, lines });
   }
 }
