@@ -69,6 +69,21 @@ export function machineModel(r: Raw | undefined, name: string): string | undefin
 
 // Chamber heater limits are not in the profiles; these are editable defaults in the app.
 const CHAMBER_MAX: Record<string, number> = { X1E: 60, H2D: 65, 'H2D Pro': 65, H2S: 65, H2C: 65, H3C: 65, X2D: 60, P3C: 60 };
+// Nor are the bed and hotend maximums (the slicer has them built in). From Bambu Lab's published specs.
+// The X1 series heats its bed to 120 °C only on 110 V mains: 110 °C here, so a suggestion works on any mains.
+const LIMITS: Record<string, { bedMax: number; nozzleMax: number; note?: string }> = {
+  A1: { bedMax: 100, nozzleMax: 300 }, 'A1 mini': { bedMax: 80, nozzleMax: 300 }, A2L: { bedMax: 80, nozzleMax: 300 },
+  P1P: { bedMax: 100, nozzleMax: 300 }, P1S: { bedMax: 100, nozzleMax: 300 },
+  P2S: { bedMax: 110, nozzleMax: 300 }, P3C: { bedMax: 110, nozzleMax: 300 },
+  X1: { bedMax: 110, nozzleMax: 300, note: '120 °C on 110 V mains' }, 'X1 Carbon': { bedMax: 110, nozzleMax: 300, note: '120 °C on 110 V mains' },
+  X1E: { bedMax: 110, nozzleMax: 320, note: '120 °C on 110 V mains' }, X2D: { bedMax: 120, nozzleMax: 300 },
+  H2D: { bedMax: 120, nozzleMax: 350 }, 'H2D Pro': { bedMax: 120, nozzleMax: 350 }, H2S: { bedMax: 120, nozzleMax: 350 },
+  H2C: { bedMax: 120, nozzleMax: 350 }, H3C: { bedMax: 120, nozzleMax: 350 },
+};
+/** Bed and hotend maximums for a printer model, when known. */
+export function printerLimits(model: string | undefined): { bedMax?: number; nozzleMax?: number; note?: string } {
+  return (model && LIMITS[model]) || {};
+}
 const BAMBU_MODELS = /^(A1|A1 mini|A2L|P1P|P1S|P2S|P3C|X1|X1 Carbon|X1E|X2D|H2C|H2D|H2D Pro|H2S|H3C)$/;
 const OPEN_FRAME = new Set(['A1', 'A1 mini', 'A2L', 'P1P']);
 /** Profiles do not say whether a printer has an enclosure; a guess the user can override in the app. */

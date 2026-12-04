@@ -41,8 +41,10 @@ export function setParam(s: SimSettings, key: ParamKey, v: number) {
 /** Parameters that make sense for this printer/material, with bounds. */
 export function defaultParams(s: SimSettings): ParamSpec[] {
   const m = s.material, p = s.printer;
+  const bedMax = Math.min(m.bedRange[1], p.bedMax ?? Infinity);
   const out: ParamSpec[] = [
-    { key: 'bedTemp', label: 'Bed temperature (°C)', min: m.bedRange[0], max: m.bedRange[1], step: 5 },
+    // the material's range, but never past what this printer's bed can reach
+    { key: 'bedTemp', label: 'Bed temperature (°C)', min: Math.min(m.bedRange[0], bedMax), max: bedMax, step: 5 },
     { key: 'fanMin', label: 'Part fan min (%)', min: 0, max: 100, step: 10 },
     // keep some part cooling for overhangs and bridges: never below 30% (or the profile's own max if lower)
     { key: 'fanMax', label: 'Part fan max (%)', min: Math.min(30, s.cooling.fanMax), max: 100, step: 10 },

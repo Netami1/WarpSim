@@ -1,7 +1,7 @@
 import presetData from '../data/bambu-presets.json';
 import { materialForType } from '../data/materials';
 import type { Calibration, ChamberFanMode, PlateType, SimSettings } from '../sim/types';
-import { first, num, type FilamentPreset, type PresetSet, type PrinterPreset } from './profiles';
+import { first, num, printerLimits, type FilamentPreset, type PresetSet, type PrinterPreset } from './profiles';
 
 export type { FilamentPreset, PrinterPreset, ProcessPreset, PresetSet } from './profiles';
 
@@ -113,12 +113,13 @@ export function buildSettings(printerId: string, filamentName: string, processNa
   const pr = findProcess(processName) ?? processesFor(p.id)[0];
   const type = f?.type ?? 'PLA';
   const material = materialForType(type);
-  const bed = f ? plateTemp(f, plate) : 60;
+  const lim = printerLimits(p.model);
+  const bed = Math.min(f ? plateTemp(f, plate) : 60, lim.bedMax ?? Infinity);
   const chamberTarget = p.chamberHeaterMax > 0 ? Math.min(f?.chamberTemp ?? 0, p.chamberHeaterMax) : 0;
   const avgSpeed = ((pr?.outerWallSpeed ?? 200) + (pr?.innerWallSpeed ?? 300) + (pr?.infillSpeed ?? 270)) / 3;
   const prone = /ABS|ASA|PC|PA|PP|HIPS|PPS|PPA|PE\b/i.test(type);
   return {
-    printer: { id: p.id, name: p.name, bed: p.bed, height: p.height, enclosed: p.enclosed, auxFan: p.auxFan, fanDirection: p.fanDirection, chamberHeaterMax: p.chamberHeaterMax },
+    printer: { id: p.id, name: p.name, bed: p.bed, height: p.height, enclosed: p.enclosed, auxFan: p.auxFan, fanDirection: p.fanDirection, chamberHeaterMax: p.chamberHeaterMax, bedMax: lim.bedMax, nozzleMax: lim.nozzleMax },
     material,
     filamentType: type,
     process: {
@@ -225,7 +226,7 @@ export function parseBambuConfig(cfg: Record<string, unknown>): ImportedConfig {
     set(num(cfg.nozzle_temperature_initial_layer), (v) => (s.temps.nozzleFirst = v), 'first-layer nozzle temp');
     const plateKey = { textured_pei: 'textured_plate_temp', smooth_pei: 'hot_plate_temp', engineering: 'eng_plate_temp', cool: 'cool_plate_temp', supertack: 'supertack_plate_temp' }[s.bed.plate];
     const bt = num(cfg[plateKey]);
-    if (bt && bt > 0) { s.temps.bed = bt; summary.push('bed temp'); }
+    if (bt && bt > 0) { s.temps.bed = Math.min(bt, s.printer.bedMax ?? Infinity); summary.push('bed temp'); }
     set(num(cfg.fan_min_speed), (v) => (s.cooling.fanMin = v), 'fan min');
     set(num(cfg.fan_max_speed), (v) => (s.cooling.fanMax = v), 'fan max');
     set(num(cfg.fan_cooling_layer_time), (v) => (s.cooling.fanCoolingLayerTime = v), 'fan layer time');

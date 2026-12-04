@@ -45,6 +45,10 @@ export interface PrinterSpec {
   auxFan: boolean;
   fanDirection: FanDirection;
   chamberHeaterMax: number;
+  /** hottest the bed heater can go, °C; unset = not known, no limit */
+  bedMax?: number;
+  /** hottest the hotend can go, °C; unset = not known, no limit */
+  nozzleMax?: number;
 }
 
 export interface ProcessSettings {

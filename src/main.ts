@@ -1,6 +1,6 @@
 import { MATERIAL_FAMILIES, materialForType } from './data/materials';
 import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
-import type { LocalLibrary } from './io/profiles';
+import { printerLimits, type LocalLibrary } from './io/profiles';
 import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
 import { buildLibrary, canPickFolder, forget, permission, pickFolder, recall, remember, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
@@ -741,6 +741,18 @@ function section(title: string, fields: Field[], open = true, extra = '') {
   return d;
 }
 
+/** Under the bed field: says so when the filament asks for more than this printer's bed can give. */
+function bedLimitNote() {
+  const s = st.settings, max = s.printer.bedMax;
+  if (max === undefined) return '';
+  const f = findFilament(st.filamentName);
+  const want = f ? plateTemp(f, st.plate) : undefined;
+  const note = printerLimits(findPrinter(st.printerId)?.model).note;
+  if (want !== undefined && want > max) return ` The filament profile asks for ${want} °C on this plate; this printer's bed tops out at ${max} °C${note ? ` (${note})` : ''}.`;
+  if (s.temps.bed >= max) return ` That's this printer's maximum${note ? ` (${note})` : ''}.`;
+  return '';
+}
+
 function renderSidebar() {
   const s = st.settings;
   const sb = $('sidebar');
@@ -799,7 +811,7 @@ function renderSidebar() {
     { label: 'Process', kind: 'select', rebuild: true, options: processOptions(procs), get: () => st.processName, set: (v: string) => { st.processName = v; rebuildSettings(); }, hint: presetHint(LIB.processes.find((p) => p.name === st.processName)) },
     {
       label: 'Build plate', kind: 'select', rebuild: true, options: PLATES.map((p) => ({ value: p.id, label: p.label })), get: () => st.plate,
-      set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = findFilament(st.filamentName); if (f) followPrinterFan(() => { s.temps.bed = plateTemp(f, v); }); saveSelection(); },
+      set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = findFilament(st.filamentName); if (f) followPrinterFan(() => { s.temps.bed = Math.min(plateTemp(f, v), s.printer.bedMax ?? Infinity); }); saveSelection(); },
       hint: plateHint(),
     },
     { label: 'Glue stick', kind: 'check', get: () => s.bed.glue, set: (v: boolean) => { s.bed.glue = v; } },
@@ -808,8 +820,8 @@ function renderSidebar() {
 
   // Temperatures
   sb.appendChild(section('Temperatures', [
-    { label: 'Nozzle (°C)', kind: 'number', min: 150, max: 350, step: 5, get: () => s.temps.nozzle, set: (v) => { s.temps.nozzle = v; } },
-    { label: 'Bed (°C)', kind: 'number', min: 0, max: 130, step: 5, rebuild: true, get: () => s.temps.bed, set: (v) => followPrinterFan(() => { s.temps.bed = v; }), hint: `Plate surface about ${bedSurfaceTemp(s).toFixed(0)} °C: the sheet runs cooler than the heater, more so on an open frame.` },
+    { label: 'Nozzle (°C)', kind: 'number', min: 150, max: s.printer.nozzleMax ?? 350, step: 5, get: () => s.temps.nozzle, set: (v) => { s.temps.nozzle = v; } },
+    { label: 'Bed (°C)', kind: 'number', min: 0, max: s.printer.bedMax ?? 130, step: 5, rebuild: true, get: () => s.temps.bed, set: (v) => followPrinterFan(() => { s.temps.bed = v; }), hint: `Plate surface about ${bedSurfaceTemp(s).toFixed(0)} °C: the sheet runs cooler than the heater, more so on an open frame.${bedLimitNote()}` },
     { label: 'Chamber heater (°C, 0 = off)', kind: 'number', min: 0, max: s.printer.chamberHeaterMax, step: 5, rebuild: true, get: () => s.temps.chamberTarget, set: (v) => followPrinterFan(() => { s.temps.chamberTarget = v; if (v > 0) { s.printer.enclosed = true; s.cooling.doorOpen = false; chamberBeforeOpen = null; } }), show: s.printer.chamberHeaterMax > 0 },
     { label: 'Room (°C)', kind: 'number', min: 5, max: 45, step: 1, rebuild: true, get: () => s.temps.room, set: (v) => { s.temps.room = v; } },
   ]));
