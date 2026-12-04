@@ -25,6 +25,36 @@ function tooltip(host: HTMLElement) {
   return t;
 }
 
+/** Positions a tooltip near (x, y) inside `box`, flipping to the left of the pointer when it would run off the right. */
+function placeTip(tip: HTMLElement, box: HTMLElement, x: number, y: number) {
+  tip.style.left = `${x + 12}px`;
+  tip.style.top = `${y}px`;
+  if (x + 12 + tip.offsetWidth > box.clientWidth) tip.style.left = `${Math.max(0, x - 12 - tip.offsetWidth)}px`;
+}
+
+/** Width of `text` in the font the chart labels use (11px, see .chart svg text). */
+let measureCtx: CanvasRenderingContext2D | null = null;
+function textW(text: string, ref: Element) {
+  measureCtx ??= document.createElement('canvas').getContext('2d');
+  if (!measureCtx) return text.length * 6.5;
+  measureCtx.font = `11px ${getComputedStyle(ref).fontFamily}`;
+  return Math.ceil(measureCtx.measureText(text).width);
+}
+
+/** Draws with the host's current width, and again whenever that width changes (panel resize). */
+function fitWidth(host: HTMLElement, draw: (width: number) => void) {
+  let last = -1;
+  const run = () => {
+    const w = Math.floor(host.clientWidth);
+    if (w <= 0 || w === last) return;
+    last = w;
+    draw(w);
+  };
+  run();
+  const ro = new ResizeObserver(() => { if (!host.isConnected) ro.disconnect(); else requestAnimationFrame(run); });
+  ro.observe(host);
+}
+
 interface LineSeries { name: string; color: string; values: number[] }
 
 /** Line chart over layer height with crosshair + tooltip. One y scale only. */
@@ -39,7 +69,7 @@ function lineChart(host: HTMLElement, title: string, x: number[], series: LineSe
     wrap.appendChild(lg);
   }
   host.appendChild(wrap);
-  const m = { l: 38, r: 46, t: 6, b: 24 };
+  const m = { l: 38, r: Math.max(46, ...(series.length > 1 ? series.map((s) => textW(s.name, host) + 8) : [])), t: 6, b: 24 };
   const svg = el('svg', { width: w, height: h, role: 'img', 'aria-label': title }, wrap);
   const x0 = Math.min(...x), x1 = Math.max(...x);
   const ymax = yMax ?? Math.max(1e-6, ...series.flatMap((s) => s.values)) * 1.08;
@@ -75,8 +105,7 @@ function lineChart(host: HTMLElement, title: string, x: number[], series: LineSe
     dots.forEach((d, k) => { d.setAttribute('cx', String(sx(x[bi]))); d.setAttribute('cy', String(sy(series[k].values[bi]))); d.setAttribute('visibility', 'visible'); });
     tip.hidden = false;
     tip.innerHTML = `<b>z ${x[bi].toFixed(2)} mm</b><br>` + series.map((s) => `${s.name}: ${s.values[bi].toFixed(s.values[bi] < 10 ? 1 : 0)} ${yUnit}`).join('<br>');
-    tip.style.left = `${sx(x[bi]) + 12}px`;
-    tip.style.top = `${30}px`;
+    placeTip(tip, wrap, sx(x[bi]), 30);
   });
   hit.addEventListener('pointerleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); dots.forEach((d) => d.setAttribute('visibility', 'hidden')); });
 }
@@ -86,6 +115,10 @@ export function renderLayerCharts(host: HTMLElement, layers: LayerStat[]) {
   const row = document.createElement('div');
   row.className = 'chart-row';
   host.appendChild(row);
+  fitWidth(row, (W) => { row.innerHTML = ''; drawLayerCharts(row, layers, W >= 600 ? Math.min(560, (W - 20) / 2) : W); });
+}
+
+function drawLayerCharts(row: HTMLElement, layers: LayerStat[], w: number) {
   // thin out very tall prints for drawing
   const stride = Math.max(1, Math.ceil(layers.length / 400));
   const L = layers.filter((_, i) => i % stride === 0);
@@ -95,11 +128,12 @@ export function renderLayerCharts(host: HTMLElement, layers: LayerStat[]) {
   lineChart(row, 'Cooling per layer (Bambu fan logic)', z, [
     { name: 'Part fan', color: c1, values: L.map((l) => l.fan) },
     { name: 'Aux fan', color: c2, values: L.map((l) => l.aux) },
-  ], '%', 105);
-  lineChart(row, 'Estimated layer time', z, [{ name: 'Layer time', color: c1, values: L.map((l) => l.layerTime) }], 's');
+  ], '%', 105, w);
+  lineChart(row, 'Estimated layer time', z, [{ name: 'Layer time', color: c1, values: L.map((l) => l.layerTime) }], 's', undefined, w);
 }
 
-/** Tornado: change in warp score when each setting goes to its lowest / highest value. */
+/** Tornado: change in warp score when each setting goes to its lowest / highest value.
+ *  Fits the panel: labels sit left of the bars when there is room, otherwise on their own line above them. */
 export function renderTornado(host: HTMLElement, baseline: number, entries: SensitivityEntry[], units: Record<string, string>) {
   host.innerHTML = '';
   const css = getComputedStyle(document.documentElement);
@@ -109,44 +143,63 @@ export function renderTornado(host: HTMLElement, baseline: number, entries: Sens
   wrap.innerHTML = `<h4>What moves the warp score (baseline ${baseline.toFixed(2)}, lower is better)</h4>
     <div class="chart-legend"><span style="--c:${c1}">Setting at its lowest</span><span style="--c:${c2}">Setting at its highest</span></div>`;
   host.appendChild(wrap);
-  const rowH = 26, labelW = 170, valW = 70, w = 720;
-  const h = entries.length * rowH + 24;
-  const svg = el('svg', { width: w, height: h, role: 'img', 'aria-label': 'Sensitivity of warp score to each setting' }, wrap);
-  const maxD = Math.max(1e-6, ...entries.flatMap((e) => [Math.abs(e.low.score - baseline), Math.abs(e.high.score - baseline)]));
-  const plotL = labelW + valW, plotR = w - valW;
-  const cx = (plotL + plotR) / 2;
-  const sx = (d: number) => cx + (d / maxD) * ((plotR - plotL) / 2);
-  el('line', { x1: cx, x2: cx, y1: 0, y2: h - 18, stroke: 'currentColor', 'stroke-opacity': 0.4 }, svg);
-  el('text', { x: sx(-maxD), y: h - 4, 'text-anchor': 'start' }, svg).textContent = '← less warp';
-  el('text', { x: sx(maxD), y: h - 4, 'text-anchor': 'end' }, svg).textContent = 'more warp →';
+  const plotHost = document.createElement('div');
+  wrap.appendChild(plotHost);
   const tip = tooltip(wrap);
-  entries.forEach((e, i) => {
-    const y = i * rowH + 4;
-    const u = units[e.key] ?? '';
-    const fmtV = (v: number) => (u === 'bool' ? (v ? 'on' : 'off') : `${v}${u}`);
-    el('text', { x: labelW - 6, y: y + rowH / 2 + 2, 'text-anchor': 'end' }, svg).textContent = `${e.label} (now ${fmtV(e.base)})`;
-    const bh = (rowH - 8) / 2;
-    ([[e.low, c1, 0], [e.high, c2, 1]] as const).forEach(([side, color, k]) => {
+
+  const fmtV = (key: string, v: number) => { const u = units[key] ?? ''; return u === 'bool' ? (v ? 'on' : 'off') : `${v}${u}`; };
+  const fmtD = (d: number) => (Math.abs(d) < 0.005 ? '±0.00' : `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}`);
+  const rows = entries.map((e) => ({
+    e,
+    label: `${e.label} (now ${fmtV(e.key, e.base)})`,
+    sides: ([[e.low, c1], [e.high, c2]] as const).map(([side, color]) => {
       const d = side.score - baseline;
-      const x1 = sx(Math.min(0, d)), x2 = sx(Math.max(0, d));
-      const by = y + 2 + k * (bh + 2);
-      const bar = el('rect', { x: x1, y: by, width: Math.max(1.5, x2 - x1), height: bh, rx: 3, fill: color }, svg);
-      // value label at the outer end (required: orange is under 3:1 on light surfaces)
-      const lx = d >= 0 ? x2 + 4 : x1 - 4;
-      el('text', { x: lx, y: by + bh - 1, 'text-anchor': d >= 0 ? 'start' : 'end' }, svg).textContent = `${fmtV(side.value)}: ${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}`;
-      const hitR = el('rect', { x: plotL - valW, y: by - 1, width: w - plotL, height: bh + 2, fill: 'transparent' }, svg);
-      const show = (ev: PointerEvent) => {
-        tip.hidden = false;
-        tip.innerHTML = `<b>${e.label} = ${fmtV(side.value)}</b><br>Warp score ${side.score.toFixed(2)} (${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)})<br>Distortion after removal ${side.flat.toFixed(2)} mm`;
-        const r = wrap.getBoundingClientRect();
-        tip.style.left = `${ev.clientX - r.left + 12}px`;
-        tip.style.top = `${ev.clientY - r.top + 8}px`;
-      };
-      hitR.addEventListener('pointermove', show);
-      hitR.addEventListener('pointerleave', () => { tip.hidden = true; });
-      void bar;
+      return { side, color, d, text: `${fmtV(e.key, side.value)}: ${fmtD(d)}` };
+    }),
+  }));
+  const maxD = Math.max(1e-6, ...rows.flatMap((r) => r.sides.map((s) => Math.abs(s.d))));
+  const labelMax = Math.max(0, ...rows.map((r) => textW(r.label, wrap)));
+  const valW = Math.max(0, ...rows.flatMap((r) => r.sides.map((s) => textW(s.text, wrap)))) + 8;
+
+  fitWidth(plotHost, (W) => {
+    plotHost.innerHTML = '';
+    const minPlot = 220;
+    const inline = W >= labelMax + 10 + 2 * valW + minPlot;
+    const labelW = inline ? labelMax + 10 : 0;
+    const w = Math.min(W, labelW + 2 * valW + 640); // very wide panels: don't stretch the bars without end
+    const barsH = 22, labelH = inline ? 0 : 15, rowH = barsH + labelH + 4;
+    const h = rows.length * rowH + 22;
+    const svg = el('svg', { width: w, height: h, role: 'img', 'aria-label': 'Sensitivity of warp score to each setting' }, plotHost);
+    const plotL = labelW + valW, plotR = w - valW;
+    const cx = (plotL + plotR) / 2;
+    const sx = (d: number) => cx + (d / maxD) * ((plotR - plotL) / 2);
+    el('line', { x1: cx, x2: cx, y1: 0, y2: h - 18, stroke: 'currentColor', 'stroke-opacity': 0.4 }, svg);
+    el('text', { x: plotL, y: h - 4, 'text-anchor': 'start' }, svg).textContent = '← less warp';
+    el('text', { x: plotR, y: h - 4, 'text-anchor': 'end' }, svg).textContent = 'more warp →';
+    rows.forEach((r, i) => {
+      const y = i * rowH + 2;
+      const by0 = y + labelH;
+      if (inline) el('text', { x: labelW - 6, y: by0 + barsH / 2 + 4, 'text-anchor': 'end' }, svg).textContent = r.label;
+      else el('text', { x: 0, y: y + 11 }, svg).textContent = r.label;
+      const bh = (barsH - 2) / 2;
+      r.sides.forEach(({ side, color, d, text }, k) => {
+        const x1 = sx(Math.min(0, d)), x2 = sx(Math.max(0, d));
+        const by = by0 + k * (bh + 2);
+        el('rect', { x: x1, y: by, width: Math.max(1.5, x2 - x1), height: bh, rx: 3, fill: color }, svg);
+        // value label at the outer end (required: orange is under 3:1 on light surfaces)
+        el('text', { x: d >= 0 ? x2 + 4 : x1 - 4, y: by + bh - 1, 'text-anchor': d >= 0 ? 'start' : 'end' }, svg).textContent = text;
+        const hitR = el('rect', { x: 0, y: by - 1, width: w, height: bh + 2, fill: 'transparent' }, svg);
+        hitR.addEventListener('pointermove', (ev) => {
+          tip.hidden = false;
+          tip.innerHTML = `<b>${r.e.label} = ${fmtV(r.e.key, side.value)}</b><br>Warp score ${side.score.toFixed(2)} (${fmtD(d)})<br>Distortion after removal ${side.flat.toFixed(2)} mm`;
+          const b = wrap.getBoundingClientRect();
+          placeTip(tip, wrap, ev.clientX - b.left, ev.clientY - b.top + 8);
+        });
+        hitR.addEventListener('pointerleave', () => { tip.hidden = true; });
+      });
     });
   });
+
   // table view
   const det = document.createElement('details');
   det.innerHTML = `<summary class="muted">Table view</summary><table class="data"><tr><th>Setting</th><th>Now</th><th>Lowest</th><th>Score</th><th>Highest</th><th>Score</th></tr>${entries.map((e) => `<tr><td>${e.label}</td><td>${e.base}</td><td>${e.low.value}</td><td>${e.low.score.toFixed(2)}</td><td>${e.high.value}</td><td>${e.high.score.toFixed(2)}</td></tr>`).join('')}</table>`;
