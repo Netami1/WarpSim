@@ -84,6 +84,8 @@ export async function pickFolder(slicer: SlicerId): Promise<FileSystemDirectoryH
 export interface ServerSlicer { id: SlicerId; name: string; dir: string; found: boolean }
 /** The slicer folders the local server found, or null when there is no such server (static hosting). */
 export async function serverSlicers(): Promise<ServerSlicer[] | null> {
+  // only WarpSim's own local server has /__slicers: on a hosted copy, don't ask (it would log a 404)
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) return null;
   try {
     const r = await fetch('./__slicers', { cache: 'no-store' });
     if (!r.ok || !(r.headers.get('content-type') ?? '').includes('json')) return null;

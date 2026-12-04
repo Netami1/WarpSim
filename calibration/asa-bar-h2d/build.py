@@ -195,13 +195,17 @@ def patch_project(path: Path, changes: dict):
 
 
 def name_objects(path: Path):
-    """Bambu Studio names an object after its file ("1 bar.stl"): drop the extension."""
+    """Bambu Studio names an object after its file ("1 bar.stl"): drop the extension. It also stamps
+    the signed-in Bambu account's user id into the model as DesignerUserId: blank it, these files are
+    shared."""
     tmp = path.with_suffix(".tmp")
     with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
         for it in zin.infolist():
             data = zin.read(it.filename)
             if it.filename == "Metadata/model_settings.config":
                 data = re.sub(rb'(key="name" value="Run [^"]+?)\.stl"', lambda m: m.group(1) + b'"', data)
+            if it.filename == "3D/3dmodel.model":
+                data = re.sub(rb'(<metadata name="DesignerUserId">)[^<]*', lambda m: m.group(1), data)
             zout.writestr(it, data)
     tmp.replace(path)
 

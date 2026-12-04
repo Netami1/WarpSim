@@ -6,7 +6,11 @@ where the part will lift off the bed while printing and how it will distort afte
 **Sensitivity** to see which settings matter for *this* part, and **Optimize** to search for settings
 that minimise warping.
 
-Everything runs client-side (a Web Worker does the simulation); it can be hosted as a static site.
+Everything runs client-side (a Web Worker does the simulation): models and presets never leave your
+computer, and it can be hosted as a static site.
+
+> **Beta.** The physics gives the right trends, but its constants are not yet fitted to measured prints
+> (see *Calibration status* below). Use it to compare settings, not to trust absolute millimetres.
 
 ```
 npm install
@@ -15,6 +19,14 @@ npm test           # physics trend tests (Node ≥ 18)
 npm run build      # static site in dist/
 npm run profiles   # regenerate the built-in presets (src/data/bambu-presets.json) from a local Bambu Studio install
 ```
+
+## Hosting
+
+`npm run build` writes a static site to `dist/` with relative paths, so it works from any folder of any
+static host. `.github/workflows/pages.yml` tests, builds and publishes it to GitHub Pages on every push
+to `main` (turn on *Settings > Pages > Source: GitHub Actions* once). The hosted copy does everything
+the local one does except find your slicer presets by itself: there you pick the slicer's folder once
+(see below).
 
 ## Plates and parts
 

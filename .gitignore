@@ -2,3 +2,7 @@ node_modules/
 dist/
 *.log
 .vite/
+__pycache__/
+.claude/settings.local.json
+.env*
+*.local
