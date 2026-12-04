@@ -1080,8 +1080,8 @@ renderMetrics();
 renderTabs();
 renderLegend(null);
 
-// start with a sample so there is something to look at
-const first = SAMPLES[0];
+// start with a sample so there is something to look at: the ribbed bar, a classic warp test
+const first = SAMPLES.find((x) => x.id === 'bar') ?? SAMPLES[0];
 setMesh(first.make(), first.label);
 
 // presets from the user's slicer: found by the local server, or the folder connected before
