@@ -1,8 +1,13 @@
-"""Build the ASA ribbed-bar warp test prints for a Bambu Lab H2D.
+"""Build the ASA warp test prints for a Bambu Lab H2D.
 
-Writes ribbed_bar_200.stl (the reference shape, the same as WarpSim's "Ribbed bar 200 mm" sample) and
-one Bambu Studio project per run, each from Bambu's own system presets with only the run's changes,
-then has the Bambu Studio CLI write and check the 3MF.  Run: python build.py
+Each plate carries two pieces, both marked with the run number (raised 0.6 mm, near the +X end):
+  - the ribbed bar, 200 x 20 x 8 mm (WarpSim's "Ribbed bar 200 mm" sample): long and low, it tests
+    bed adhesion and the bed / chamber temperatures;
+  - a block, 150 x 20 x 30 mm: tall enough to be built up in several of WarpSim's build steps, it
+    tests the layer-on-layer mismatch that bows a tall part's bottom face.
+Writes the reference shapes (no numbers) for comparing scans, and one Bambu Studio project per run,
+each from Bambu's own system presets with only the run's changes, written and slice-checked by the
+Bambu Studio CLI.  Run: python build.py
 """
 import json
 import re
@@ -21,38 +26,99 @@ PROCESS = "0.20mm Standard @BBL H2D"
 FILAMENT = "Bambu ASA @BBL H2D 0.4 nozzle"
 PLATE = "Textured PEI Plate"  # curr_bed_type; its bed temperature comes from textured_plate_temp
 
-# name, what changes from the system presets (process / filament keys), WarpSim's prediction
+# where each piece's centre goes on the H2D plate (350 x 320 mm), and its size
+BAR = {"centre": (175.0, 115.0), "length": 200.0, "width": 20.0, "height": 8.0, "rib": 4.0}
+BLOCK = {"centre": (175.0, 205.0), "size": (150.0, 20.0, 30.0)}
+NUMBER_HEIGHT = 0.6  # mm the run numbers stand proud
+
+# name, what changes from the system presets (process / filament keys)
 RUNS = [
-    ("1_heater65_nobrim", {"brim_type": "no_brim"}, {}),
-    ("2_heater-off_nobrim", {"brim_type": "no_brim"}, {"chamber_temperatures": ["0"]}),
-    ("3_heater-off_nobrim_bed90", {"brim_type": "no_brim"},
+    (1, "heater65_nobrim", {"brim_type": "no_brim"}, {}),
+    (2, "heater-off_nobrim", {"brim_type": "no_brim"}, {"chamber_temperatures": ["0"]}),
+    (3, "heater-off_nobrim_bed90", {"brim_type": "no_brim"},
      {"chamber_temperatures": ["0"], "textured_plate_temp": ["90"], "textured_plate_temp_initial_layer": ["90"]}),
-    ("4_heater-off_nobrim_bed85", {"brim_type": "no_brim"},
+    (4, "heater-off_nobrim_bed85", {"brim_type": "no_brim"},
      {"chamber_temperatures": ["0"], "textured_plate_temp": ["85"], "textured_plate_temp_initial_layer": ["85"]}),
 ]
 
+# --- meshes: lists of triangles, each a tuple of three (x, y, z)
 
-def write_bar_stl(path: Path, length=200.0, width=20.0, height=8.0, rib=4.0):
-    """T profile (base width x height/2, rib rib x height/2 on top, centred) extruded along x, watertight."""
-    h2 = height / 2
-    w2, r2 = width / 2, rib / 2
-    # profile in (y, z), counter-clockwise seen from +x
-    prof = [(-w2, 0), (w2, 0), (w2, h2), (r2, h2), (r2, height), (-r2, height), (-r2, h2), (-w2, h2)]
+BOX_FACES = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+
+
+def box(x0, y0, z0, x1, y1, z1):
+    v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    return [(v[a], v[b], v[c]) for a, b, c in BOX_FACES]
+
+
+def ribbed_bar(length, width, height, rib):
+    """T profile (base width x height/2, rib x height/2 on top, centred) along x: one closed shell."""
+    h2, w2, r2 = height / 2, width / 2, rib / 2
+    prof = [(-w2, 0), (w2, 0), (w2, h2), (r2, h2), (r2, height), (-r2, height), (-r2, h2), (-w2, h2)]  # CCW from +x
     x0, x1 = -length / 2, length / 2
     tris = []
-    n = len(prof)
-    for i in range(n):  # side walls
-        (ya, za), (yb, zb) = prof[i], prof[(i + 1) % n]
-        a0, b0, a1, b1 = (x0, ya, za), (x0, yb, zb), (x1, ya, za), (x1, yb, zb)
-        tris += [(a0, b0, b1), (a0, b1, a1)]
-    # end caps: base hexagon as a fan from (-w2, 0), plus the rib rectangle
+    for i in range(len(prof)):
+        (ya, za), (yb, zb) = prof[i], prof[(i + 1) % len(prof)]
+        tris += [((x0, ya, za), (x0, yb, zb), (x1, yb, zb)), ((x0, ya, za), (x1, yb, zb), (x1, ya, za))]
     cap = [[0, 1, 2], [0, 2, 3], [0, 3, 6], [0, 6, 7], [6, 3, 4], [6, 4, 5]]
     for x, flip in ((x1, False), (x0, True)):
         for t in cap:
             p = [(x, *prof[k]) for k in t]
             tris.append(tuple(p[::-1]) if flip else tuple(p))
+    return tris
+
+
+# 3 x 5 pixel digits, top row first
+FONT = {
+    1: ["010", "110", "010", "010", "111"],
+    2: ["111", "001", "111", "100", "111"],
+    3: ["111", "001", "111", "001", "111"],
+    4: ["101", "101", "111", "001", "001"],
+}
+
+
+def digit(n, cx, cy, z, cell, height):
+    """Raised digit, read from the front (top of the digit towards +y): one box per run of filled
+    pixels in a row, so boxes only touch and never overlap."""
+    tris = []
+    for r, row in enumerate(FONT[n]):
+        y1 = cy + 2.5 * cell - r * cell
+        c = 0
+        while c < 3:
+            if row[c] == "1":
+                e = c
+                while e + 1 < 3 and row[e + 1] == "1":
+                    e += 1
+                tris += box(cx - 1.5 * cell + c * cell, y1 - cell, z, cx - 1.5 * cell + (e + 1) * cell, y1, z + height)
+                c = e + 1
+            else:
+                c += 1
+    return tris
+
+
+def moved(tris, dx, dy):
+    return [tuple((x + dx, y + dy, z) for x, y, z in t) for t in tris]
+
+
+def bar_piece(run=None):
+    b = BAR
+    tris = ribbed_bar(b["length"], b["width"], b["height"], b["rib"])
+    if run:  # on the base, behind the rib, near the +X end
+        tris += digit(run, b["length"] / 2 - 10, (b["rib"] / 2 + b["width"] / 2) / 2, b["height"] / 2, 1.3, NUMBER_HEIGHT)
+    return tris
+
+
+def block_piece(run=None):
+    lx, ly, lz = BLOCK["size"]
+    tris = box(-lx / 2, -ly / 2, 0, lx / 2, ly / 2, lz)
+    if run:  # on top, near the +X end
+        tris += digit(run, lx / 2 - 12, 0, lz, 2.4, NUMBER_HEIGHT)
+    return tris
+
+
+def write_stl(path: Path, tris, label: str):
     with open(path, "wb") as f:
-        f.write(b"WarpSim ribbed bar 200 mm".ljust(80, b" "))
+        f.write(label.encode()[:80].ljust(80, b" "))
         f.write(struct.pack("<I", len(tris)))
         for t in tris:
             (ax, ay, az), (bx, by, bz), (cx, cy, cz) = t
@@ -64,20 +130,18 @@ def write_bar_stl(path: Path, length=200.0, width=20.0, height=8.0, rib=4.0):
     return len(tris)
 
 
-def check_closed(path: Path):
-    """Every edge used exactly twice, once each way: closed and consistently oriented."""
-    data = path.read_bytes()
-    n = struct.unpack_from("<I", data, 80)[0]
+def check_closed(tris, name):
+    """Every directed edge matched by as many reverse ones: closed, consistently oriented shells
+    (separate shells, like the boxes of a digit, may share edges)."""
     edges = {}
-    for i in range(n):
-        v = struct.unpack_from("<9f", data, 84 + 50 * i + 12)
-        pts = [tuple(round(c, 4) for c in v[3 * k:3 * k + 3]) for k in range(3)]
+    for t in tris:
+        pts = [tuple(round(c, 4) for c in p) for p in t]
         for k in range(3):
             e = (pts[k], pts[(k + 1) % 3])
             edges[e] = edges.get(e, 0) + 1
-    bad = [e for e, c in edges.items() if c != 1 or edges.get((e[1], e[0])) != 1]
+    bad = [e for e, c in edges.items() if edges.get((e[1], e[0])) != c]
     if bad:
-        sys.exit(f"{path.name}: {len(bad)} open or doubled edges")
+        sys.exit(f"{name}: {len(bad)} open or doubled edges")
 
 
 def load_presets(kind: str):
@@ -130,6 +194,18 @@ def patch_project(path: Path, changes: dict):
     tmp.replace(path)
 
 
+def name_objects(path: Path):
+    """Bambu Studio names an object after its file ("1 bar.stl"): drop the extension."""
+    tmp = path.with_suffix(".tmp")
+    with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        for it in zin.infolist():
+            data = zin.read(it.filename)
+            if it.filename == "Metadata/model_settings.config":
+                data = re.sub(rb'(key="name" value="Run [^"]+?)\.stl"', lambda m: m.group(1) + b'"', data)
+            zout.writestr(it, data)
+    tmp.replace(path)
+
+
 def slice_check(path: Path, work: Path):
     """Slice plate 1 with the CLI and read back what the printer will be told."""
     work.mkdir(exist_ok=True)
@@ -154,41 +230,67 @@ def slice_check(path: Path, work: Path):
 
 
 def main():
-    stl = HERE / "ribbed_bar_200.stl"
-    nt = write_bar_stl(stl)
-    check_closed(stl)
-    print(f"{stl.name}: {nt} triangles, closed")
+    # reference shapes for the scans: centred on x, y, standing on z = 0, no numbers
+    for name, tris in (("ribbed_bar_200.stl", bar_piece()), ("block_150x20x30.stl", block_piece())):
+        check_closed(tris, name)
+        print(f"{name}: {write_stl(HERE / name, tris, 'WarpSim ' + name)} triangles, closed")
     work = HERE / "_work"
     work.mkdir(exist_ok=True)
-    for run, proc_changes, fil_changes in RUNS:
-        m = preset("machine", MACHINE, {})
-        p = preset("process", PROCESS, proc_changes)
-        f = preset("filament", FILAMENT, fil_changes)
+    for old in HERE.glob("ASA_*.3mf"):
+        old.unlink()
+    for run, label, proc_changes, fil_changes in RUNS:
+        tag = f"{run}_{label}"
+        stls = []
+        for piece, tris, (cx, cy) in (("bar", bar_piece(run), BAR["centre"]), ("block", block_piece(run), BLOCK["centre"])):
+            check_closed(tris, f"{tag} {piece}")
+            q = work / f"Run {run} {piece}.stl"  # the object's name in Bambu Studio
+            write_stl(q, moved(tris, cx, cy), f"run {run} {piece}")
+            stls.append(q)
         paths = []
-        for kind, d in (("machine", m), ("process", p), ("filament", f)):
-            q = work / f"{run}_{kind}.json"
-            q.write_text(json.dumps(d, indent=1), encoding="utf-8")
+        for kind, name, changes in (("machine", MACHINE, {}), ("process", PROCESS, proc_changes), ("filament", FILAMENT, fil_changes)):
+            q = work / f"{tag}_{kind}.json"
+            q.write_text(json.dumps(preset(kind, name, changes), indent=1), encoding="utf-8")
             paths.append(q)
-        out_dir = work / run
+        out_dir = work / tag
         out_dir.mkdir(exist_ok=True)
         (out_dir / "result.json").unlink(missing_ok=True)
-        target = HERE / f"ASA_bar_H2D_{run}.3mf"
+        target = HERE / f"ASA_H2D_{tag}.3mf"
         cmd = [
             str(STUDIO), "--outputdir", str(out_dir),
             "--load-settings", f"{paths[0]};{paths[1]}", "--load-filaments", str(paths[2]),
-            "--curr-bed-type", PLATE, "--arrange", "1", "--orient", "0",
-            "--export-3mf", target.name, str(stl),
+            "--curr-bed-type", PLATE, "--arrange", "0", "--orient", "0",
+            "--export-3mf", target.name, *map(str, stls),
         ]
         subprocess.run(cmd, cwd=out_dir, timeout=300)
         res = out_dir / "result.json"
         info = json.loads(res.read_text(encoding="utf-8")) if res.exists() else {"return_code": "no result.json"}
         produced = out_dir / target.name
         if info.get("return_code") != 0 or not produced.exists():
-            sys.exit(f"{run}: Bambu Studio CLI failed: {info}")
+            sys.exit(f"{tag}: Bambu Studio CLI failed: {info}")
         produced.replace(target)
         # Without the nozzle count per extruder the H2D project loads but will not slice.
         patch_project(target, {"extruder_nozzle_stats": ["Standard#1", "Standard#1"]})
-        print(f"{target.name}: written; sliced: {slice_check(target, work / (run + '_slice'))}")
+        name_objects(target)
+        print(f"{target.name}: written; placed {placements(target)}; sliced: {slice_check(target, work / (tag + '_slice'))}")
+
+
+def placements(path: Path):
+    """Each object's footprint on the plate as the project has it (mesh bounds moved by the build item)."""
+    out = {}
+    with zipfile.ZipFile(path) as z:
+        model = z.read("3D/3dmodel.model").decode()
+        names = dict(re.findall(r'<object id="(\d+)">\s*<metadata key="name" value="([^"]+)"', z.read("Metadata/model_settings.config").decode()))
+        for oid, tf in re.findall(r'<item objectid="(\d+)"[^>]*transform="([^"]+)"', model):
+            t = [float(v) for v in tf.split()]
+            comp = re.search(rf'<object id="{oid}"[^>]*>\s*<components>\s*<component p:path="([^"]+)"[^>]*transform="([^"]+)"', model)
+            sub = z.read(comp.group(1).lstrip("/")).decode()
+            c = [float(v) for v in comp.group(2).split()]
+            xs, ys = [], []
+            for x, y, _ in re.findall(r'<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"', sub):
+                X, Y = float(x) + c[9], float(y) + c[10]
+                xs.append(X + t[9]); ys.append(Y + t[10])
+            out[names.get(oid, oid)] = f"x {min(xs):.0f}-{max(xs):.0f} y {min(ys):.0f}-{max(ys):.0f}"
+    return out
 
 
 if __name__ == "__main__":
