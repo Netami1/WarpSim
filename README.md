@@ -6,6 +6,8 @@ where the part will lift off the bed while printing and how it will distort afte
 **Sensitivity** to see which settings matter for *this* part, and **Optimize** to search for settings
 that minimise warping.
 
+**Try it: <https://netami1.github.io/WarpSim/>**
+
 Everything runs client-side (a Web Worker does the simulation): models and presets never leave your
 computer, and it can be hosted as a static site.
 
@@ -169,3 +171,11 @@ layers soft and stress-free, so open frames came out *better* than enclosed prin
 - Calibration loop: print the sample parts, scan them, fit adhesion / relaxation / h values.
   The first set, ASA on the H2D (a thin bar and a tall block per plate, four bed / chamber settings),
   is in `calibration/asa-bar-h2d/` with WarpSim's predictions.
+
+## License
+
+WarpSim is free software under the GNU Affero General Public License v3.0 or later ([LICENSE](LICENSE)).
+If you host a modified copy for others to use, you must offer them its source.
+`src/data/bambu-presets.json` is derived from the system profiles shipped with
+[Bambu Studio](https://github.com/bambulab/BambuStudio) (AGPL-3.0). Bambu Lab, Bambu Studio and
+OrcaSlicer are their owners' names; WarpSim is not affiliated with or endorsed by them.

@@ -59,6 +59,8 @@ input[type='range'] { padding: 0; }
 }
 .brand { font-weight: 650; font-size: 15px; }
 .brand .tag { font-weight: 400; color: var(--text-secondary); font-size: 12px; margin-left: 6px; }
+.brand .tag a { color: inherit; }
+.brand .tag a:hover { color: var(--text-primary); }
 .actions { display: flex; gap: 8px; }
 .topbar .reset { margin-left: auto; }
 /* busy overlay: centred in the viewport while simulating or reading files */
