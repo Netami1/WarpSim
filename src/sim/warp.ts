@@ -1,5 +1,6 @@
 import { assemble, bottomFaceStrain, buildFEModel, solveFree, solveOnBed, type FEModel } from './mechanics';
 import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
+import { partBrims, type PartBrim } from './autobrim';
 import type { MeshData, Metrics, SimResult, SimSettings } from './types';
 import { chooseResolution, computeFill, voxelize, type VoxelModel } from './voxelize';
 
@@ -28,9 +29,34 @@ export class WarpSession {
     return this.vm;
   }
 
-  feModel(vm: VoxelModel, brim: number) {
-    const key = `${this.vmKey}|${brim}`;
-    if (key !== this.feKey || !this.fe) { this.fe = buildFEModel(vm, brim); this.feKey = key; }
+  private brimKey = '';
+  private brims: PartBrim[] = [];
+  /** The brim each part gets (auto brim per part, like the slicer); cached, the first layer takes a moment to fill. */
+  partBrims(s: SimSettings) {
+    const p = s.process;
+    const key = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}`;
+    if (key !== this.brimKey) { this.brims = partBrims(this.mesh, s); this.brimKey = key; }
+    return this.brims;
+  }
+
+  feModel(vm: VoxelModel, s: SimSettings) {
+    const brims = this.partBrims(s);
+    const key = `${this.vmKey}|${JSON.stringify(brims)}`;
+    if (key !== this.feKey || !this.fe) {
+      const { dx, origin } = vm.grid;
+      // a bottom voxel takes the brim of the part whose first layer it sits in (the smallest, where they overlap)
+      const brimAt = (e: number) => {
+        const x = origin[0] + (vm.vi[e] + 0.5) * dx, y = origin[1] + (vm.vj[e] + 0.5) * dx;
+        let w = 0, area = Infinity;
+        for (const b of brims) {
+          const a = (b.x1 - b.x0) * (b.y1 - b.y0);
+          if (x >= b.x0 - dx && x <= b.x1 + dx && y >= b.y0 - dx && y <= b.y1 + dx && a < area) { w = b.width; area = a; }
+        }
+        return w;
+      };
+      this.fe = buildFEModel(vm, brimAt);
+      this.feKey = key;
+    }
     return this.fe;
   }
 
@@ -52,7 +78,7 @@ export class WarpSession {
     const mat = s.material, cal = s.calib;
     const Ts = mat.tSolid;
     const { dx, dz } = vm.grid;
-    const fe = this.feModel(vm, s.process.brimWidth);
+    const fe = this.feModel(vm, s);
 
     // --- bed adhesion
     const plateMul = mat.plateAdhesion[s.bed.plate] ?? 1;

@@ -14,7 +14,7 @@ export function getParam(s: SimSettings, key: ParamKey): number {
     case 'exhaustFan': return s.cooling.chamberFan === 'fixed' ? s.cooling.exhaustFan : 0;
     case 'chamberAutoTemp': return s.cooling.chamberAutoTemp;
     case 'closeFanFirstLayers': return s.cooling.closeFanFirstLayers;
-    case 'brimWidth': return s.process.brimWidth;
+    case 'brimWidth': return s.process.brimType === 'none' ? 0 : s.process.brimWidth;
     case 'infill': return Math.round(s.process.infill * 100);
     case 'glue': return s.bed.glue ? 1 : 0;
   }
@@ -32,7 +32,8 @@ export function setParam(s: SimSettings, key: ParamKey, v: number) {
     case 'exhaustFan': s.cooling.exhaustFan = v; s.cooling.chamberFan = v > 0 ? 'fixed' : 'off'; break;
     case 'chamberAutoTemp': s.cooling.chamberAutoTemp = v; break;
     case 'closeFanFirstLayers': s.cooling.closeFanFirstLayers = Math.round(v); break;
-    case 'brimWidth': s.process.brimWidth = v; break;
+    // a set width (an outer brim); 0 = none. Auto brim is a type, not a width: see currentValue
+    case 'brimWidth': if (v > 0) { s.process.brimType = 'outer'; s.process.brimWidth = v; } else s.process.brimType = 'none'; break;
     case 'infill': s.process.infill = v / 100; break;
     case 'glue': s.bed.glue = v >= 0.5; break;
   }
@@ -64,9 +65,16 @@ export function defaultParams(s: SimSettings): ParamSpec[] {
   return out;
 }
 
+/** A setting's value as printed. With auto brim that's the widest brim auto gives a part on this plate. */
+function currentValue(session: WarpSession, s: SimSettings, key: ParamKey) {
+  if (key === 'brimWidth' && s.process.brimType === 'auto') return Math.max(0, ...session.partBrims(s).map((b) => b.width));
+  return getParam(s, key);
+}
+
 function evaluate(session: WarpSession, base: SimSettings, values: Partial<Record<ParamKey, number>>): Metrics {
   const s: SimSettings = structuredClone(base);
-  for (const [k, v] of Object.entries(values)) setParam(s, k as ParamKey, v!);
+  // only what differs from the base: an unchanged auto brim stays auto (per part), not one width for all
+  for (const [k, v] of Object.entries(values)) if (v !== currentValue(session, base, k as ParamKey)) setParam(s, k as ParamKey, v!);
   const r = session.run(s, undefined, false);
   // keep the material within its comfort zone
   let penalty = 0;
@@ -79,7 +87,7 @@ export function sensitivity(session: WarpSession, base: SimSettings, params: Par
   const entries: SensitivityEntry[] = [];
   let done = 0;
   for (const p of params) {
-    const cur = getParam(base, p.key);
+    const cur = currentValue(session, base, p.key);
     const lowV = p.boolean ? 0 : p.min, highV = p.boolean ? 1 : p.max;
     const lo = lowV === cur ? baseline : evaluate(session, base, { [p.key]: lowV });
     onProgress?.(++done / (2 * params.length));
@@ -98,7 +106,7 @@ export function sensitivity(session: WarpSession, base: SimSettings, params: Par
 /** Pattern search (coordinate descent with step halving) over the chosen parameters. */
 export function optimize(session: WarpSession, base: SimSettings, params: ParamSpec[], maxEvals: number, onProgress?: (f: number) => void): OptimizeResult {
   const baseValues: Partial<Record<ParamKey, number>> = {};
-  for (const p of params) baseValues[p.key] = getParam(base, p.key);
+  for (const p of params) baseValues[p.key] = currentValue(session, base, p.key);
   const baseline = evaluate(session, base, {});
   let bestV = { ...baseValues };
   let best = baseline;

@@ -1,6 +1,7 @@
 import { MATERIAL_FAMILIES, materialForType } from './data/materials';
 import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
 import { printerLimits, type LocalLibrary } from './io/profiles';
+import { brimWidthFor, firstLayer, type BrimType } from './sim/autobrim';
 import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
 import { buildLibrary, canPickFolder, forget, permission, pickFolder, recall, remember, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
@@ -125,7 +126,7 @@ viewerReady = true;
 /** What the 3D view draws from the settings: the aux fan arrow and the brim. */
 function showSettingsInView() {
   showAuxFan();
-  viewer.setBrim(st.settings.process.brimWidth, st.settings.process.firstLayerHeight);
+  viewer.setBrim(st.settings);
 }
 function showAuxFan() {
   const p = st.settings.printer;
@@ -746,6 +747,25 @@ function section(title: string, fields: Field[], open = true, extra = '') {
   return d;
 }
 
+/** The brim each part on the selected plate gets from the current settings (auto: per part, as the slicer decides). */
+function platePartBrims() {
+  const s = st.settings, L = layout();
+  return st.objects.filter((o) => placement(o, L).plate === st.plateSel).map((o) => ({
+    name: o.name,
+    width: brimWidthFor(s.process.brimType === 'auto' ? firstLayer(o.mesh, s.process.firstLayerHeight, 0, 600) : null, s),
+  }));
+}
+/** Under the Brim choice in auto mode: what auto gives each part, so it's clear why there is (or isn't) one. */
+function autoBrimNote() {
+  const parts = platePartBrims();
+  const rule = "Bambu's auto brim goes on tall, narrow parts and leaves low or wide ones without.";
+  if (!parts.length) return rule;
+  const fmt = (w: number) => (w > 0 ? `${w.toFixed(1)} mm` : 'none');
+  if (parts.length === 1) return `${parts[0].width > 0 ? `${fmt(parts[0].width)} for this part.` : 'No brim for this part.'} ${rule}`;
+  const shown = parts.slice(0, 6).map((x) => `${x.name}: ${fmt(x.width)}`).join(' · ');
+  return `${shown}${parts.length > 6 ? ' · …' : ''}. ${rule}`;
+}
+
 /** Under the bed field: says so when the filament asks for more than this printer's bed can give. */
 function bedLimitNote() {
   const s = st.settings, max = s.printer.bedMax;
@@ -858,7 +878,13 @@ function renderSidebar() {
     { label: 'Wall loops', kind: 'number', min: 1, max: 10, step: 1, get: () => s.process.wallLoops, set: (v) => { s.process.wallLoops = Math.round(v); } },
     { label: 'Sparse infill (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => Math.round(s.process.infill * 100), set: (v) => { s.process.infill = v / 100; } },
     { label: 'Top / bottom shell layers', kind: 'text', get: () => `${s.process.topLayers} / ${s.process.bottomLayers}`, set: (v: string) => { const [a, b] = v.split('/').map((x) => parseInt(x, 10)); if (a >= 0) s.process.topLayers = a; if (b >= 0) s.process.bottomLayers = b; } },
-    { label: 'Brim width (mm, 0 = none)', kind: 'number', min: 0, max: 30, step: 1, get: () => s.process.brimWidth, set: (v) => { s.process.brimWidth = v; } },
+    {
+      label: 'Brim', kind: 'select', rebuild: true,
+      options: [{ value: 'auto', label: 'Auto (as Bambu Studio decides)' }, { value: 'outer', label: 'Outer brim' }, { value: 'none', label: 'None' }],
+      get: () => s.process.brimType, set: (v: string) => { s.process.brimType = v as BrimType; },
+      hint: s.process.brimType === 'auto' ? autoBrimNote() : undefined,
+    },
+    { label: 'Brim width (mm)', kind: 'number', min: 1, max: 30, step: 1, get: () => s.process.brimWidth, set: (v) => { s.process.brimWidth = v; }, show: s.process.brimType === 'outer' },
   ], false));
 
   // Advanced
@@ -1069,7 +1095,8 @@ function optSummary(o: OptimizeResult) {
 }
 
 function applyOpt(o: OptimizeResult) {
-  for (const [k, v] of Object.entries(o.values)) setParam(st.settings, k as ParamKey, v!);
+  // only what the suggestion changes: an unchanged auto brim stays auto
+  for (const [k, v] of Object.entries(o.values)) if (v !== o.baseValues[k as ParamKey]) setParam(st.settings, k as ParamKey, v!);
   st.optState = 'applied';
   renderOptBanner();
   renderSidebar();
@@ -1164,7 +1191,7 @@ function advice(r: SimResult): string[] {
     if (s.cooling.auxFan > 0) ideas.push('turn the aux fan down');
     if (s.printer.enclosed && s.cooling.chamberFan === 'fixed' && s.cooling.exhaustFan > 30) ideas.push('turn the chamber fan down');
     if (s.printer.enclosed && s.cooling.chamberFan === 'auto' && s.temps.chamberTarget === 0) ideas.push('raise the auto-cooling temperature');
-    if (s.process.brimWidth < 5) ideas.push('add a brim');
+    if (Math.max(0, ...platePartBrims().map((x) => x.width)) < 5) ideas.push('add a brim');
     if (!s.bed.glue) ideas.push('use glue stick');
     if (ideas.length) out.push(`Things that usually help here: ${ideas.join(', ')}. Run <b>Sensitivity</b> to see which matters most for this part.`);
   }

@@ -34,7 +34,8 @@ export interface FEModel {
 // local corner offsets in the order used by brickMatrices
 const CORNER = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
 
-export function buildFEModel(vm: VoxelModel, brimWidth: number): FEModel {
+/** `brimAt(e)`: the brim width (mm) around bottom voxel e's part, 0 = none. */
+export function buildFEModel(vm: VoxelModel, brimAt: (e: number) => number): FEModel {
   const { nx, ny, dx } = vm.grid;
   const NX = nx + 1, NY = ny + 1;
   const n = vm.voxels.length;
@@ -76,6 +77,7 @@ export function buildFEModel(vm: VoxelModel, brimWidth: number): FEModel {
     if (vm.vk[e] !== 0) continue;
     const ids = [0, 1, 2, 3].map((c) => addB(elemNodes[8 * e + c]));
     for (const b of ids) bArea[b] += (dx * dx) / 4;
+    const brimWidth = brimAt(e);
     if (brimWidth > 0) {
       // edges of this bottom face that lie on the part outline get brim area
       const edges: [number, number, number][] = [[0, 0, 3], [1, 1, 2], [2, 0, 1], [3, 3, 2]]; // dir -x,+x,-y,+y

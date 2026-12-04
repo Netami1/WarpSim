@@ -1,5 +1,6 @@
 import presetData from '../data/bambu-presets.json';
 import { materialForType } from '../data/materials';
+import { maxPrintSpeed, type BrimType } from '../sim/autobrim';
 import type { Calibration, ChamberFanMode, PlateType, SimSettings } from '../sim/types';
 import { first, num, printerLimits, type FilamentPreset, type PresetSet, type PrinterPreset } from './profiles';
 
@@ -107,6 +108,13 @@ export function chamberFanFor(
   return off('The slicer drives this fan only when the printer has “Support air filtration” and the filament “Activate air filtration”: neither applies here.');
 }
 
+/** Bambu's brim types as WarpSim models them: ears, painted and inner brims count as an outer brim of the set width. */
+export function brimTypeOf(t: string | undefined): BrimType {
+  if (t === 'no_brim') return 'none';
+  if (!t || t === 'auto_brim') return 'auto';
+  return 'outer';
+}
+
 export function buildSettings(printerId: string, filamentName: string, processName: string, plate: PlateType): SimSettings {
   const p = findPrinter(printerId) ?? LIB.printers[0];
   const f = findFilament(filamentName) ?? filamentsFor(p.id)[0];
@@ -117,7 +125,6 @@ export function buildSettings(printerId: string, filamentName: string, processNa
   const bed = Math.min(f ? plateTemp(f, plate) : 60, lim.bedMax ?? Infinity);
   const chamberTarget = p.chamberHeaterMax > 0 ? Math.min(f?.chamberTemp ?? 0, p.chamberHeaterMax) : 0;
   const avgSpeed = ((pr?.outerWallSpeed ?? 200) + (pr?.innerWallSpeed ?? 300) + (pr?.infillSpeed ?? 270)) / 3;
-  const prone = /ABS|ASA|PC|PA|PP|HIPS|PPS|PPA|PE\b/i.test(type);
   return {
     printer: { id: p.id, name: p.name, bed: p.bed, height: p.height, enclosed: p.enclosed, auxFan: p.auxFan, fanDirection: p.fanDirection, chamberHeaterMax: p.chamberHeaterMax, bedMax: lim.bedMax, nozzleMax: lim.nozzleMax },
     material,
@@ -130,8 +137,9 @@ export function buildSettings(printerId: string, filamentName: string, processNa
       topLayers: pr?.topLayers ?? 5,
       bottomLayers: pr?.bottomLayers ?? 3,
       infill: pr?.infill ?? 0.15,
-      // Bambu "auto_brim" adds a brim for warp-prone materials
-      brimWidth: pr?.brimType === 'no_brim' ? 0 : pr?.brimType === 'auto_brim' || !pr?.brimType ? (prone ? (pr?.brimWidth ?? 5) : 0) : (pr?.brimWidth ?? 5),
+      brimType: brimTypeOf(pr?.brimType),
+      brimWidth: pr?.brimWidth ?? 5,
+      maxSpeed: maxPrintSpeed(pr?.outerWallSpeed, pr?.innerWallSpeed, pr?.infillSpeed, pr?.solidInfillSpeed),
       printSpeed: 0.55 * avgSpeed,
       firstLayerSpeed: pr?.firstLayerSpeed ?? 50,
       maxVolSpeed: f?.maxVolSpeed ?? 20,
@@ -255,9 +263,10 @@ export function parseBambuConfig(cfg: Record<string, unknown>): ImportedConfig {
     set(num(cfg.bottom_shell_layers), (v) => (s.process.bottomLayers = v), 'bottom layers');
     set(num(cfg.line_width), (v) => (s.process.lineWidth = v), 'line width');
     const brimType = first(cfg.brim_type) as string | undefined;
-    const brimW = num(cfg.brim_width);
-    if (brimType === 'no_brim') { s.process.brimWidth = 0; summary.push('no brim'); }
-    else if (brimW !== undefined && brimType) { s.process.brimWidth = brimW; summary.push('brim'); }
+    if (brimType) { s.process.brimType = brimTypeOf(brimType); summary.push(s.process.brimType === 'none' ? 'no brim' : s.process.brimType === 'auto' ? 'auto brim' : 'brim'); }
+    set(num(cfg.brim_width), (v) => (s.process.brimWidth = v), 'brim width');
+    const speeds = ['outer_wall_speed', 'inner_wall_speed', 'sparse_infill_speed', 'internal_solid_infill_speed', 'top_surface_speed', 'support_speed'].map((k) => num(cfg[k]));
+    if (speeds.some((v) => v !== undefined)) s.process.maxSpeed = maxPrintSpeed(...speeds);
   };
   return out;
 }

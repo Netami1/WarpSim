@@ -60,8 +60,12 @@ export interface ProcessSettings {
   bottomLayers: number;
   /** 0..1 */
   infill: number;
-  /** mm, 0 = none */
+  /** auto = Bambu Studio's auto brim (per part, see autobrim.ts), outer = brimWidth around every part, none */
+  brimType: 'auto' | 'outer' | 'none';
+  /** mm: the brim width set in the process (used by 'outer') */
   brimWidth: number;
+  /** fastest print speed in the process, mm/s (the auto brim scales with it) */
+  maxSpeed: number;
   /** representative print speed, mm/s */
   printSpeed: number;
   firstLayerSpeed: number;
@@ -139,6 +143,8 @@ export interface SimSettings {
 export interface MeshData {
   positions: Float32Array; // xyz triplets
   indices: Uint32Array; // triangles
+  /** first triangle of each part, when several parts were merged (a plate); unset = one part */
+  parts?: Uint32Array;
 }
 
 export interface LayerStat {

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { placement, plateOrigin, type PlateLayout, type SceneObject } from '../io/plates';
-import type { MeshData, SimResult } from '../sim/types';
+import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { brimMesh } from './brim';
 import { buildWarpMesh, warpAt, type WarpMesh } from './meshwarp';
 
@@ -150,8 +150,9 @@ export class Viewer {
   private objGroup = new THREE.Group();
   private objMeshes = new Map<number, THREE.Mesh>();
   private objects: SceneObject[] = [];
-  /** brim width and first-layer height from the settings: each part gets its brim drawn around it */
-  private brim = { width: 0, firstLayer: 0.2 };
+  /** the settings the brims were drawn for (each part gets the brim the slicer would give it) */
+  private brimSettings: SimSettings | null = null;
+  private brimKey = '';
   /** results are in the selected plate's coordinates */
   private resultGroup = new THREE.Group();
   private drag: { id: number; off: THREE.Vector2; moved: boolean } | null = null;
@@ -383,16 +384,20 @@ export class Viewer {
     this.refresh();
   }
 
-  /** The brim from the current settings (0 = none), drawn around every part's first layer. */
-  setBrim(width: number, firstLayer: number) {
-    if (width === this.brim.width && firstLayer === this.brim.firstLayer) return;
-    this.brim = { width, firstLayer };
+  /** Draws each part's brim from the settings: auto (per part, as Bambu Studio decides), a set width, or none. */
+  setBrim(s: SimSettings) {
+    const p = s.process;
+    const key = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}`;
+    this.brimSettings = s;
+    if (key === this.brimKey) return;
+    this.brimKey = key;
     for (const m of this.objMeshes.values()) this.attachBrim(m);
   }
 
   private attachBrim(m: THREE.Mesh) {
     this.disposeBrim(m);
-    const b = brimMesh(m.userData.mesh as MeshData, this.brim.width, this.brim.firstLayer, BRIM);
+    if (!this.brimSettings) return;
+    const b = brimMesh(m.userData.mesh as MeshData, this.brimSettings, BRIM);
     if (b) m.add(b);
   }
   private disposeBrim(m: THREE.Mesh) {

@@ -67,12 +67,14 @@ export function plateMesh(objs: SceneObject[], plate: number, L: PlateLayout): M
   for (const o of on) { nv += o.mesh.positions.length; ni += o.mesh.indices.length; }
   const pos = new Float32Array(nv), idx = new Uint32Array(ni);
   let pv = 0, pi = 0;
-  for (const o of on) {
+  const parts = new Uint32Array(on.length);
+  on.forEach((o, k) => {
+    parts[k] = pi / 3;
     const base = pv / 3, p = o.mesh.positions, dx = o.x - ox, dy = o.y - oy;
     for (let i = 0; i < p.length; i += 3) { pos[pv++] = p[i] + dx; pos[pv++] = p[i + 1] + dy; pos[pv++] = p[i + 2]; }
     for (const k of o.mesh.indices) idx[pi++] = k + base;
-  }
-  return { positions: pos, indices: idx };
+  });
+  return { positions: pos, indices: idx, parts };
 }
 
 /**

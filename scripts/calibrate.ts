@@ -17,7 +17,7 @@ const cases: [string, string, string, string, (s: SimSettings) => void][] = [
   ['PLA X1C', 'X1 Carbon', 'PLA', '~0.3', () => {}],
   ['PETG X1C', 'X1 Carbon', 'PETG', '~0.3', () => {}],
   ['ABS X1C default', 'X1 Carbon', 'ABS', '0.7-1', () => {}],
-  ['ABS X1C no brim', 'X1 Carbon', 'ABS', '~1', (s) => { s.process.brimWidth = 0; }],
+  ['ABS X1C no brim', 'X1 Carbon', 'ABS', '~1', (s) => { s.process.brimType = 'none'; }],
   ['ABS X1C door+aux', 'X1 Carbon', 'ABS', '>1.3', (s) => { s.cooling.doorOpen = true; s.cooling.auxFan = 100; }],
   ['ABS P1P open', 'P1P', 'ABS', '>1.2', () => {}],
   ['ABS H2D 65C', 'H2D', 'ABS', '<X1C', (s) => { s.temps.chamberTarget = 65; }],
@@ -34,5 +34,5 @@ for (const [label, printer, type, expect, mod] of cases) {
   mod(s);
   const t = performance.now();
   const m = (label.includes(' bar ') ? B : P).run(s, undefined, false).metrics;
-  console.log(`${label.padEnd(18)} ${s.filamentType.padEnd(5)} expect ${expect.padEnd(6)} risk ${m.peelRisk.toFixed(2)}  flat ${m.flatnessAfter.toFixed(2)}mm  ch ${m.chamberTemp.toFixed(0)}C  bed ${s.temps.bed} fan ${s.cooling.fanMin}-${s.cooling.fanMax} aux ${s.cooling.auxFan} exh ${s.cooling.exhaustFan} brim ${s.process.brimWidth}  ${((performance.now() - t) / 1000).toFixed(1)}s`);
+  console.log(`${label.padEnd(18)} ${s.filamentType.padEnd(5)} expect ${expect.padEnd(6)} risk ${m.peelRisk.toFixed(2)}  flat ${m.flatnessAfter.toFixed(2)}mm  ch ${m.chamberTemp.toFixed(0)}C  bed ${s.temps.bed} fan ${s.cooling.fanMin}-${s.cooling.fanMax} aux ${s.cooling.auxFan} exh ${s.cooling.exhaustFan} brim ${s.process.brimType === 'outer' ? s.process.brimWidth : s.process.brimType}  ${((performance.now() - t) / 1000).toFixed(1)}s`);
 }
