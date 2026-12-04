@@ -124,7 +124,7 @@ export function optimize(session: WarpSession, base: SimSettings, params: ParamS
         const vals = { ...bestV, [p.key]: c };
         const m = evaluate(session, base, vals);
         evals++;
-        onProgress?.(Math.min(1, evals / maxEvals));
+        onProgress?.(0.85 * Math.min(1, evals / maxEvals));
         if (m.score < best.score - 1e-4) {
           best = m; bestV = vals; improved = true;
           history.push({ score: m.score, values: { ...vals } });
@@ -143,5 +143,13 @@ export function optimize(session: WarpSession, base: SimSettings, params: ParamS
       improved = any;
     }
   }
-  return { baseline, best, values: bestV, baseValues, evaluations: evals, history };
+  // Rank the changes: from the suggestion, put each changed setting back on its own and see how much worse it gets.
+  const changed = params.filter((p) => bestV[p.key] !== baseValues[p.key]);
+  const impact: Partial<Record<ParamKey, number>> = {};
+  changed.forEach((p, i) => {
+    impact[p.key] = evaluate(session, base, { ...bestV, [p.key]: baseValues[p.key]! }).score - best.score;
+    evals++;
+    onProgress?.(0.85 + 0.15 * ((i + 1) / changed.length));
+  });
+  return { baseline, best, values: bestV, baseValues, evaluations: evals, history, impact };
 }

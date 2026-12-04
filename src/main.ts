@@ -37,6 +37,8 @@ interface State {
   stale: boolean;
   sens: { baseline: Metrics; entries: SensitivityEntry[] } | null;
   opt: OptimizeResult | null;
+  /** the optimizer's result card over the 3D view: shown until applied or dismissed */
+  optState: 'new' | 'dismissed' | 'applied';
   paramsOn: Set<ParamKey>;
   tab: 'summary' | 'layers' | 'sens' | 'opt';
   busy: boolean;
@@ -61,7 +63,7 @@ const st: State = {
   plate: 'textured_pei',
   settings: null as unknown as SimSettings,
   mesh: null, objects: [], plates: 1, plateSel: 0, modelName: '', notes: [],
-  result: null, stale: false, sens: null, opt: null,
+  result: null, stale: false, sens: null, opt: null, optState: 'new',
   paramsOn: new Set(),
   tab: 'summary',
   busy: false,
@@ -344,8 +346,9 @@ async function runOptimize() {
     const m = await call({ type: 'optimize', mesh: st.mesh, settings: st.settings, params: activeParams(), maxEvals: 45 });
     if (m.type !== 'optimize') return;
     st.opt = m.result;
-    st.tab = 'opt';
-    renderTabs();
+    st.optState = 'new';
+    showTab('opt');
+    renderOptBanner();
   } catch (e) {
     if ((e as Error).message !== 'Cancelled') alert(`Optimisation failed: ${(e as Error).message}`);
   } finally { setBusy(false); }
@@ -410,6 +413,7 @@ function setScene(lm: Pick<LoadedModel, 'name' | 'parts' | 'plates' | 'layoutBed
 function sceneChanged(reframe = false) {
   st.mesh = plateMesh(st.objects, st.plateSel, layout());
   st.result = null; st.sens = null; st.opt = null; st.stale = false;
+  renderOptBanner();
   viewer.mode = 'model';
   viewer.setResult(null);
   viewer.setObjects(st.objects);
@@ -1015,11 +1019,12 @@ function renderTabs() {
     if (!st.sens) { host.innerHTML = '<p class="muted">Press <b>Sensitivity</b> to see which settings change warping the most for this part.</p>'; return; }
     renderTornado(host, st.sens.baseline.score, st.sens.entries, UNITS);
   } else {
-    body.appendChild(paramPicker('Settings the optimizer may change (untick to lock one):'));
+    const picker = paramPicker('Settings the optimizer may change (untick to lock one):');
     const host = document.createElement('div');
-    body.appendChild(host);
+    body.append(picker, host);
     if (!st.opt) { host.innerHTML = '<p class="muted">Press <b>Optimize</b> to search for settings that minimise the warp score (pattern search, ~45 fast simulations).</p>'; return; }
     renderOpt(host, st.opt);
+    body.prepend(host.querySelector('.opt-head')!); // the outcome and its Apply button come first
   }
 }
 
@@ -1032,35 +1037,100 @@ function paramPicker(title: string) {
   return d;
 }
 
+/** How an optimizer run came out: did it beat the current settings, by how much, how many settings changed. */
+function optSummary(o: OptimizeResult) {
+  const changed = (Object.keys(o.values) as ParamKey[]).filter((k) => o.values[k] !== o.baseValues[k]).length;
+  const better = changed > 0 && o.best.score < o.baseline.score - 1e-3;
+  const pct = o.baseline.score > 0 ? Math.round((1 - o.best.score / o.baseline.score) * 100) : 0;
+  const headline = better
+    ? `Warp score ${o.baseline.score.toFixed(2)} → ${o.best.score.toFixed(2)}`
+    : 'Nothing better found';
+  const detail = better
+    ? `${pct}% lower · ${changed} setting${changed === 1 ? '' : 's'} changed`
+    : `than your current settings (warp score ${o.baseline.score.toFixed(2)})`;
+  return { better, headline, detail };
+}
+
+function applyOpt(o: OptimizeResult) {
+  for (const [k, v] of Object.entries(o.values)) setParam(st.settings, k as ParamKey, v!);
+  st.optState = 'applied';
+  renderOptBanner();
+  renderSidebar();
+  markStale();
+  simulate();
+}
+
+function showTab(tab: State['tab']) {
+  st.tab = tab;
+  renderTabs();
+  $('tab-body').scrollTop = 0;
+}
+
+/** The card over the 3D view when the optimizer finishes, so its result (and Apply) can't be missed. */
+function renderOptBanner() {
+  const el = $('opt-banner');
+  const o = st.opt;
+  if (!o || st.optState !== 'new') { el.hidden = true; el.innerHTML = ''; return; }
+  const sum = optSummary(o);
+  el.hidden = false;
+  el.classList.toggle('better', sum.better);
+  el.innerHTML = `
+    <div class="opt-banner-text"><div class="k">Optimizer</div><b>${sum.headline}</b> <span class="muted">${sum.detail}</span></div>
+    <div class="opt-banner-actions">
+      ${sum.better ? '<button class="primary" data-act="apply">Apply and simulate</button>' : ''}
+      <button data-act="details">${sum.better ? 'See changes' : 'Details'}</button>
+      <button class="link" data-act="close" aria-label="Dismiss" title="Dismiss">✕</button>
+    </div>`;
+  el.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
+    b.onclick = () => {
+      if (b.dataset.act === 'apply') applyOpt(o);
+      else if (b.dataset.act === 'details') { showTab('opt'); $('btn-apply')?.focus(); }
+      else { st.optState = 'dismissed'; renderOptBanner(); }
+    };
+  });
+}
+
 function renderOpt(host: HTMLElement, o: OptimizeResult) {
   const specs = defaultParams(st.settings);
+  const sum = optSummary(o);
   const fmt = (k: ParamKey, v: number | undefined) => (v === undefined ? '–' : UNITS[k] === 'bool' ? (v ? 'on' : 'off') : `${+v.toFixed(2)}${UNITS[k] ?? ''}`);
-  const rows = Object.keys(o.values).map((k) => {
-    const key = k as ParamKey;
-    const a = o.baseValues[key], b = o.values[key];
+  // only the settings it changes, biggest effect first (effect = how much the score rises if that change is left out)
+  const all = Object.keys(o.values) as ParamKey[];
+  const changedKeys = all.filter((k) => o.values[k] !== o.baseValues[k])
+    .sort((a, b) => (o.impact?.[b] ?? 0) - (o.impact?.[a] ?? 0));
+  const effect = (k: ParamKey) => {
+    const d = o.impact?.[k];
+    if (d === undefined) return '–';
+    return Math.abs(d) < 0.005 ? 'small' : `${d > 0 ? '−' : '+'}${Math.abs(d).toFixed(2)}`;
+  };
+  const rows = changedKeys.map((key) => {
     const label = specs.find((p) => p.key === key)?.label ?? key;
-    return `<tr><td>${label}</td><td>${fmt(key, a)}</td><td class="${a !== b ? 'changed' : ''}">${fmt(key, b)}</td></tr>`;
+    return `<tr><td>${label}</td><td>${fmt(key, o.baseValues[key])}</td><td class="changed">${fmt(key, o.values[key])}</td><td>${effect(key)}</td></tr>`;
   }).join('');
+  const kept = all.length - changedKeys.length;
   const mrow = (label: string, a: number, b: number, unit: string, pct = false) =>
     `<tr><td>${label}</td><td>${pct ? (a * 100).toFixed(0) + '%' : a.toFixed(2) + unit}</td><td class="${Math.abs(a - b) > 1e-3 ? 'changed' : ''}">${pct ? (b * 100).toFixed(0) + '%' : b.toFixed(2) + unit}</td></tr>`;
+  const was = st.optState === 'applied' ? 'Before' : 'Current';
   host.innerHTML = `
+    <div class="opt-head${sum.better ? ' better' : ''}">
+      <div><b>${sum.headline}</b> <span class="muted">${sum.detail}${st.optState === 'applied' ? ' · applied' : ''}</span></div>
+      ${sum.better ? `<button id="btn-apply" class="${st.optState === 'applied' ? '' : 'primary'}">${st.optState === 'applied' ? 'Apply again and simulate' : 'Apply suggested settings and simulate'}</button>` : ''}
+    </div>
     <div class="chart-row">
-      <table class="data opt-table"><tr><th>Setting</th><th>Current</th><th>Suggested</th></tr>${rows}</table>
-      <table class="data opt-table"><tr><th>Result (fast resolution)</th><th>Current</th><th>Suggested</th></tr>
+      <div>
+        ${changedKeys.length ? `<table class="data opt-table"><tr><th>Change</th><th>${was}</th><th>Suggested</th><th title="How much this one change lowers the warp score, judged by leaving it out of the suggestion">Score effect</th></tr>${rows}</table>` : '<p class="muted">No setting changes suggested.</p>'}
+        ${kept ? `<p class="note">${kept} other setting${kept === 1 ? '' : 's'} the optimizer could change stay${kept === 1 ? 's' : ''} as ${kept === 1 ? 'it is' : 'they are'}.</p>` : ''}
+      </div>
+      <table class="data opt-table"><tr><th>Result (fast resolution)</th><th>${was}</th><th>Suggested</th></tr>
         ${mrow('Peel risk', o.baseline.peelRisk, o.best.peelRisk, '', true)}
         ${mrow('Distortion after removal', o.baseline.flatnessAfter, o.best.flatnessAfter, ' mm')}
         ${mrow('Chamber air', o.baseline.chamberTemp, o.best.chamberTemp, ' °C')}
         ${mrow('Warp score', o.baseline.score, o.best.score, '')}
       </table>
     </div>
-    <p class="note">${o.evaluations} simulations. Suggested settings respect the material’s chamber limit; part-fan max is kept at ≥30% for overhangs and bridges; still check quality if fan speeds dropped a lot.</p>
-    <button id="btn-apply" class="primary">Apply suggested settings and simulate</button>`;
-  $('btn-apply').onclick = () => {
-    for (const [k, v] of Object.entries(o.values)) setParam(st.settings, k as ParamKey, v!);
-    renderSidebar();
-    markStale();
-    simulate();
-  };
+    <p class="note">${o.evaluations} simulations. Score effect is how much worse the suggestion gets without that one change; changes help each other, so the effects don't add up to the total. Suggested settings respect the material’s chamber limit; part-fan max is kept at ≥30% for overhangs and bridges; still check quality if fan speeds dropped a lot.</p>`;
+  const apply = host.querySelector<HTMLButtonElement>('#btn-apply');
+  if (apply) apply.onclick = () => applyOpt(o);
 }
 
 function advice(r: SimResult): string[] {

@@ -231,6 +231,8 @@ export interface OptimizeResult {
   baseValues: Partial<Record<ParamKey, number>>;
   evaluations: number;
   history: { score: number; values: Partial<Record<ParamKey, number>> }[];
+  /** per changed setting: how much the warp score rises if just that change is left out (bigger = matters more) */
+  impact: Partial<Record<ParamKey, number>>;
 }
 
 export type WorkerRequest =
