@@ -57,7 +57,7 @@ is predicted to hold through run 2, then lift hard on runs 3 and 4 (0.5–0.7 mm
 the first half hour and stop the print if a piece gets knocked around by the nozzle.
 
 `npx vite-node calibration/asa-bar-h2d/predict.ts` reproduces this table from the current model (it
-takes several minutes).
+takes several minutes). `ROOM=26 RUNS=2` redoes just run 2 for a 26 °C room.
 
 ## Doing each run the same way
 

@@ -1,5 +1,8 @@
 // WarpSim's predictions for the four ASA runs, with the same pieces, places and settings as the 3MFs
 // build.py writes. Run from the repo root: npx vite-node calibration/asa-bar-h2d/predict.ts
+// Optional: ROOM=26 (room °C, default 25) and RUNS=2,3 (only those runs), e.g. to redo a run for the room it printed in.
+const ROOM = process.env.ROOM ? Number(process.env.ROOM) : 25;
+const ONLY = process.env.RUNS ? process.env.RUNS.split(',').map((x) => x.trim()) : null;
 import { buildSettings } from '../../src/io/bambu';
 import { WarpSession } from '../../src/sim/warp';
 import type { MeshData, SimResult, SimSettings } from '../../src/sim/types';
@@ -28,6 +31,7 @@ const base = () => {
   s.process.infill = 0.10;
   s.process.bottomLayers = 5;
   s.resolution = 'normal';
+  s.temps.room = ROOM;
   return s;
 };
 const runs: [string, (s: SimSettings) => void][] = [
@@ -74,10 +78,12 @@ function piece(r: SimResult, front: boolean) {
 
 const f2 = (v: number) => v.toFixed(2);
 console.log('Per piece. Bond load: worst edges at the end of the print, 1 = at the bond limit (pieces that let go read lower).');
-console.log('Ends: bottom at the ends minus the middle after removal, + = ends curl up.\n');
+console.log('Ends: bottom at the ends minus the middle after removal, + = ends curl up.');
+console.log(`Room ${ROOM} °C.\n`);
 console.log('| Run | Piece | Bond load | Lift on bed | Let go | Bottom flatness | Ends | Block flatness w/o build steps | Chamber |');
 console.log('|---|---|---|---|---|---|---|---|---|');
 for (const [label, f] of runs) {
+  if (ONLY && !ONLY.includes(label.split(' ')[0])) continue;
   const s = base(); f(s);
   const r = sess.run(s, undefined, true);
   const once = base(); f(once); once.calib.buildStep = 1000;
