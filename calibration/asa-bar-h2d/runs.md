@@ -13,3 +13,25 @@ chamber temperatures and for no brim or supports.
 | 2 heater off | 2026-12-04 | about 79 °F (26 °C) during the print | 48 °C (predicted 48 °C) | bar: more than run 1, worst on the right (away from the aux fan); paper fits under most of the length that was still attached / block: barely holding, came loose at a light touch before it could be paper-tested | block: almost (loose at a light touch); bar: no | Textured PEI | | Taken off the same way as run 1. Neither piece is flat; both will be scanned. Re-predicted for a 26.1 °C room: bar unchanged (0.08 mm lift, 8% let go), block lift 0.33 mm instead of 0.35, about 70% let go. The block matches the prediction; the bar lifted more than predicted again, as in run 1. |
 | 3 heater off, bed 90 | | | | | | | | |
 | 4 heater off, bed 85 | | | | | | | | |
+
+## Scans
+
+Scanned with a Creality Pika at 0.1 mm resolution (its finest; CrealityScan 4.3.4): blue laser lines, about three turntable scans with global markers on the turntable, the bed face seen in all of them, aligned and meshed as one. Meshed with smoothing None (smoothing would flatten a bow),
+spikes and boundary smoothing Medium, no hole filling. Measured in ScanRuler, the same way for every piece:
+
+1. Auto-align, then fit planes to the bed face (the side without the number) and one long side face, each away
+   from the edges (1.5 mm in), 3-sigma cut.
+2. Align on them: bed face to z = 0 facing down, side face along X.
+3. Height map of the bed face looking up (+z), 5 mm cells across the whole face: ends minus middle is the bow,
+   max minus min the flatness. Same for the top face as a cross-check (it can sag on its own from the infill).
+
+Noise: the top face fits to σ 0.019 mm, the bed face (PEI texture) to 0.035 mm, so a bow under about 0.05 mm
+can't be told from noise. A long scan can also pick up a slight bend from the scanner's own stitching; a second
+scan of the same piece would show how much.
+
+| Piece | Bed face flatness (5 mm cells) | Ends minus middle | Top face | Predicted (flatness / ends) | Project |
+|---|---|---|---|---|---|
+| Run 1 block | 0.16 mm (σ 0.035, mostly texture) | +0.03 mm, at the noise | 0.08 mm lower in the middle than the -X end, 0.03 at the +X end; height 29.86-29.98 | 0.31 / +0.25 mm (0.18 without build steps) | Warp_test_1/run1_block.scanruler |
+
+Run 1 block: flat to within the scan's noise. WarpSim over-predicted it by about 0.2 mm, as the paper check
+suggested ("flatter than the bar").
