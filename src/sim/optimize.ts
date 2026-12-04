@@ -11,7 +11,8 @@ export function getParam(s: SimSettings, key: ParamKey): number {
     case 'fanMin': return s.cooling.fanMin;
     case 'fanMax': return s.cooling.fanMax;
     case 'auxFan': return s.cooling.auxFan;
-    case 'exhaustFan': return s.cooling.exhaustFan;
+    case 'exhaustFan': return s.cooling.chamberFan === 'fixed' ? s.cooling.exhaustFan : 0;
+    case 'chamberAutoTemp': return s.cooling.chamberAutoTemp;
     case 'closeFanFirstLayers': return s.cooling.closeFanFirstLayers;
     case 'brimWidth': return s.process.brimWidth;
     case 'infill': return Math.round(s.process.infill * 100);
@@ -27,7 +28,9 @@ export function setParam(s: SimSettings, key: ParamKey, v: number) {
     case 'fanMin': s.cooling.fanMin = v; if (s.cooling.fanMax < v) s.cooling.fanMax = v; break;
     case 'fanMax': s.cooling.fanMax = v; if (s.cooling.fanMin > v) s.cooling.fanMin = v; break;
     case 'auxFan': s.cooling.auxFan = v; break;
-    case 'exhaustFan': s.cooling.exhaustFan = v; break;
+    // 0 = fan off, otherwise a fixed speed
+    case 'exhaustFan': s.cooling.exhaustFan = v; s.cooling.chamberFan = v > 0 ? 'fixed' : 'off'; break;
+    case 'chamberAutoTemp': s.cooling.chamberAutoTemp = v; break;
     case 'closeFanFirstLayers': s.cooling.closeFanFirstLayers = Math.round(v); break;
     case 'brimWidth': s.process.brimWidth = v; break;
     case 'infill': s.process.infill = v / 100; break;
@@ -49,7 +52,8 @@ export function defaultParams(s: SimSettings): ParamSpec[] {
   ];
   if (p.auxFan) out.push({ key: 'auxFan', label: 'Aux fan (%)', min: 0, max: 100, step: 10 });
   if (p.enclosed) {
-    out.push({ key: 'exhaustFan', label: 'Exhaust fan (%)', min: 0, max: 100, step: 10 });
+    if (s.cooling.chamberFan === 'auto') out.push({ key: 'chamberAutoTemp', label: 'Chamber auto-cooling at (°C)', min: 30, max: 60, step: 5 });
+    else out.push({ key: 'exhaustFan', label: 'Chamber fan (%, 0 = off)', min: 0, max: 100, step: 10 });
     out.push({ key: 'doorOpen', label: 'Door / lid open', min: 0, max: 1, step: 1, boolean: true });
   }
   if (p.chamberHeaterMax > 0) {

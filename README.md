@@ -31,6 +31,18 @@ WarpSim reads the system presets of your install plus your user presets (`user/<
 It resolves `inherits` / `include` the way the slicer does and lists your presets first. Picking a
 filament then sets temperatures, part / aux / exhaust fans, chamber temperature and the layer-time fan
 curve from that preset. A user machine preset can, for example, switch the aux fan off.
+
+The chamber / exhaust fan does not simply follow the filament's "exhaust fan speed during print"
+(70% in almost every Bambu profile, PLA included). The slicer only sends that speed when the printer
+has *Support air filtration* (of Bambu's printers, only the X1E) and the filament has *Activate air
+filtration*. Otherwise the printer's start g-code decides:
+- **H2C / H2D / H2S / H3C / X2D / P2S / P3C**: with the chamber heated to 40 °C or more, the fan is off
+  (air duct on heating / recirculation). Otherwise it runs auto-cooling, venting to hold about 40 °C
+  (about 50 °C for Bambu PETG-class filaments).
+- **X1 / X1C / P1S**: about 70% for PLA on a bed above 45 °C, otherwise off.
+
+WarpSim models this as *Off*, *Auto-cooling* (a thermostat) or *Fixed speed*, and shows why next to
+the setting (`chamberFanFor` in `src/io/bambu.ts`).
 The last read is cached per slicer in IndexedDB, and the last printer / filament / process choice is restored.
 
 OrcaSlicer 2.4+ keeps its system presets in one binary cache per vendor (`system/<Vendor>.opc`).
@@ -51,7 +63,8 @@ and strips g-code and other unused keys.
    part fan, aux fan and exhaust fan are applied to exposed faces. Fan speeds follow Bambu's logic:
    `close_fan_the_first_x_layers`, min/max interpolated between `slow_down_layer_time` and
    `fan_cooling_layer_time`, plus slow-down for short layers. The chamber temperature comes from bed
-   heat, door / lid, exhaust fan and an optional chamber heater.
+   heat, door / lid, the chamber fan (off, a fixed speed, or auto-cooling that vents only above its set
+   temperature) and an optional chamber heater.
 3. **Stress relaxation**: each voxel tracks how much of its thermal shrinkage below the stress-free
    temperature (≈ Tg) creep has relaxed away. The time constant collapses ~1 decade per 3.5 K below Tg
    (WLF-like). This is why a hot chamber or hot bed reduces warping: material near Tg forgets its stress.

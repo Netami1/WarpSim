@@ -1,7 +1,7 @@
 import presetData from '../data/bambu-presets.json';
 import { materialForType } from '../data/materials';
-import type { Calibration, PlateType, SimSettings } from '../sim/types';
-import { first, num, type FilamentPreset, type PresetSet } from './profiles';
+import type { Calibration, ChamberFanMode, PlateType, SimSettings } from '../sim/types';
+import { first, num, type FilamentPreset, type PresetSet, type PrinterPreset } from './profiles';
 
 export type { FilamentPreset, PrinterPreset, ProcessPreset, PresetSet } from './profiles';
 
@@ -61,12 +61,58 @@ export function plateTemp(f: FilamentPreset, plate: PlateType): number {
   return v && v > 0 ? v : (f.bed_textured_pei || f.bed_smooth_pei || 60);
 }
 
+// ---------------------------------------------------------------- chamber fan
+
+/** Bambu printers whose start G-code runs chamber "auto-cooling" (M142) or heating mode (M145). */
+const AUTOCOOL_MODELS = /^(H2C|H2D|H2D Pro|H2S|H3C|X2D|P2S|P3C)$/;
+const CLASSIC_MODELS = /^(X1|X1 Carbon|X1E|P1S|P1P)$/;
+
+export interface ChamberFan { chamberFan: ChamberFanMode; chamberAutoTemp: number; exhaustFan: number; why: string }
+const chamberFanParts = (c: ChamberFan) => ({ chamberFan: c.chamberFan, chamberAutoTemp: c.chamberAutoTemp, exhaustFan: c.exhaustFan });
+
+/**
+ * What the chamber / exhaust fan really does for this printer + filament. The filament's
+ * "during print exhaust fan speed" (70% in nearly every Bambu profile, PLA included) is only sent
+ * by Bambu Studio / OrcaSlicer when the printer supports air filtration (of Bambu's printers only
+ * the X1E) and the filament activates it. Otherwise the printer's start G-code decides:
+ * - H2C/H2D/H2S/H3C/X2D/P2S/P3C: with the chamber heated to 40 °C or more the air duct switches to
+ *   heating (recirculation) and the chamber fan stays off; otherwise "auto-cooling" vents to hold
+ *   the chamber near 40 °C (PLA/TPU, third-party PETG) or 50 °C (Bambu PETG and similar).
+ * - X1/X1C/X1E/P1S: the chamber fan runs (~70%) only for PLA on a bed above 45 °C, else it is off.
+ */
+export function chamberFanFor(
+  p: Pick<PrinterPreset, 'model' | 'enclosed' | 'airFiltration'>,
+  f: Pick<FilamentPreset, 'type' | 'vendor' | 'airFiltration' | 'exhaustFan' | 'vitrification'> | undefined,
+  chamberTarget: number, bed: number,
+): ChamberFan {
+  const off = (why: string): ChamberFan => ({ chamberFan: 'off', chamberAutoTemp: 40, exhaustFan: 0, why });
+  if (!p.enclosed) return off('Open-frame printer: there is no chamber to vent.');
+  if (p.airFiltration && (f?.airFiltration ?? 0) > 0) {
+    const v = f?.exhaustFan ?? 70;
+    return { chamberFan: v > 0 ? 'fixed' : 'off', chamberAutoTemp: 40, exhaustFan: v, why: `Air filtration is on for this filament and the printer supports it, so the slicer runs the exhaust fan at the filament’s ${v}%.` };
+  }
+  const type = f?.type ?? 'PLA';
+  if (AUTOCOOL_MODELS.test(p.model)) {
+    if (chamberTarget >= 40) return off(`With the chamber heated to ${chamberTarget} °C the printer switches its air duct to heating (recirculation): the chamber fan stays off.`);
+    const lowTemp = (f?.vitrification ?? (/^(PLA|TPU)/.test(type) ? 45 : 70)) <= 50;
+    const t = lowTemp || f?.vendor !== 'Bambu Lab' ? 40 : 50;
+    return { chamberFan: 'auto', chamberAutoTemp: t, exhaustFan: 0, why: `The printer’s start G-code turns on chamber auto-cooling: the fan vents only as needed to hold the chamber near ${t} °C.` };
+  }
+  if (CLASSIC_MODELS.test(p.model)) {
+    if (/^PLA/.test(type) && bed > 45) return { chamberFan: 'fixed', chamberAutoTemp: 40, exhaustFan: 70, why: 'For PLA on a bed above 45 °C the start G-code runs the chamber fan at 70% against heat creep.' };
+    return off('The start G-code leaves the chamber fan off for this filament (it runs only for PLA on a hot bed).');
+  }
+  return off('The slicer drives this fan only when the printer has “Support air filtration” and the filament “Activate air filtration”: neither applies here.');
+}
+
 export function buildSettings(printerId: string, filamentName: string, processName: string, plate: PlateType): SimSettings {
   const p = findPrinter(printerId) ?? LIB.printers[0];
   const f = findFilament(filamentName) ?? filamentsFor(p.id)[0];
   const pr = findProcess(processName) ?? processesFor(p.id)[0];
   const type = f?.type ?? 'PLA';
   const material = materialForType(type);
+  const bed = f ? plateTemp(f, plate) : 60;
+  const chamberTarget = p.chamberHeaterMax > 0 ? Math.min(f?.chamberTemp ?? 0, p.chamberHeaterMax) : 0;
   const avgSpeed = ((pr?.outerWallSpeed ?? 200) + (pr?.innerWallSpeed ?? 300) + (pr?.infillSpeed ?? 270)) / 3;
   const prone = /ABS|ASA|PC|PA|PP|HIPS|PPS|PPA|PE\b/i.test(type);
   return {
@@ -96,14 +142,14 @@ export function buildSettings(printerId: string, filamentName: string, processNa
       closeFanFirstLayers: f?.closeFanFirstLayers ?? 1,
       fullFanSpeedLayer: f?.fullFanSpeedLayer ?? 0,
       auxFan: p.auxFan ? (f?.auxFan ?? 0) : 0,
-      exhaustFan: p.enclosed ? (f?.exhaustFan ?? 0) : 0,
+      ...chamberFanParts(chamberFanFor(p, f, chamberTarget, bed)),
       doorOpen: false,
     },
     temps: {
       nozzle: f?.nozzleTemp ?? 220,
       nozzleFirst: f?.nozzleTempFirst ?? f?.nozzleTemp ?? 220,
-      bed: f ? plateTemp(f, plate) : 60,
-      chamberTarget: p.chamberHeaterMax > 0 ? Math.min(f?.chamberTemp ?? 0, p.chamberHeaterMax) : 0,
+      bed,
+      chamberTarget,
       room: 25,
     },
     bed: { plate, glue: false },
@@ -186,8 +232,17 @@ export function parseBambuConfig(cfg: Record<string, unknown>): ImportedConfig {
     set(num(cfg.close_fan_the_first_x_layers), (v) => (s.cooling.closeFanFirstLayers = v), 'no fan first layers');
     set(num(cfg.full_fan_speed_layer), (v) => (s.cooling.fullFanSpeedLayer = v), 'full fan layer');
     set(num(cfg.additional_cooling_fan_speed), (v) => (s.cooling.auxFan = s.printer.auxFan ? v : 0), 'aux fan');
-    set(num(cfg.during_print_exhaust_fan_speed), (v) => (s.cooling.exhaustFan = s.printer.enclosed ? v : 0), 'exhaust fan');
-    set(num(cfg.chamber_temperatures), (v) => (s.temps.chamberTarget = s.printer.chamberHeaterMax > 0 ? Math.min(v, s.printer.chamberHeaterMax) : 0), 'chamber temp');
+    set(num(cfg.chamber_temperatures ?? cfg.chamber_temperature), (v) => (s.temps.chamberTarget = s.printer.chamberHeaterMax > 0 ? Math.min(v, s.printer.chamberHeaterMax) : 0), 'chamber temp');
+    // the exhaust speed in the file only counts where the slicer would send it (see chamberFanFor)
+    const pr = findPrinter(s.printer.id);
+    if (pr) {
+      const vendor = first(cfg.filament_vendor);
+      Object.assign(s.cooling, chamberFanParts(chamberFanFor(pr, {
+        type: s.filamentType, vendor: vendor ? String(vendor) : undefined, airFiltration: num(cfg.activate_air_filtration),
+        exhaustFan: num(cfg.during_print_exhaust_fan_speed), vitrification: num(cfg.temperature_vitrification),
+      }, s.temps.chamberTarget, s.temps.bed)));
+      summary.push('chamber fan');
+    }
     set(num(cfg.filament_max_volumetric_speed), (v) => (s.process.maxVolSpeed = v), 'max volumetric speed');
     set(num(cfg.layer_height), (v) => (s.process.layerHeight = v), 'layer height');
     set(num(cfg.initial_layer_print_height), (v) => (s.process.firstLayerHeight = v), 'first layer height');

@@ -19,20 +19,34 @@ export interface ThermalResult {
 
 /** Air temperature inside the printer while printing. */
 export function chamberTemperature(s: SimSettings): number {
+  return chamberState(s).temp;
+}
+
+/**
+ * Steady chamber air temperature and how hard the chamber fan runs (0–1). An 'auto' fan is a
+ * thermostat: it only vents what is needed to hold the chamber at chamberAutoTemp.
+ */
+export function chamberState(s: SimSettings): { temp: number; fan: number } {
   const { printer, temps, cooling, calib } = s;
   const room = temps.room;
-  let t: number;
-  if (!printer.enclosed) {
-    t = room + 0.04 * (temps.bed - room);
-  } else {
-    const door = cooling.doorOpen ? 0.3 : 1;
-    const exhaust = 1 - 0.5 * (cooling.exhaustFan / 100);
-    t = room + calib.passiveChamberGain * (temps.bed - room) * door * exhaust;
+  if (!printer.enclosed) return { temp: room + 0.04 * (temps.bed - room), fan: 0 };
+  const door = cooling.doorOpen ? 0.3 : 1;
+  const passive = (fan: number) => room + calib.passiveChamberGain * (temps.bed - room) * door * (1 - 0.5 * fan);
+  let fan = cooling.chamberFan === 'fixed' ? cooling.exhaustFan / 100 : 0;
+  let t = passive(fan);
+  if (cooling.chamberFan === 'auto') {
+    const target = Math.max(room, cooling.chamberAutoTemp);
+    if (t > target) {
+      // the fan speed that brings the chamber down to the target, at most full speed
+      const need = 2 * (1 - (target - room) / Math.max(1e-6, t - room));
+      fan = Math.min(1, need);
+      t = Math.max(target, passive(fan));
+    }
   }
   if (printer.chamberHeaterMax > 0 && temps.chamberTarget > 0 && !cooling.doorOpen) {
     t = Math.max(t, Math.min(temps.chamberTarget, printer.chamberHeaterMax));
   }
-  return t;
+  return { temp: t, fan };
 }
 
 /** Bambu-style part-cooling fan speed for a layer (percent). */
@@ -171,7 +185,7 @@ export function runThermal(
   const cte = mat.cte;
   // open-frame printers see room drafts on every surface
   const hNat = (cal.hNatural + (s.printer.enclosed ? 0 : 8)) * hScale, hFan = cal.hFanMax * hScale, hAuxM = cal.hAuxMax * hScale;
-  const hExh = (s.printer.enclosed ? 4 * (s.cooling.exhaustFan / 100) : 0) * hScale;
+  const hExh = (s.printer.enclosed ? 4 * chamberState(s).fan : 0) * hScale;
   const decay = new Float64Array(nz + 1);
   for (let d = 0; d <= nz; d++) decay[d] = Math.exp(-(d * dz) / cal.fanDecayMm);
 

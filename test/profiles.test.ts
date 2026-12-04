@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildSettings, PRESETS, setLibrary } from '../src/io/bambu';
+import { buildSettings, chamberFanFor, findPrinter, PRESETS, setLibrary } from '../src/io/bambu';
 import { buildLocalLibrary, classifyPath, type RawFile } from '../src/io/profiles';
+import type { PlateType } from '../src/sim/types';
 
 const user = (kind: RawFile['kind'], data: Record<string, unknown>): RawFile => ({ kind, system: false, path: `user/1/${kind}/${data.name}.json`, data });
 
@@ -11,6 +12,27 @@ describe('Bambu Studio presets', () => {
     const f = PRESETS.filaments.find((x) => x.name === 'Generic ASA @BBL H3C 0.4 nozzle');
     expect(f?.printers).toContain('H3C');
     expect(f?.exhaustFan).toBeTypeOf('number');
+  });
+
+  it('derives the chamber fan the way the printers actually run it', () => {
+    const fan = (printer: string, filament: string, plate: PlateType = 'textured_pei') => {
+      expect(findPrinter(printer), printer).toBeTruthy();
+      const s = buildSettings(printer, filament, '', plate);
+      return { mode: s.cooling.chamberFan, auto: s.cooling.chamberAutoTemp, pct: s.cooling.exhaustFan, chamber: s.temps.chamberTarget };
+    };
+    // the profile's 70% exhaust speed is only sent where the printer supports air filtration (X1E)
+    expect(PRESETS.filaments.find((f) => f.name === 'Bambu ABS @BBL X1C')?.exhaustFan).toBe(70);
+    expect(fan('X1 Carbon', 'Bambu ABS @BBL X1C').mode).toBe('off');
+    expect(fan('P1S', 'Bambu ASA @BBL X1C 0.4 nozzle').mode).toBe('off');
+    expect(fan('X1E', 'Bambu ABS @BBL X1E')).toMatchObject({ mode: 'fixed', pct: 70 });
+    expect(fan('X1 Carbon', 'Bambu PLA Basic @BBL X1C')).toMatchObject({ mode: 'fixed', pct: 70 });
+    expect(fan('H2D', 'Bambu ABS @BBL H2D').mode).toBe('off');
+    expect(fan('H2D', 'Bambu PLA Basic @BBL H2D')).toMatchObject({ mode: 'auto', auto: 40 });
+    expect(fan('H3C', 'Generic ASA @BBL H3C 0.4 nozzle').mode).toBe('off');
+    expect(fan('A1', 'Bambu PLA Basic @BBL A1').mode).toBe('off');
+    // an unheated H2D with ABS would fall back to auto-cooling
+    const h2d = findPrinter('H2D')!;
+    expect(chamberFanFor(h2d, { type: 'ABS', vendor: 'Bambu Lab', airFiltration: 1, exhaustFan: 70, vitrification: 100 }, 0, 90)).toMatchObject({ chamberFan: 'auto', chamberAutoTemp: 50 });
   });
 
   it('classifies preset paths', () => {
@@ -35,7 +57,7 @@ describe('Bambu Studio presets', () => {
       const s = buildSettings('Bambu Lab H2D 0.4 nozzle - No aux', 'My ABS hotter', 'Thick walls', 'textured_pei');
       expect(s.printer.auxFan).toBe(false);
       expect(s.cooling.auxFan).toBe(0);
-      expect(s.cooling.exhaustFan).toBe(0);
+      expect(s.cooling.chamberFan).toBe('off'); // ABS on an H2D: heated chamber, air duct on recirculation
       expect(s.cooling.fanMax).toBe(15);
       expect(s.temps.nozzle).toBe(275);
       expect(s.filamentType).toBe('ABS');

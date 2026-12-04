@@ -1,12 +1,12 @@
 import { MATERIAL_FAMILIES, materialForType } from './data/materials';
-import { buildSettings, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
+import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
 import type { LocalLibrary } from './io/profiles';
 import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
 import { buildLibrary, canPickFolder, forget, permission, pickFolder, recall, remember, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, placeOnBed } from './io/loadMesh';
 import { SAMPLES } from './io/samples';
 import { defaultParams, setParam } from './sim/optimize';
-import type { Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
+import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
 import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 
@@ -667,7 +667,7 @@ function renderSidebar() {
     { label: 'Process', kind: 'select', rebuild: true, options: processOptions(procs), get: () => st.processName, set: (v: string) => { st.processName = v; rebuildSettings(); }, hint: presetHint(LIB.processes.find((p) => p.name === st.processName)) },
     {
       label: 'Build plate', kind: 'select', rebuild: true, options: PLATES.map((p) => ({ value: p.id, label: p.label })), get: () => st.plate,
-      set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = findFilament(st.filamentName); if (f) s.temps.bed = plateTemp(f, v); saveSelection(); },
+      set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = findFilament(st.filamentName); if (f) followPrinterFan(() => { s.temps.bed = plateTemp(f, v); }); saveSelection(); },
       hint: plateHint(),
     },
     { label: 'Glue stick', kind: 'check', get: () => s.bed.glue, set: (v: boolean) => { s.bed.glue = v; } },
@@ -677,8 +677,8 @@ function renderSidebar() {
   // Temperatures
   sb.appendChild(section('Temperatures', [
     { label: 'Nozzle (°C)', kind: 'number', min: 150, max: 350, step: 5, get: () => s.temps.nozzle, set: (v) => { s.temps.nozzle = v; } },
-    { label: 'Bed (°C)', kind: 'number', min: 0, max: 130, step: 5, get: () => s.temps.bed, set: (v) => { s.temps.bed = v; } },
-    { label: 'Chamber heater (°C, 0 = off)', kind: 'number', min: 0, max: s.printer.chamberHeaterMax, step: 5, get: () => s.temps.chamberTarget, set: (v) => { s.temps.chamberTarget = v; }, show: s.printer.chamberHeaterMax > 0 },
+    { label: 'Bed (°C)', kind: 'number', min: 0, max: 130, step: 5, rebuild: true, get: () => s.temps.bed, set: (v) => followPrinterFan(() => { s.temps.bed = v; }) },
+    { label: 'Chamber heater (°C, 0 = off)', kind: 'number', min: 0, max: s.printer.chamberHeaterMax, step: 5, rebuild: true, get: () => s.temps.chamberTarget, set: (v) => followPrinterFan(() => { s.temps.chamberTarget = v; }), show: s.printer.chamberHeaterMax > 0 },
     { label: 'Room (°C)', kind: 'number', min: 5, max: 45, step: 1, get: () => s.temps.room, set: (v) => { s.temps.room = v; } },
   ]));
 
@@ -690,8 +690,16 @@ function renderSidebar() {
     { label: 'Slow down / max fan below (s)', kind: 'number', min: 0, max: 60, step: 1, get: () => s.cooling.slowDownLayerTime, set: (v) => { s.cooling.slowDownLayerTime = v; } },
     { label: 'No fan for first layers', kind: 'number', min: 0, max: 20, step: 1, get: () => s.cooling.closeFanFirstLayers, set: (v) => { s.cooling.closeFanFirstLayers = Math.round(v); } },
     { label: 'Aux (side) fan (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.auxFan, set: (v) => { s.cooling.auxFan = v; }, show: s.printer.auxFan },
-    { label: 'Enclosed printer', kind: 'check', rebuild: true, get: () => s.printer.enclosed, set: (v: boolean) => { s.printer.enclosed = v; if (!v) { s.cooling.exhaustFan = 0; s.cooling.doorOpen = false; } }, hint: /^Bambu Lab /.test(s.printer.name) ? undefined : 'Slicer profiles do not say whether a printer is enclosed; check this matches yours.' },
-    { label: 'Exhaust / chamber fan (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.exhaustFan, set: (v) => { s.cooling.exhaustFan = v; }, show: s.printer.enclosed },
+    { label: 'Enclosed printer', kind: 'check', rebuild: true, get: () => s.printer.enclosed, set: (v: boolean) => followPrinterFan(() => { s.printer.enclosed = v; if (!v) s.cooling.doorOpen = false; }), hint: /^Bambu Lab /.test(s.printer.name) ? undefined : 'Slicer profiles do not say whether a printer is enclosed; check this matches yours.' },
+    {
+      label: 'Chamber / exhaust fan', kind: 'select', rebuild: true, show: s.printer.enclosed,
+      options: [{ value: 'off', label: 'Off' }, { value: 'auto', label: 'Auto-cooling (vents to hold a temperature)' }, { value: 'fixed', label: 'Fixed speed' }],
+      get: () => s.cooling.chamberFan,
+      set: (v: ChamberFanMode) => { s.cooling.chamberFan = v; if (v === 'fixed' && !(s.cooling.exhaustFan > 0)) s.cooling.exhaustFan = 70; },
+      hint: chamberFanHint(),
+    },
+    { label: 'Auto-cooling holds chamber at (°C)', kind: 'number', min: 25, max: 65, step: 5, get: () => s.cooling.chamberAutoTemp, set: (v) => { s.cooling.chamberAutoTemp = v; }, show: s.printer.enclosed && s.cooling.chamberFan === 'auto' },
+    { label: 'Chamber fan speed (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.exhaustFan, set: (v) => { s.cooling.exhaustFan = v; }, show: s.printer.enclosed && s.cooling.chamberFan === 'fixed' },
     { label: 'Door / lid open', kind: 'check', get: () => s.cooling.doorOpen, set: (v) => { s.cooling.doorOpen = v; }, show: s.printer.enclosed },
   ]));
 
@@ -722,6 +730,29 @@ function renderSidebar() {
   ], false, `<div class="file-row"><button id="btn-cal-reset" class="link">Reset calibration</button></div>`));
   ($('btn-cal-reset') as HTMLButtonElement).onclick = () => { s.calib = { ...DEFAULT_CALIBRATION }; s.material = materialForType(s.filamentType); renderSidebar(); markStale(); };
   sb.scrollTop = scroll;
+}
+
+/** What the printer itself does with the chamber fan for the current printer, filament and temperatures. */
+function printerFan() {
+  const s = st.settings;
+  const p = findPrinter(st.printerId);
+  const f = findFilament(st.filamentName) ?? { type: s.filamentType, vendor: undefined, airFiltration: 0, exhaustFan: 0, vitrification: undefined };
+  return chamberFanFor({ model: p?.model ?? '', enclosed: s.printer.enclosed, airFiltration: p?.airFiltration }, f, s.temps.chamberTarget, s.temps.bed);
+}
+const sameFan = (a: Pick<SimSettings['cooling'], 'chamberFan' | 'chamberAutoTemp' | 'exhaustFan'>, b: typeof a) =>
+  a.chamberFan === b.chamberFan && (a.chamberFan !== 'auto' || a.chamberAutoTemp === b.chamberAutoTemp) && (a.chamberFan !== 'fixed' || a.exhaustFan === b.exhaustFan);
+/** Applies a change; if the chamber fan was on the printer's own behaviour, it follows the printer's new behaviour. */
+function followPrinterFan(change: () => void) {
+  const c = st.settings.cooling;
+  const was = sameFan(c, printerFan());
+  change();
+  if (was) { const d = printerFan(); c.chamberFan = d.chamberFan; c.chamberAutoTemp = d.chamberAutoTemp; c.exhaustFan = d.exhaustFan; }
+}
+function chamberFanHint() {
+  const d = printerFan();
+  if (sameFan(st.settings.cooling, d)) return d.why;
+  const what = d.chamberFan === 'off' ? 'off' : d.chamberFan === 'auto' ? `auto-cooling at ${d.chamberAutoTemp} °C` : `${d.exhaustFan}%`;
+  return `Changed from what the printer does (${what}): ${d.why}`;
 }
 
 function plateHint() {
@@ -809,7 +840,7 @@ function renderTabs() {
   }
 }
 
-const UNITS: Record<string, string> = { bedTemp: ' °C', chamberTarget: ' °C', fanMin: '%', fanMax: '%', auxFan: '%', exhaustFan: '%', closeFanFirstLayers: '', brimWidth: ' mm', infill: '%', doorOpen: 'bool', glue: 'bool' };
+const UNITS: Record<string, string> = { bedTemp: ' °C', chamberTarget: ' °C', fanMin: '%', fanMax: '%', auxFan: '%', exhaustFan: '%', chamberAutoTemp: ' °C', closeFanFirstLayers: '', brimWidth: ' mm', infill: '%', doorOpen: 'bool', glue: 'bool' };
 
 function paramPicker(title: string) {
   const d = document.createElement('div');
@@ -861,7 +892,8 @@ function advice(r: SimResult): string[] {
     if (s.printer.chamberHeaterMax > 0 && s.temps.chamberTarget < Math.min(s.printer.chamberHeaterMax, s.material.maxChamber)) ideas.push('raise the chamber heater');
     if (s.printer.enclosed && s.cooling.doorOpen) ideas.push('close the door');
     if (s.cooling.auxFan > 0) ideas.push('turn the aux fan down');
-    if (s.printer.enclosed && s.cooling.exhaustFan > 30) ideas.push('lower the exhaust fan');
+    if (s.printer.enclosed && s.cooling.chamberFan === 'fixed' && s.cooling.exhaustFan > 30) ideas.push('turn the chamber fan down');
+    if (s.printer.enclosed && s.cooling.chamberFan === 'auto' && s.temps.chamberTarget === 0) ideas.push('raise the auto-cooling temperature');
     if (s.process.brimWidth < 5) ideas.push('add a brim');
     if (!s.bed.glue) ideas.push('use glue stick');
     if (ideas.length) out.push(`Things that usually help here: ${ideas.join(', ')}. Run <b>Sensitivity</b> to see which matters most for this part.`);

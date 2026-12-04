@@ -65,6 +65,8 @@ export interface ProcessSettings {
   maxVolSpeed: number;
 }
 
+export type ChamberFanMode = 'off' | 'auto' | 'fixed';
+
 export interface CoolingSettings {
   fanMin: number; // %
   fanMax: number; // %
@@ -74,7 +76,13 @@ export interface CoolingSettings {
   closeFanFirstLayers: number;
   fullFanSpeedLayer: number;
   auxFan: number; // %
-  exhaustFan: number; // %
+  /**
+   * What the chamber / exhaust fan does during the print, as the printer's firmware runs it:
+   * off (heat stays in), auto (vents to hold the chamber near chamberAutoTemp) or a fixed speed.
+   */
+  chamberFan: ChamberFanMode;
+  chamberAutoTemp: number; // °C, for 'auto'
+  exhaustFan: number; // %, for 'fixed'
   doorOpen: boolean;
 }
 
@@ -189,7 +197,7 @@ export interface SimResult {
 
 export type ParamKey =
   | 'bedTemp' | 'chamberTarget' | 'doorOpen' | 'fanMin' | 'fanMax' | 'auxFan'
-  | 'exhaustFan' | 'closeFanFirstLayers' | 'brimWidth' | 'infill' | 'glue';
+  | 'exhaustFan' | 'chamberAutoTemp' | 'closeFanFirstLayers' | 'brimWidth' | 'infill' | 'glue';
 
 export interface ParamSpec {
   key: ParamKey;

@@ -28,6 +28,8 @@ export interface FilamentPreset {
   bed_smooth_pei?: number; bed_textured_pei?: number; bed_cool?: number; bed_engineering?: number; bed_supertack?: number;
   fanMin?: number; fanMax?: number; fanCoolingLayerTime?: number; slowDownLayerTime?: number; slowDownMinSpeed?: number;
   slowDownEnabled?: number; closeFanFirstLayers?: number; fullFanSpeedLayer?: number; auxFan?: number;
+  /** activate_air_filtration: Bambu Studio applies exhaustFan only when this is on and the printer supports air filtration */
+  airFiltration?: number;
   chamberTemp?: number; exhaustFan?: number; maxVolSpeed?: number; density?: number; vitrification?: number; overhangFan?: number;
 }
 export interface ProcessPreset {
@@ -40,6 +42,8 @@ export interface ProcessPreset {
 export interface PrinterPreset extends PrinterSpec {
   /** printer model id the filament/process compatibility is keyed on (e.g. "H2D", "Voron 0.1") */
   model: string;
+  /** support_air_filtration (only the X1E among Bambu printers) */
+  airFiltration?: boolean;
   profileName: string; defaultProcess: string; defaultFilament: string;
   source?: PresetSource; inherits?: string;
 }
@@ -82,7 +86,7 @@ const FKEYS: Record<string, keyof FilamentPreset> = {
   slow_down_for_layer_cooling: 'slowDownEnabled', close_fan_the_first_x_layers: 'closeFanFirstLayers',
   full_fan_speed_layer: 'fullFanSpeedLayer', additional_cooling_fan_speed: 'auxFan',
   chamber_temperatures: 'chamberTemp', chamber_temperature: 'chamberTemp', // Bambu Studio | OrcaSlicer
-  during_print_exhaust_fan_speed: 'exhaustFan',
+  during_print_exhaust_fan_speed: 'exhaustFan', activate_air_filtration: 'airFiltration',
   filament_max_volumetric_speed: 'maxVolSpeed', filament_density: 'density',
   temperature_vitrification: 'vitrification', overhang_fan_speed: 'overhangFan',
 };
@@ -126,6 +130,7 @@ export function printerFields(model: string, r: Raw): Partial<PrinterPreset> {
   const h = num(r.printable_height);
   if (h !== undefined) o.height = h;
   if (r.auxiliary_fan !== undefined) o.auxFan = first(r.auxiliary_fan) === '1';
+  if (r.support_air_filtration !== undefined) o.airFiltration = first(r.support_air_filtration) === '1';
   if (r.fan_direction !== undefined) o.fanDirection = String(first(r.fan_direction)) as PrinterSpec['fanDirection'];
   if (r.support_chamber_temp_control !== undefined) o.chamberHeaterMax = first(r.support_chamber_temp_control) === '1' ? (CHAMBER_MAX[model] ?? 60) : 0;
   if (r.default_print_profile) o.defaultProcess = String(first(r.default_print_profile));
@@ -269,7 +274,7 @@ export function enterPresetDir(name: string, depth: number, parents: string[]) {
 const KEEP = new Set([
   'name', 'inherits', 'include', 'instantiation', 'compatible_printers', 'printer_model', 'printer_variant', 'nozzle_diameter',
   'filament_type', 'filament_vendor', 'printable_area', 'printable_height', 'auxiliary_fan', 'fan_direction',
-  'support_chamber_temp_control', 'default_print_profile', 'default_filament_profile', 'brim_type', VENDOR,
+  'support_chamber_temp_control', 'support_air_filtration', 'default_print_profile', 'default_filament_profile', 'brim_type', VENDOR,
   ...Object.keys(FKEYS), ...Object.keys(PKEYS),
 ]);
 export function slimRaw(d: Raw): Raw {

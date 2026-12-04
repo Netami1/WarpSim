@@ -44,7 +44,10 @@ describe('OrcaSlicer presets end to end', () => {
     try {
       const s = buildSettings(voron.id, asa.name, '0.20mm Standard @Voron', 'textured_pei');
       expect(s.filamentType).toBe('ASA');
-      expect(s.cooling.exhaustFan).toBe(100);
+      // Orca sends the filament's exhaust speed only to printers with "support air filtration"
+      console.log('voron air filtration', voron.airFiltration, 'asa activate', asa.airFiltration, '->', s.cooling.chamberFan, s.cooling.exhaustFan);
+      if (voron.airFiltration && (asa.airFiltration ?? 0) > 0) expect(s.cooling).toMatchObject({ chamberFan: 'fixed', exhaustFan: 100 });
+      else expect(s.cooling.chamberFan).toBe('off');
     } finally { setLibrary(null); }
   });
 });
