@@ -23,7 +23,10 @@ const sess = new WarpSession(plate);
 
 const base = () => {
   const s = buildSettings('H2D', 'Bambu ASA @BBL H2D 0.4 nozzle', '0.20mm Standard @BBL H2D', 'textured_pei');
-  s.process.brimWidth = 0; // every run: no brim
+  s.process.brimWidth = 0; // every run: no brim (auto brim adds none to these pieces)
+  // the process the plates printed with ("0.20mm Standard @BBL H2D - Copy"): 10% gyroid, 5 bottom layers
+  s.process.infill = 0.10;
+  s.process.bottomLayers = 5;
   s.resolution = 'normal';
   return s;
 };
