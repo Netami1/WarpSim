@@ -33,6 +33,7 @@ scan of the same piece would show how much.
 |---|---|---|---|---|---|
 | Run 1 block | 0.16 mm (σ 0.035, mostly texture) | +0.03 mm, at the noise | 0.08 mm lower in the middle than the -X end, 0.03 at the +X end; height 29.86-29.98 | 0.31 / +0.25 mm (0.18 without build steps) | Warp_test_1/run1_block.scanruler |
 | Run 1 bar | 0.58 mm | **-0.53 mm: arched, ends down**; smooth and even end to end, peak near the middle, no twist | rib top the same shape (-0.47 mm), so the bar is 7.9 mm thick all along | 0.23 / +0.17 mm (ends up) | Warp_test_1_bar/run1_bar.scanruler |
+| Run 2 block | 0.21 mm (σ 0.047) | **+0.11 mm, ends up**, even at both ends | flat (ends +0.03 against the middle): the block is about 0.1 mm thinner at the ends, so the bottom curled while printing and the layers above were laid level on it | 0.47 / +0.37 mm (0.33 mm lift on the bed, about 70% let go) | Warp_test_2_block/run2_block.scanruler |
 
 Run 1 block: flat to within the scan's noise. WarpSim over-predicted it by about 0.2 mm, as the paper check
 suggested ("flatter than the bar").
@@ -44,3 +45,6 @@ there and then shrank about 75 °C to room, while the upper layers settled near 
 40 °C. The bottom ends up shorter, which arches the bar. The 30 mm block is too stiff to show the same thing.
 WarpSim's removal step has this mechanism (creep relaxation by layer), but in the wrong balance for the bar. Runs
 3 and 4 (bed 90 and 85) test it: if this is the cause, their bars arch less.
+
+Run 2 block: the right shape and the right cause (it nearly came off, as predicted, and the curl from printing
+stayed in the bottom), but a third of the predicted size: ends +0.11 mm against +0.37.
