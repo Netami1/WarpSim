@@ -81,6 +81,6 @@ chamber only -0.92) is the second check.
 Run 3 block: ends up +0.37 mm, within 0.05 mm of WarpSim's +0.32. That's three times run 2's +0.11, with the bed
 10 °C cooler. As in run 2, the top is flat and the ends are thinner, so the curl happened during printing and the
 layers above were laid level on it. The end with the number (+X on the plate) curled more, 0.45 against 0.29 mm:
-the same side as the bar's worse lift in run 2, away from the aux fan. So the block isn't over-predicted
+if +X is the right of the plate, that's the same side as the bar's worse lift in run 2, away from the aux fan. So the block isn't over-predicted
 everywhere: run 1 (bed 100, chamber 65) and run 2 (bed 100, chamber 48) came out far smaller than predicted, run 3
 (bed 90) about right. The model seems to under-rate how much the hotter bed holds the bottom down.
