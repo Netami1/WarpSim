@@ -42,6 +42,7 @@ scan of the same piece would show how much.
 | Run 2 bar | 0.89 mm | **-0.83 mm: arched, ends down**, the same at both ends (-0.54 / -0.55), no twist | rib top the same shape (-0.77 mm); 7.9-8.0 mm thick all along, so the whole bar bent | 0.22 / +0.14 mm (ends up) | Warp_test_2_bar/run2_bar.scanruler |
 | Run 3 bar | 0.86 mm | **-0.73 mm: arched, ends down**, the same at both ends (-0.73 / -0.74 against the middle), no twist | rib top the same shape (-0.73 mm); 8.0 mm thick at the ends and the middle, so the whole bar bent | 0.47 / +0.32 mm (ends up); rule -0.70, chamber only -0.88 | Warp_test_3_bar/run3_bar.scanruler |
 | Run 3 block | 0.59 mm (σ 0.09 on the plane fit) | **+0.37 mm, ends up**; the number end +0.45, the other +0.29 | flat (ends +0.03 against the middle): the block is 0.3-0.4 mm thinner at the ends, so the bottom curled while printing, as in run 2 | 0.41 / +0.32 mm (0.28 mm lift on the bed, about 85% let go) | Warp_test_3_block/run3_block.scanruler |
+| Run 4 bar | 0.64 mm | **-0.52 mm: arched, ends down**, -0.49 / -0.54 at the two ends, no twist | rib top -0.58 mm; 7.9-8.0 mm thick all along, so the whole bar bent | 0.79 / +0.61 mm (ends up, re-predicted for 25.6 °C); rule -0.65, chamber only -0.92 | Warp_test_4_bar/run4_bar.scanruler |
 
 Run 1 block: flat to within the scan's noise. WarpSim over-predicted it by about 0.2 mm, as the paper check
 suggested ("flatter than the bar").
@@ -89,3 +90,18 @@ layers above were laid level on it. The end with the number (+X on the plate) cu
 if +X is the right of the plate, that's the same side as the bar's worse lift in run 2, away from the aux fan. So the block isn't over-predicted
 everywhere: run 1 (bed 100, chamber 65) and run 2 (bed 100, chamber 48) came out far smaller than predicted, run 3
 (bed 90) about right. The model seems to under-rate how much the hotter bed holds the bottom down.
+
+Run 4 bar: arched -0.52 mm (-0.58 on the rib top), 0.13 mm short of the bed-minus-chamber rule's -0.65 and 0.40
+from the chamber-only rule's -0.92. Both lower-bed bars sided with the bed rule, so the bed term is settled. Run 4
+arched less than the rule (0.012 mm per °C if the chamber really ended at 43 °C; it wasn't read), so runs 3 and 4,
+3 °C apart on the rule, came out 0.21 mm apart: that is about the run-to-run scatter. Fitted through all four bars
+(through zero): 0.0151 mm per °C × (bed − chamber at end), each bar within 0.11 mm.
+
+| Bar | Bed − chamber | Measured | Rule at 0.0151 |
+|---|---|---|---|
+| Run 1 | 35 °C | -0.53 mm | -0.53 mm |
+| Run 2 | 52 °C | -0.83 mm | -0.79 mm |
+| Run 3 | 45 °C | -0.73 mm | -0.68 mm |
+| Run 4 | 42 °C (chamber assumed) | -0.52 mm | -0.63 mm |
+
+WarpSim predicted ends up on all four bars (+0.14 to +0.61 mm); the bars all arched the other way.
