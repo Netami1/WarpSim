@@ -1,4 +1,4 @@
-import { assemble, bottomFaceStrain, buildFEModel, solveFree, solveOnBed, type FEModel } from './mechanics';
+import { assemble, bottomFaceStrain, buildFEModel, elemPlaneStrain, solveFree, solveOnBed, type FEModel } from './mechanics';
 import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
 import { partBrims, type PartBrim } from './autobrim';
 import type { MeshData, Metrics, SimResult, SimSettings } from './types';
@@ -105,6 +105,62 @@ export class WarpSession {
     const stages = pickStages(th.snapshots, vm.grid.nz, dz, cal.buildStep > 0 ? cal.buildStep : 10, full ? 32 : 8);
     let uPrev: Float64Array | null = null, bornTo = -1;
     const Es = new Float64Array(n0), eigS = new Float64Array(n0), planeS = new Float64Array(3 * n0);
+    // --- creep (Maxwell): over each step the in-plane stress in every printed voxel relaxes at a rate
+    // set by its temperature over that time (from the thermal snapshots); what relaxes becomes part of
+    // its stress-free in-plane state. Each step solves, then relaxes the voxels at that solution
+    // (backward in time, so it stays stable). Meanwhile the warm first layer gives way in shear: the
+    // build steps hold the part down but let it slide (bondShear); the end-of-print check that
+    // follows uses the bond as it grips when fresh, the worst case for peeling.
+    const creep = new Float64Array(3 * n0);
+    const tauC0 = mat.relaxTau0 * cal.creepScale;
+    const decK = cal.creepDecadeK > 0 ? cal.creepDecadeK : mat.relaxDecadeK;
+    const creepOn = tauC0 > 0;
+    let tCreep = 0, snapAt = 0;
+    const dose = new Float64Array(n0);
+    const eps3 = new Float64Array(3);
+    /** Σ dt/τ(T) per printed voxel over (tCreep, tEnd]. */
+    const doseTo = (tEnd: number) => {
+      dose.fill(0);
+      let tLast = tCreep;
+      const add = (t: number, temp: Float32Array) => {
+        const dt = Math.min(t, tEnd) - tLast;
+        if (dt <= 0) return;
+        for (let v = 0; v < n0; v++) {
+          const T = temp[v];
+          if (!(T === T) || vk[v] > bornTo) continue;
+          dose[v] += dt / (T >= Ts ? 0.2 * tauC0 : tauC0 * Math.pow(10, (Ts - T) / decK));
+        }
+        tLast = Math.min(t, tEnd);
+      };
+      while (snapAt < th.snapshots.length && th.snapshots[snapAt].t <= tEnd) { add(th.snapshots[snapAt].t, th.snapshots[snapAt].temp); snapAt++; }
+      if (tLast < tEnd) add(tEnd, snapAt < th.snapshots.length ? th.snapshots[snapAt].temp : th.tempEnd);
+      tCreep = tEnd;
+    };
+    /** Relax each voxel's in-plane stress by this step's dose, at solution u. */
+    const relax = (u: Float64Array) => {
+      for (let v = 0; v < n0; v++) {
+        if (vk[v] > bornTo || dose[v] <= 0) continue;
+        elemPlaneStrain(fe, u, v, dx, eps3, 0);
+        const f = 1 - Math.exp(-dose[v]);
+        creep[3 * v] += f * (eps3[0] - eigS[v] - planeS[3 * v]);
+        creep[3 * v + 1] += f * (eps3[1] - eigS[v] - planeS[3 * v + 1]);
+        creep[3 * v + 2] += f * (eps3[2] - planeS[3 * v + 2]);
+      }
+    };
+    const setState = (upTo: number, temp: Float32Array, relaxedNow: Float32Array) => {
+      for (let v = 0; v < n0; v++) {
+        if (vk[v] <= upTo) {
+          const T = temp[v];
+          Es[v] = mat.E * fill[v] * soften(T);
+          eigS[v] = cal.shrinkScale * (mat.cte * (Math.min(T, Ts) - Ts) - relaxedNow[v]);
+          planeS[3 * v] = birth[3 * v] + creep[3 * v]; planeS[3 * v + 1] = birth[3 * v + 1] + creep[3 * v + 1]; planeS[3 * v + 2] = birth[3 * v + 2] + creep[3 * v + 2];
+        } else {
+          // not printed yet: a near-weightless placeholder that just follows the surface below
+          Es[v] = 1e-3 * mat.E * fill[v];
+          eigS[v] = 0; planeS[3 * v] = planeS[3 * v + 1] = planeS[3 * v + 2] = 0;
+        }
+      }
+    };
     for (let si = 0; si < stages.length; si++) {
       const snap = stages[si];
       progress?.('Warp on the bed', at(SPAN.onBed, (0.5 * si) / Math.max(1, stages.length)));
@@ -113,22 +169,41 @@ export class WarpSession {
         if (uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
       }
       bornTo = snap.slab;
-      for (let v = 0; v < n0; v++) {
-        if (vk[v] <= snap.slab) {
-          const T = snap.temp[v];
-          Es[v] = mat.E * fill[v] * soften(T);
-          eigS[v] = cal.shrinkScale * (mat.cte * (Math.min(T, Ts) - Ts) - snap.relaxed[v]);
-          planeS[3 * v] = birth[3 * v]; planeS[3 * v + 1] = birth[3 * v + 1]; planeS[3 * v + 2] = birth[3 * v + 2];
-        } else {
-          // not printed yet: a near-weightless placeholder that just follows the surface below
-          Es[v] = 1e-3 * mat.E * fill[v];
-          eigS[v] = 0; planeS[3 * v] = planeS[3 * v + 1] = planeS[3 * v + 2] = 0;
+      setState(snap.slab, snap.temp, snap.relaxed);
+      if (creepOn) doseTo(snap.t);
+      const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
+      uPrev = solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, uPrev ?? undefined, 1e-4, cal.bondShear).u;
+      if (creepOn) relax(uPrev);
+    }
+    for (let v = 0; v < n0; v++) if (vk[v] > bornTo && uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
+    if (creepOn) {
+      // the rest of the print, to its end (the whole print, for a part lower than one build step)
+      bornTo = vm.grid.nz;
+      setState(bornTo, th.tempEnd, th.relaxedStrain);
+      doseTo(th.printTime);
+      const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
+      relax(solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, uPrev ?? undefined, 1e-4, cal.bondShear).u);
+    }
+    // what crept is part of each voxel's stress-free in-plane state from here on, like its birth strain
+    const birthEnd = birth.slice();
+    for (let i = 0; i < 3 * n0; i++) birthEnd[i] += creep[i];
+    if (creepOn) {
+      // the cool-down on the plate before removal: the part still slides on the bed and creeps
+      setState(bornTo, th.tempRemoval, th.relaxedRemoval);
+      dose.fill(0);
+      let tLast = 0;
+      for (const c of th.cool) {
+        const dt = c.t - tLast; tLast = c.t;
+        for (let v = 0; v < n0; v++) {
+          const T = c.temp[v];
+          if (T === T) dose[v] += dt / (T >= Ts ? 0.2 * tauC0 : tauC0 * Math.pow(10, (Ts - T) / decK));
         }
       }
       const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
-      uPrev = solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, uPrev ?? undefined, 1e-4).u;
+      relax(solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, uPrev ?? undefined, 1e-4, cal.bondShear).u);
     }
-    for (let v = 0; v < n0; v++) if (vk[v] > bornTo && uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
+    // birth: the stress-free in-plane state when the part comes off; birthEnd: at the end of the print
+    for (let i = 0; i < 3 * n0; i++) birth[i] += creep[i];
     lap('build');
 
     // --- eigenstrains and stiffness at the end of the print, and after removal at room temperature
@@ -142,10 +217,10 @@ export class WarpSession {
       Eoff[v] = mat.E * fill[v];
       const thermal = mat.cte * (Math.min(T, Ts) - Ts);
       eigOn[v] = cal.shrinkScale * (thermal - th.relaxedStrain[v]);
-      eigOff[v] = cal.shrinkScale * (mat.cte * (s.temps.room - Ts) - th.relaxedStrain[v]);
-      strainOnBed[v] = eigOn[v] + 0.5 * (birth[3 * v] + birth[3 * v + 1]);
+      eigOff[v] = cal.shrinkScale * (mat.cte * (s.temps.room - Ts) - th.relaxedRemoval[v]);
+      strainOnBed[v] = eigOn[v] + 0.5 * (birthEnd[3 * v] + birthEnd[3 * v + 1]);
       const full = mat.cte * (s.temps.room - Ts);
-      relaxed[v] = full < 0 ? Math.min(1, Math.max(0, th.relaxedStrain[v] / full)) : 0;
+      relaxed[v] = full < 0 ? Math.min(1, Math.max(0, th.relaxedRemoval[v] / full)) : 0;
       wsum += Eoff[v]; meanOff += Eoff[v] * eigOff[v];
       meanXX += Eoff[v] * birth[3 * v]; meanYY += Eoff[v] * birth[3 * v + 1];
     }
@@ -155,10 +230,10 @@ export class WarpSession {
     for (let v = 0; v < n; v++) { eigOff[v] -= meanOff; birthOff[3 * v] -= meanXX; birthOff[3 * v + 1] -= meanYY; }
 
     progress?.('Warp on the bed', at(SPAN.onBed, 0.5));
-    const on = assemble(fe, dx, dz, mat.poisson, Eon, eigOn, birth);
+    const on = assemble(fe, dx, dz, mat.poisson, Eon, eigOn, birthEnd);
     lap('assemble');
     const rounds = full ? 8 : 1;
-    const bed = solveOnBed(fe, on.A, on.load, capacity, kBond, rounds, (f) => progress?.('Warp on the bed', at(SPAN.onBed, 0.55 + 0.45 * f)));
+    const bed = solveOnBed(fe, on.A, on.load, capacity, kBond, rounds, (f) => progress?.('Warp on the bed', at(SPAN.onBed, 0.55 + 0.45 * f)), undefined, 1e-5);
     lap('solveOnBed');
 
     progress?.('Warp after removal', at(SPAN.free, 0));

@@ -45,6 +45,9 @@ export const DEFAULT_CALIBRATION: Calibration = {
   adhesionScale: 1,
   shrinkScale: 1,
   relaxScale: 1,
+  creepScale: 5,
+  creepDecadeK: 30,
+  bondShear: 1e-6,
 };
 
 const modelOf = (printerId: string) => findPrinter(printerId)?.model ?? printerId;

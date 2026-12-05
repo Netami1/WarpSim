@@ -130,3 +130,45 @@ while the part prints (the block barely curls) and then sets with the bed's temp
 on cooling, more the hotter the bed). A cooler bed sets the bottom early, so the block curls during the print and
 the bar arches less. WarpSim's relaxation by layer has to depend on how close the bed is to the glass transition,
 which is the main thing the refit has to add.
+
+## Refit
+
+`fit.ts` (next to this file) prints the eight pieces the way they were scanned: bed face after removal, levelled
+on its best-fit plane, the outer 10 mm at each end minus the middle 20 mm. At normal resolution the old model
+missed by 0.70 mm rms; the refit misses by 0.14 mm.
+
+| Piece | Scan | Old model | Refit | Block lift while printing: scan / refit |
+|---|---|---|---|---|
+| Run 1 bar | -0.53 mm | ends up | -0.62 mm | |
+| Run 2 bar | -0.83 mm | ends up | -0.82 mm | |
+| Run 3 bar | -0.73 mm | ends up | -0.59 mm | |
+| Run 4 bar | -0.52 mm | ends up | -0.44 mm | |
+| Run 1 block | +0.03 mm | +0.25 mm | +0.18 mm | 0 / 0.10 mm |
+| Run 2 block | +0.11 mm | +0.37 mm | +0.36 mm | 0.1 / 0.24 mm |
+| Run 3 block | +0.37 mm | +0.32 mm | +0.49 mm | 0.35 / 0.28 mm |
+| Run 4 block | +0.70 mm | +0.28 mm | +0.54 mm | 0.7 / 0.29 mm |
+
+What changed in the model:
+
+- **Creep while printing.** Each printed voxel's in-plane stress relaxes as it prints and cools, at a rate set by
+  how far it sits below the material's solid temperature: a time constant of 100 s × 5 (Creep scale), ten times
+  longer for every 30 °C cooler (Creep slow-down). A bed near ASA's glass transition keeps the bottom creeping;
+  that is what makes the bar arch ends down and keeps the block flat at bed 100.
+- **The plate holds the part down but lets it slide while it prints** (Bed grip in shear ≈ 0). Holding it against
+  sliding as well turned the cool-bed bars ends up. The end-of-print check for lift and letting go still uses a
+  fresh bond that grips in shear.
+- **A 30-minute cool-down on the plate** after the last layer: fans off, the bed falling toward the chamber
+  (10-minute time constant) and the chamber toward the room (30 minutes). Creep continues through it.
+- **Sparse infill conducts through the air between its lines**, not through plastic alone.
+- **ASA's expansion coefficient is 64e-6 per °C**, down from 95e-6.
+
+Where it is still off:
+
+- The block's trend with the bed is compressed: 0.15 mm too high at bed 100 and 0.16 mm too low at bed 85, and the
+  lift while printing at bed 85 is under half the scan's.
+- The cooler-bed bars arch 0.08-0.14 mm less than scanned.
+- Only ASA was measured. ABS keeps its old expansion coefficient, and the same mechanism now has every thin plate
+  come off domed (ends down) by 1-2 mm: a 150 × 150 × 3 mm plate gives 1.0 mm in PLA on an X1C, 2.0 mm in PLA on
+  an A1, 1.7 mm in ABS on an X1C. That is roughly what the bar rule above gives when scaled to a plate, but no
+  plate has been scanned. A PLA plate checked with a straightedge would test it.
+- Peel risks barely moved (calibrate.ts), so the peel-risk judgements still stand.

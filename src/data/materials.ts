@@ -27,7 +27,8 @@ const BASE: Record<string, Base> = {
     relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 80, bedRange: [80, 110],
   },
   ASA: {
-    cte: 95e-6, tSolid: 104, E: 2000, poisson: 0.35, density: 1.07, conductivity: 0.17, specificHeat: 1400,
+    // cte fitted to eight scanned ASA prints on an H2D (calibration/asa-bar-h2d), down from 95e-6
+    cte: 64e-6, tSolid: 104, E: 2000, poisson: 0.35, density: 1.07, conductivity: 0.17, specificHeat: 1400,
     adhesion: 0.45, plateAdhesion: plates(1, 0.9, 0.35, 0.85, 1.3), glueFactor: 1.4,
     relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 80, bedRange: [80, 110],
   },

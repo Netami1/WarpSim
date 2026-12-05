@@ -126,6 +126,19 @@ export interface Calibration {
   adhesionScale: number;
   shrinkScale: number;
   relaxScale: number; // multiplies relaxation time constants
+  /**
+   * Multiplies the time constants of creep: the stress the rest of the part puts on a voxel relaxing
+   * while it is warm (a hot, soft bottom on the bed gives way under the layers above it). 0 = no creep.
+   */
+  creepScale: number;
+  /** kelvin per decade of creep slow-down below tSolid; 0 = the material's relaxDecadeK */
+  creepDecadeK: number;
+  /**
+   * How hard the bed bond resists sliding during the build, as a fraction of how hard it holds the
+   * part down: the warm first layer gives way in shear. (The end-of-print peel check uses the bond
+   * as it grips when fresh.)
+   */
+  bondShear: number;
 }
 
 export interface SimSettings {

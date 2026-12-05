@@ -16,6 +16,11 @@ export interface ThermalResult {
   layers: LayerStat[];
   printTime: number;
   chamberTemp: number;
+  /** the cool-down on the plate after the print, before removal: temperatures every minute (t from the end of the print) */
+  cool: { t: number; temp: Float32Array }[];
+  /** temperatures and relaxed strain when the part is taken off */
+  tempRemoval: Float32Array;
+  relaxedRemoval: Float32Array;
 }
 
 /** Air temperature inside the printer while printing. */
@@ -100,17 +105,21 @@ export function runThermal(
   const Axy = dx * dz; // side face area
   const Az = dx * dx; // top/bottom face area
 
+  // sparse infill conducts through its plastic and through the still air shut in its cells
+  const kAir = 0.026e-3; // W/(mm·K)
+  const kOf = (f: number) => kmm * f + kAir * (1 - f);
   const C = new Float64Array(n);
   const G = new Float64Array(6 * n);
   for (let v = 0; v < n; v++) {
     const f = Math.max(0.05, fill[v]);
     C[v] = rho * mat.specificHeat * Vvox * f;
+    const kv = kOf(fill[v]);
     for (let d = 0; d < 6; d++) {
       const q = nbr[6 * v + d];
       if (q < 0) continue;
-      const fq = Math.max(0.05, fill[q]);
-      const fh = (2 * f * fq) / (f + fq);
-      G[6 * v + d] = d < 4 ? (kmm * Axy * fh) / dx : (kmm * Az * fh) / dz;
+      const kq = kOf(fill[q]);
+      const kh = (2 * kv * kq) / (kv + kq);
+      G[6 * v + d] = d < 4 ? (kh * Axy) / dx : (kh * Az) / dz;
     }
   }
   const area = [Axy, Axy, Axy, Axy, Az, Az];
@@ -287,5 +296,47 @@ export function runThermal(
   const tempEnd = new Float32Array(n);
   const relaxedStrain = new Float32Array(n);
   for (let v = 0; v < n; v++) { tempEnd[v] = T[v]; relaxedStrain[v] = eps[v]; }
-  return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh };
+
+  // --- cool-down on the plate before the part is taken off: the fans stop, the bed heater goes off
+  // and the plate and the air cool towards the room, so the gradient the fans and the bed held
+  // through the part evens out while it is still on the plate.
+  const cool: ThermalResult['cool'] = [];
+  const room = s.temps.room;
+  const tAirC = new Float64Array(nz);
+  let tc = 0, nextSnap = COOL_SNAP_S;
+  while (tc < COOL_S) {
+    const ch = room + (tCh - room) * Math.exp(-tc / COOL_TAU_AIR);
+    const bed = ch + (tBed - tCh) * Math.exp(-tc / COOL_TAU_BED);
+    for (let k = 0; k < nz; k++) tAirC[k] = ch + (bed - ch) * bedPlume * Math.exp(-((k + 0.5) * dz) / 10);
+    for (let a = 0; a < active.length; a++) {
+      const v = active[a];
+      const Tv = T[v];
+      const k = vk[v];
+      let q = 0;
+      for (let d = 0; d < 6; d++) {
+        const nb = nbr[6 * v + d];
+        if (nb >= 0 && dep[nb] > 0) q += G[6 * v + d] * (T[nb] - Tv);
+        else if (d === 4 && k === 0) q += hBed * (bed - Tv);
+        else q += hNat * area[d] * (tAirC[k] - Tv);
+      }
+      Tn[v] = Tv + (dt * q) / C[v];
+    }
+    for (let a = 0; a < active.length; a++) {
+      const v = active[a];
+      const Tv = Tn[v];
+      T[v] = Tv;
+      if (Tv < relaxCutoff) continue;
+      const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
+      const tau = Tv >= Ts ? tau0 * 0.2 : tau0 * Math.pow(10, (Ts - Tv) / decK);
+      eps[v] += (target - eps[v]) * (1 - Math.exp(-dt / tau));
+    }
+    tc += dt;
+    if (tc >= nextSnap || tc >= COOL_S) { cool.push({ t: tc, temp: Float32Array.from(T) }); nextSnap += COOL_SNAP_S; }
+  }
+  const tempRemoval = Float32Array.from(T);
+  const relaxedRemoval = Float32Array.from(eps);
+  return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh, cool, tempRemoval, relaxedRemoval };
 }
+
+/** The cool-down on the plate before removal: how long, and how fast the bed and the air cool, s. */
+const COOL_S = 1800, COOL_TAU_BED = 600, COOL_TAU_AIR = 1800, COOL_SNAP_S = 60;

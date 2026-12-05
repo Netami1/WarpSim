@@ -181,9 +181,10 @@ export interface BedSolve {
 /**
  * Part bonded to the bed. capacity[b] is the peel force (N) a bottom node's bond can carry.
  * Bonds over capacity release; released nodes may still push against the bed (contact).
- * With maxRounds = 1 only the fully bonded state is solved.
+ * With maxRounds = 1 only the fully bonded state is solved. A bond holds the part down with kBond
+ * and against sliding with shear × kBond.
  */
-export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8, onRound?: (f: number) => void, guess?: Float64Array, tol = 1e-5): BedSolve {
+export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8, onRound?: (f: number) => void, guess?: Float64Array, tol = 1e-5, shear = 1): BedSolve {
   const nb = fe.bottom.length;
   const state = new Uint8Array(nb).fill(1); // 1 bonded, 2 free, 3 free-in-contact
   const hood = peelNeighbourhoods(fe, Math.max(PEEL_LENGTH, 1.01 * fe.spacing[0]));
@@ -201,7 +202,8 @@ export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Fl
       const node = fe.bottom[b];
       const k = kBond[b];
       if (state[b] === 1) {
-        A.val[A.diag[3 * node]] += k; A.val[A.diag[3 * node + 1]] += k; A.val[A.diag[3 * node + 2]] += k;
+        const ks = k * shear;
+        A.val[A.diag[3 * node]] += ks; A.val[A.diag[3 * node + 1]] += ks; A.val[A.diag[3 * node + 2]] += k;
       } else if (state[b] === 3) {
         A.val[A.diag[3 * node + 2]] += k;
       }
@@ -257,6 +259,22 @@ export function bottomFaceStrain(fe: FEModel, u: Float64Array, e: number, dx: nu
   out[o] = (u[b] - u[a] + u[c] - u[d]) / (2 * dx);
   out[o + 1] = (u[d + 1] - u[a + 1] + u[c + 1] - u[b + 1]) / (2 * dx);
   out[o + 2] = (u[d] - u[a] + u[c] - u[b] + u[b + 1] - u[a + 1] + u[c + 1] - u[d + 1]) / (2 * dx);
+}
+
+/**
+ * In-plane strain (εxx, εyy, γxy) of element e as a whole: the mean of its bottom and top faces.
+ * Top corners are 4..7, laid out as the bottom's 0..3.
+ */
+export function elemPlaneStrain(fe: FEModel, u: Float64Array, e: number, dx: number, out: Float64Array, o: number) {
+  const n = fe.elemNodes;
+  let xx = 0, yy = 0, xy = 0;
+  for (const k of [0, 4]) {
+    const a = 3 * n[8 * e + k], b = 3 * n[8 * e + k + 1], c = 3 * n[8 * e + k + 2], d = 3 * n[8 * e + k + 3];
+    xx += (u[b] - u[a] + u[c] - u[d]) / (2 * dx);
+    yy += (u[d + 1] - u[a + 1] + u[c + 1] - u[b + 1]) / (2 * dx);
+    xy += (u[d] - u[a] + u[c] - u[b] + u[b + 1] - u[a + 1] + u[c + 1] - u[d + 1]) / (2 * dx);
+  }
+  out[o] = xx / 2; out[o + 1] = yy / 2; out[o + 2] = xy / 2;
 }
 
 /** Peel process-zone length (mm) over which bond demand and capacity are averaged. */
