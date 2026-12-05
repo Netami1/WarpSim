@@ -115,7 +115,7 @@ All four blocks:
 
 | Block | Bed | Chamber at end | Ends up (bed face) | Ends thinner than the middle (lift while printing) | WarpSim ends / lift |
 |---|---|---|---|---|---|
-| Run 1 | 100 °C | 65 °C | +0.03 mm | about 0.05 mm | +0.25 / 0.23 mm |
+| Run 1 | 100 °C | 65 °C | +0.03 mm | none (within 0.05 mm) | +0.25 / 0.23 mm |
 | Run 2 | 100 °C | 48 °C | +0.11 mm | about 0.1 mm | +0.37 / 0.33 mm |
 | Run 3 | 90 °C | 45 °C | +0.37 mm | 0.3-0.4 mm | +0.32 / 0.28 mm |
 | Run 4 | 85 °C | 43 °C | +0.70 mm | 0.5-0.9 mm | +0.28 / 0.24 mm |
