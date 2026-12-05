@@ -35,6 +35,7 @@ scan of the same piece would show how much.
 | Run 1 bar | 0.58 mm | **-0.53 mm: arched, ends down**; smooth and even end to end, peak near the middle, no twist | rib top the same shape (-0.47 mm), so the bar is 7.9 mm thick all along | 0.23 / +0.17 mm (ends up) | Warp_test_1_bar/run1_bar.scanruler |
 | Run 2 block | 0.21 mm (σ 0.047) | **+0.11 mm, ends up**, even at both ends | flat (ends +0.03 against the middle): the block is about 0.1 mm thinner at the ends, so the bottom curled while printing and the layers above were laid level on it | 0.47 / +0.37 mm (0.33 mm lift on the bed, about 70% let go) | Warp_test_2_block/run2_block.scanruler |
 | Run 2 bar | 0.89 mm | **-0.83 mm: arched, ends down**, the same at both ends (-0.54 / -0.55), no twist | rib top the same shape (-0.77 mm); 7.9-8.0 mm thick all along, so the whole bar bent | 0.22 / +0.14 mm (ends up) | Warp_test_2_bar/run2_bar.scanruler |
+| Run 3 bar | 0.86 mm | **-0.73 mm: arched, ends down**, the same at both ends (-0.73 / -0.74 against the middle), no twist | rib top the same shape (-0.73 mm); 8.0 mm thick at the ends and the middle, so the whole bar bent | 0.47 / +0.32 mm (ends up); rule -0.70, chamber only -0.88 | Warp_test_3_bar/run3_bar.scanruler |
 
 Run 1 block: flat to within the scan's noise. WarpSim over-predicted it by about 0.2 mm, as the paper check
 suggested ("flatter than the bar").
@@ -70,3 +71,8 @@ the pair also shows how much two near-identical runs scatter.
 
 If they come out arched about this much, the cure in WarpSim is in its removal step: how stress settles in the
 bottom layers at bed temperature against the upper layers at chamber temperature.
+
+Run 3 bar: arched -0.73 mm, 0.03 mm from the bed-minus-chamber rule's -0.70 and 0.15 mm from the chamber-only
+rule's -0.88. So the bed temperature matters, as the rule says: 0.73 / 45 °C = 0.016 mm per °C, the same as runs 1
+and 2. WarpSim predicted +0.32 mm (ends up), the wrong sign for the third bar in a row. Run 4 (rule -0.65,
+chamber only -0.92) is the second check.
