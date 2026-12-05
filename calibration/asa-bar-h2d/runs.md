@@ -58,10 +58,15 @@ came out even end to end, so that lift didn't stay in the part.
 Prediction from this rule, written down before the run 3 and 4 bars are scanned (bed minus chamber at the end,
 WarpSim's chamber figures, 0.0155 mm per °C):
 
-| Bar | Bed | Chamber at end (predicted) | Arch, rule of thumb | WarpSim (ends) |
-|---|---|---|---|---|
-| Run 3 | 90 °C | 45 °C | -0.70 mm | +0.32 mm |
-| Run 4 | 85 °C | 43 °C | -0.65 mm | +0.55 mm |
+| Bar | Bed | Chamber at end (predicted) | Arch, rule of thumb | Arch, chamber only | WarpSim (ends) |
+|---|---|---|---|---|---|
+| Run 3 | 90 °C | 45 °C | -0.70 mm | -0.88 mm | +0.32 mm |
+| Run 4 | 85 °C | 43 °C | -0.65 mm | -0.92 mm | +0.55 mm |
+
+Runs 1 and 2 both had the bed at 100 °C, so they can't tell whether the bed matters at all. A rule with no bed term,
+arch = 0.0176 mm per °C × (95 °C − chamber at end), fits them just as well; that is the "chamber only" column. Runs 3 and
+4 are the first to lower the bed. Run 4 separates the two rules more (0.27 mm apart, against 0.18 mm for run 3), and
+the pair also shows how much two near-identical runs scatter.
 
 If they come out arched about this much, the cure in WarpSim is in its removal step: how stress settles in the
 bottom layers at bed temperature against the upper layers at chamber temperature.
