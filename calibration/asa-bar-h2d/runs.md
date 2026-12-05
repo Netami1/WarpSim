@@ -14,10 +14,10 @@ chamber temperatures and for no brim or supports.
 | 3 heater off, bed 90 | 2026-12-04 | about 78 °F (25.6 °C) | 45 °C (predicted 45 °C) | both pieces: paper fits under a good part of their bed face; not measured further (the scans carry it) | no, both held; came off the plate easily | Textured PEI | | Printed just before run 4, in the same room. Re-predicted for 25.6 °C: unchanged from the README (bar 0.48 mm lift, 52% let go; block 0.28 mm, 85%). |
 | 4 heater off, bed 85 | 2026-12-05 | about 78 °F (25.6 °C), straight after run 3 | not read; taken as the predicted 43 °C | both pieces: paper fits under a good part of their bed face; not measured further (the scans carry it) | no, both held; came off the plate easily | Textured PEI | | Printed to the end. The chamber wasn't read when it finished, so the arch rules use WarpSim's 43 °C (it predicted runs 2 and 3 exactly). Re-predicted for 25.6 °C: block unchanged (0.24 mm, 92%), but the bar tips over its bond limit (bond load 5.6 instead of 1.5): 0.79 mm lift, sure to let go, against 0.73 mm and 75% in the README. |
 
-Letting go: WarpSim gave runs 3 and 4 a 52-100% chance per piece of coming loose (the run 4 bar a sure thing at
-25.6 °C), and none did. The run 2 block, at 70%, nearly did. So the model lets pieces go too readily at the cooler
-beds: the bond limit, or how it falls with bed temperature, needs raising in the refit. The on-bed lift (paper under
-much of each piece) is about what it predicted.
+Letting go: the README's "first layer let go" column is the share of each piece's first layer that has come
+off the plate, not a chance of the piece coming loose. For runs 3 and 4 it was 52-100% per piece, and paper fitted
+under a good part of every piece, which agrees. None of the pieces came off whole, and WarpSim doesn't predict
+that directly. (Corrected 2026-12-05: this paragraph first read the column as a chance of coming loose.)
 
 ## Scans
 
@@ -123,8 +123,7 @@ All four blocks:
 The block's curl follows the bed, and steeply: almost none at 100 °C, about ASA's glass transition, then roughly
 0.035-0.045 mm more per °C the bed sits below that. WarpSim's curl hardly moves with the bed (0.25-0.37 mm) and
 even falls as the bed cools, so it is 3× too high at 100 °C and 2.5× too low at 85 °C. The thinning gives the lift
-while printing directly, and it tells the same story: WarpSim's on-bed lift is far too low at the cool beds, yet
-nothing came loose, so the bond held far more lift than the model lets it.
+while printing directly, and it tells the same story: WarpSim's on-bed lift is far too low at the cool beds.
 
 Bar and block point the same way. A bed at or above the glass transition keeps the bottom soft: it creeps flat
 while the part prints (the block barely curls) and then sets with the bed's temperature locked in (the bar arches
