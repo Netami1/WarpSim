@@ -34,6 +34,7 @@ scan of the same piece would show how much.
 | Run 1 block | 0.16 mm (σ 0.035, mostly texture) | +0.03 mm, at the noise | 0.08 mm lower in the middle than the -X end, 0.03 at the +X end; height 29.86-29.98 | 0.31 / +0.25 mm (0.18 without build steps) | Warp_test_1/run1_block.scanruler |
 | Run 1 bar | 0.58 mm | **-0.53 mm: arched, ends down**; smooth and even end to end, peak near the middle, no twist | rib top the same shape (-0.47 mm), so the bar is 7.9 mm thick all along | 0.23 / +0.17 mm (ends up) | Warp_test_1_bar/run1_bar.scanruler |
 | Run 2 block | 0.21 mm (σ 0.047) | **+0.11 mm, ends up**, even at both ends | flat (ends +0.03 against the middle): the block is about 0.1 mm thinner at the ends, so the bottom curled while printing and the layers above were laid level on it | 0.47 / +0.37 mm (0.33 mm lift on the bed, about 70% let go) | Warp_test_2_block/run2_block.scanruler |
+| Run 2 bar | 0.89 mm | **-0.83 mm: arched, ends down**, the same at both ends (-0.54 / -0.55), no twist | rib top the same shape (-0.77 mm); 7.9-8.0 mm thick all along, so the whole bar bent | 0.22 / +0.14 mm (ends up) | Warp_test_2_bar/run2_bar.scanruler |
 
 Run 1 block: flat to within the scan's noise. WarpSim over-predicted it by about 0.2 mm, as the paper check
 suggested ("flatter than the bar").
@@ -48,3 +49,19 @@ WarpSim's removal step has this mechanism (creep relaxation by layer), but in th
 
 Run 2 block: the right shape and the right cause (it nearly came off, as predicted, and the curl from printing
 stayed in the bottom), but a third of the predicted size: ends +0.11 mm against +0.37.
+
+Run 2 bar: arched more than run 1 (-0.83 against -0.53 mm), as the bed explanation expects. In both runs the bed
+was 100 °C; the chamber ended at 65 °C in run 1 and 48 °C in run 2. The arch follows the gap between them: 0.53 /
+35 °C = 0.015 mm per °C, 0.83 / 52 °C = 0.016 mm per °C. Although the right end lifted more on the plate, the bar
+came out even end to end, so that lift didn't stay in the part.
+
+Prediction from this rule, written down before the run 3 and 4 bars are scanned (bed minus chamber at the end,
+WarpSim's chamber figures, 0.0155 mm per °C):
+
+| Bar | Bed | Chamber at end (predicted) | Arch, rule of thumb | WarpSim (ends) |
+|---|---|---|---|---|
+| Run 3 | 90 °C | 45 °C | -0.70 mm | +0.32 mm |
+| Run 4 | 85 °C | 43 °C | -0.65 mm | +0.55 mm |
+
+If they come out arched about this much, the cure in WarpSim is in its removal step: how stress settles in the
+bottom layers at bed temperature against the upper layers at chamber temperature.
