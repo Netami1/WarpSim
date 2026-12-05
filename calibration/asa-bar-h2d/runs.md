@@ -36,6 +36,7 @@ scan of the same piece would show how much.
 | Run 2 block | 0.21 mm (σ 0.047) | **+0.11 mm, ends up**, even at both ends | flat (ends +0.03 against the middle): the block is about 0.1 mm thinner at the ends, so the bottom curled while printing and the layers above were laid level on it | 0.47 / +0.37 mm (0.33 mm lift on the bed, about 70% let go) | Warp_test_2_block/run2_block.scanruler |
 | Run 2 bar | 0.89 mm | **-0.83 mm: arched, ends down**, the same at both ends (-0.54 / -0.55), no twist | rib top the same shape (-0.77 mm); 7.9-8.0 mm thick all along, so the whole bar bent | 0.22 / +0.14 mm (ends up) | Warp_test_2_bar/run2_bar.scanruler |
 | Run 3 bar | 0.86 mm | **-0.73 mm: arched, ends down**, the same at both ends (-0.73 / -0.74 against the middle), no twist | rib top the same shape (-0.73 mm); 8.0 mm thick at the ends and the middle, so the whole bar bent | 0.47 / +0.32 mm (ends up); rule -0.70, chamber only -0.88 | Warp_test_3_bar/run3_bar.scanruler |
+| Run 3 block | 0.59 mm (σ 0.09 on the plane fit) | **+0.37 mm, ends up**; the number end +0.45, the other +0.29 | flat (ends +0.03 against the middle): the block is 0.3-0.4 mm thinner at the ends, so the bottom curled while printing, as in run 2 | 0.41 / +0.32 mm (0.28 mm lift on the bed, about 85% let go) | Warp_test_3_block/run3_block.scanruler |
 
 Run 1 block: flat to within the scan's noise. WarpSim over-predicted it by about 0.2 mm, as the paper check
 suggested ("flatter than the bar").
@@ -76,3 +77,10 @@ Run 3 bar: arched -0.73 mm, 0.03 mm from the bed-minus-chamber rule's -0.70 and 
 rule's -0.88. So the bed temperature matters, as the rule says: 0.73 / 45 °C = 0.016 mm per °C, the same as runs 1
 and 2. WarpSim predicted +0.32 mm (ends up), the wrong sign for the third bar in a row. Run 4 (rule -0.65,
 chamber only -0.92) is the second check.
+
+Run 3 block: ends up +0.37 mm, within 0.05 mm of WarpSim's +0.32. That's three times run 2's +0.11, with the bed
+10 °C cooler. As in run 2, the top is flat and the ends are thinner, so the curl happened during printing and the
+layers above were laid level on it. The end with the number (+X on the plate) curled more, 0.45 against 0.29 mm:
+the same side as the bar's worse lift in run 2, away from the aux fan. So the block isn't over-predicted
+everywhere: run 1 (bed 100, chamber 65) and run 2 (bed 100, chamber 48) came out far smaller than predicted, run 3
+(bed 90) about right. The model seems to under-rate how much the hotter bed holds the bottom down.
