@@ -32,6 +32,15 @@ scan of the same piece would show how much.
 | Piece | Bed face flatness (5 mm cells) | Ends minus middle | Top face | Predicted (flatness / ends) | Project |
 |---|---|---|---|---|---|
 | Run 1 block | 0.16 mm (σ 0.035, mostly texture) | +0.03 mm, at the noise | 0.08 mm lower in the middle than the -X end, 0.03 at the +X end; height 29.86-29.98 | 0.31 / +0.25 mm (0.18 without build steps) | Warp_test_1/run1_block.scanruler |
+| Run 1 bar | 0.58 mm | **-0.53 mm: arched, ends down**; smooth and even end to end, peak near the middle, no twist | rib top the same shape (-0.47 mm), so the bar is 7.9 mm thick all along | 0.23 / +0.17 mm (ends up) | Warp_test_1_bar/run1_bar.scanruler |
 
 Run 1 block: flat to within the scan's noise. WarpSim over-predicted it by about 0.2 mm, as the paper check
 suggested ("flatter than the bar").
+
+Run 1 bar: bowed the opposite way to the prediction (checked by hand: on a flat surface it rests on its ends with a gap under the middle). Laid bed face down on a flat table it would rest on its ends
+with the middle about 0.5 mm up, although on the plate its ends were the part that lifted (paper under them). A
+likely cause: the bottom layers sat at the 100 °C bed (about ASA's glass transition), so they settled stress-free
+there and then shrank about 75 °C to room, while the upper layers settled near the 65 °C chamber and shrank about
+40 °C. The bottom ends up shorter, which arches the bar. The 30 mm block is too stiff to show the same thing.
+WarpSim's removal step has this mechanism (creep relaxation by layer), but in the wrong balance for the bar. Runs
+3 and 4 (bed 90 and 85) test it: if this is the cause, their bars arch less.
