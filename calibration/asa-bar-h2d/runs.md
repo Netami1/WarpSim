@@ -43,6 +43,7 @@ scan of the same piece would show how much.
 | Run 3 bar | 0.86 mm | **-0.73 mm: arched, ends down**, the same at both ends (-0.73 / -0.74 against the middle), no twist | rib top the same shape (-0.73 mm); 8.0 mm thick at the ends and the middle, so the whole bar bent | 0.47 / +0.32 mm (ends up); rule -0.70, chamber only -0.88 | Warp_test_3_bar/run3_bar.scanruler |
 | Run 3 block | 0.59 mm (σ 0.09 on the plane fit) | **+0.37 mm, ends up**; the number end +0.45, the other +0.29 | flat (ends +0.03 against the middle): the block is 0.3-0.4 mm thinner at the ends, so the bottom curled while printing, as in run 2 | 0.41 / +0.32 mm (0.28 mm lift on the bed, about 85% let go) | Warp_test_3_block/run3_block.scanruler |
 | Run 4 bar | 0.64 mm | **-0.52 mm: arched, ends down**, -0.49 / -0.54 at the two ends, no twist | rib top -0.58 mm; 7.9-8.0 mm thick all along, so the whole bar bent | 0.79 / +0.61 mm (ends up, re-predicted for 25.6 °C); rule -0.65, chamber only -0.92 | Warp_test_4_bar/run4_bar.scanruler |
+| Run 4 block | 0.86 mm | **+0.70 mm, ends up**, the same at both ends (+0.71 / +0.69) | straight but tilted 0.42 mm end to end: 29.95 mm thick in the middle, 29.44 at the number end, 29.03 at the other, so the bottom curled while printing, one end more than the other | 0.38 / +0.28 mm (0.24 mm lift on the bed, about 92% let go) | Warp_test_4_block/run4_block.scanruler |
 
 Run 1 block: flat to within the scan's noise. WarpSim over-predicted it by about 0.2 mm, as the paper check
 suggested ("flatter than the bar").
@@ -105,3 +106,28 @@ arched less than the rule (0.012 mm per °C if the chamber really ended at 43 °
 | Run 4 | 42 °C (chamber assumed) | -0.52 mm | -0.63 mm |
 
 WarpSim predicted ends up on all four bars (+0.14 to +0.61 mm); the bars all arched the other way.
+
+Run 4 block: ends up +0.70 mm, the most of the four, against WarpSim's +0.28. The bed face curled evenly, but
+the block is 0.5 mm thinner at the number end and 0.9 mm thinner at the other: while the top layers went on, those
+ends sat that far off the plate (the nozzle laid the layers level), and the top came out straight but tilted.
+
+All four blocks:
+
+| Block | Bed | Chamber at end | Ends up (bed face) | Ends thinner than the middle (lift while printing) | WarpSim ends / lift |
+|---|---|---|---|---|---|
+| Run 1 | 100 °C | 65 °C | +0.03 mm | about 0.05 mm | +0.25 / 0.23 mm |
+| Run 2 | 100 °C | 48 °C | +0.11 mm | about 0.1 mm | +0.37 / 0.33 mm |
+| Run 3 | 90 °C | 45 °C | +0.37 mm | 0.3-0.4 mm | +0.32 / 0.28 mm |
+| Run 4 | 85 °C | 43 °C | +0.70 mm | 0.5-0.9 mm | +0.28 / 0.24 mm |
+
+The block's curl follows the bed, and steeply: almost none at 100 °C, about ASA's glass transition, then roughly
+0.035-0.045 mm more per °C the bed sits below that. WarpSim's curl hardly moves with the bed (0.25-0.37 mm) and
+even falls as the bed cools, so it is 3× too high at 100 °C and 2.5× too low at 85 °C. The thinning gives the lift
+while printing directly, and it tells the same story: WarpSim's on-bed lift is far too low at the cool beds, yet
+nothing came loose, so the bond held far more lift than the model lets it.
+
+Bar and block point the same way. A bed at or above the glass transition keeps the bottom soft: it creeps flat
+while the part prints (the block barely curls) and then sets with the bed's temperature locked in (the bar arches
+on cooling, more the hotter the bed). A cooler bed sets the bottom early, so the block curls during the print and
+the bar arches less. WarpSim's relaxation by layer has to depend on how close the bed is to the glass transition,
+which is the main thing the refit has to add.
