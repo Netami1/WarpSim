@@ -27,6 +27,11 @@ no brim, no supports). Nothing else is changed: the chamber heater is off (both 
 Both were checked with the Bambu Studio CLI: each slices, with those bed temperatures, the chamber heater
 off and no brim.
 
+Run 1 (PLA) printed with the process re-selected as "0.20mm Standard @BBL H2D - Copy", which turns auto brim
+and supports for critical regions back on; sliced, the saved file prints no brim and no supports and is
+identical to the one built (same layers, same time), and it is committed as printed. Its filament is mapped
+to extruder 2: use the same nozzle for run 2.
+
 Why textured PEI, not a cool plate: the doming grows with how much hotter the bed is than the chamber. On
 the smooth Cool Plate (PLA at 35 °C) the refit predicts the PLA plate within 0.05 mm of flat, too little to
 tell the models apart; on textured PEI it predicts 0.55 mm. If you print on another plate anyway, note it,
