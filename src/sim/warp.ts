@@ -107,8 +107,8 @@ export class WarpSession {
     const Es = new Float64Array(n0), eigS = new Float64Array(n0), planeS = new Float64Array(3 * n0);
     // --- creep (Maxwell): over each step the in-plane stress in every printed voxel relaxes at a rate
     // set by its temperature over that time (from the thermal snapshots); what relaxes becomes part of
-    // its stress-free in-plane state. Each step solves, then relaxes the voxels at that solution
-    // (backward in time, so it stays stable). Meanwhile the warm first layer gives way in shear: the
+    // its stress-free in-plane state. Each slice of time is solved with the creep it allows built in
+    // (creepPrep / creepCommit below), so the answer doesn't hang on how finely time is cut. Meanwhile the warm first layer gives way in shear: the
     // build steps hold the part down but let it slide (bondShear); the end-of-print check that
     // follows uses the bond as it grips when fresh, the worst case for peeling.
     const creep = new Float64Array(3 * n0);
@@ -136,15 +136,40 @@ export class WarpSession {
       if (tLast < tEnd) add(tEnd, snapAt < th.snapshots.length ? th.snapshots[snapAt].temp : th.tempEnd);
       tCreep = tEnd;
     };
-    /** Relax each voxel's in-plane stress by `share` of this step's dose, at solution u. */
-    const relax = (u: Float64Array, share = 1) => {
+    // Creep over a slice is integrated exactly for a strain that changes steadily through it (the
+    // exponential rule for a Maxwell element): with x = the slice's dose, the stress a voxel carried into
+    // the slice decays by e^-x and what the slice adds is resisted by E (1 - e^-x) / x. So in the solve
+    // each printed voxel's modulus is scaled by g = (1 - e^-x) / x and its stress-free strain moved
+    // to where that leaves the carried stress at e^-x of itself. A hot voxel then ends the slice relaxed
+    // in a single solve, however many slices there are, instead of shedding its stress one solve at a
+    // time; a cold one (x near 0) is solved as it was.
+    const elastic = new Float64Array(3 * n0); // in-plane elastic strain at the last solve
+    const gain = new Float64Array(n0);
+    /** Scale the modulus and shift the stress-free strain of each printed voxel for this slice's dose. */
+    const creepPrep = () => {
       for (let v = 0; v < n0; v++) {
+        gain[v] = 1;
         if (vk[v] > bornTo || dose[v] <= 0) continue;
+        const x = dose[v];
+        const g = x < 1e-6 ? 1 - x / 2 : Math.max(1e-3, (1 - Math.exp(-x)) / x);
+        const keep = Math.exp(-x) / g; // carried strain kept, in units of the slice's own stiffness
+        gain[v] = g;
+        Es[v] *= g;
+        for (let k = 0; k < 3; k++) planeS[3 * v + k] += elastic[3 * v + k] * (1 - keep);
+      }
+    };
+    /** After the solve: what isn't elastic now has crept. */
+    const creepCommit = (u: Float64Array) => {
+      for (let v = 0; v < n0; v++) {
+        if (vk[v] > bornTo) continue;
         elemPlaneStrain(fe, u, v, dx, eps3, 0);
-        const f = 1 - Math.exp(-share * dose[v]);
-        creep[3 * v] += f * (eps3[0] - eigS[v] - planeS[3 * v]);
-        creep[3 * v + 1] += f * (eps3[1] - eigS[v] - planeS[3 * v + 1]);
-        creep[3 * v + 2] += f * (eps3[2] - planeS[3 * v + 2]);
+        const g = gain[v];
+        for (let k = 0; k < 3; k++) {
+          const m = eps3[k] - (k < 2 ? eigS[v] : 0); // strain less the thermal part
+          const c = (1 - g) * m + g * planeS[3 * v + k]; // the slice's creep, from the shifted stress-free strain
+          elastic[3 * v + k] = m - c;
+          creep[3 * v + k] = c - birth[3 * v + k];
+        }
       }
     };
     const setState = (upTo: number, temp: Float32Array, relaxedNow: Float32Array) => {
@@ -161,21 +186,37 @@ export class WarpSession {
         }
       }
     };
-    // each creep step's dose is spent over `subs` solves, re-solved in between, so the stress that
-    // relaxes in one place can move to another within the step (one solve per step under-counts creep
-    // where a step is long: a part lower than one build step creeps in one step over the whole print)
-    const subs = Math.max(1, Math.round(cal.creepSubsteps || 1));
-    /** Solve at the state set, spend this step's dose in `subs` solves; returns the first solution. */
-    const creepSolve = (refresh: () => void) => {
-      let first: Float64Array | null = null;
-      for (let k = 0; k < (creepOn ? subs : 1); k++) {
-        if (k > 0) refresh();
-        const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
-        const u: Float64Array = solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, (first ?? uPrev) ?? undefined, 1e-4, cal.bondShear).u;
-        first ??= u;
-        if (creepOn) relax(u, 1 / subs);
+    // Creep over a step is walked through time in `subs` slices, each solved at the temperatures of its
+    // own moment (the thermal snapshot then, with only what was printed by then), so the stress that
+    // relaxes is the stress the part carried at the time. One slice judges a whole step by its end: for
+    // a part lower than one build step that is the whole print, judged at its last layer, still hot.
+    const subs = creepOn ? Math.max(1, Math.round(cal.creepSubsteps || 1)) : 1;
+    const snaps = th.snapshots;
+    const solveAt = (guess: Float64Array | null) => {
+      const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
+      return solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, guess ?? undefined, 1e-4, cal.bondShear).u as Float64Array;
+    };
+    /** Creep from the last creep time to tEnd, ending at this state; returns the solve at that end state. */
+    const creepTo = (tEnd: number, upTo: number, temp: Float32Array, relaxedNow: Float32Array) => {
+      const t0 = tCreep;
+      let u: Float64Array | null = null;
+      for (let j = 1; j <= subs; j++) {
+        let slab = upTo, T = temp, rel = relaxedNow, tj = tEnd;
+        if (j < subs) {
+          tj = t0 + ((tEnd - t0) * j) / subs;
+          let sn = null;
+          for (const x of snaps) { if (x.t > tj) break; if (x.slab <= upTo) sn = x; }
+          if (!sn || sn.t <= t0) continue; // nothing printed in this slice yet: its time joins the next
+          slab = sn.slab; T = sn.temp; rel = sn.relaxed;
+        }
+        bornTo = slab;
+        setState(slab, T, rel);
+        if (creepOn) { doseTo(tj); creepPrep(); }
+        u = solveAt(u ?? uPrev);
+        if (creepOn) creepCommit(u);
       }
-      return first!;
+      bornTo = upTo;
+      return u!;
     };
     for (let si = 0; si < stages.length; si++) {
       const snap = stages[si];
@@ -185,34 +226,43 @@ export class WarpSession {
         if (uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
       }
       bornTo = snap.slab;
-      setState(snap.slab, snap.temp, snap.relaxed);
-      if (creepOn) doseTo(snap.t);
-      uPrev = creepSolve(() => setState(snap.slab, snap.temp, snap.relaxed));
+      uPrev = creepTo(snap.t, snap.slab, snap.temp, snap.relaxed);
     }
     for (let v = 0; v < n0; v++) if (vk[v] > bornTo && uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
     if (creepOn) {
       // the rest of the print, to its end (the whole print, for a part lower than one build step)
-      bornTo = vm.grid.nz;
-      setState(bornTo, th.tempEnd, th.relaxedStrain);
-      doseTo(th.printTime);
-      creepSolve(() => setState(bornTo, th.tempEnd, th.relaxedStrain));
+      creepTo(th.printTime, vm.grid.nz, th.tempEnd, th.relaxedStrain);
     }
     // what crept is part of each voxel's stress-free in-plane state from here on, like its birth strain
     const birthEnd = birth.slice();
     for (let i = 0; i < 3 * n0; i++) birthEnd[i] += creep[i];
     if (creepOn) {
-      // the cool-down on the plate before removal: the part still slides on the bed and creeps
-      setState(bornTo, th.tempRemoval, th.relaxedRemoval);
-      dose.fill(0);
-      let tLast = 0;
-      for (const c of th.cool) {
-        const dt = c.t - tLast; tLast = c.t;
-        for (let v = 0; v < n0; v++) {
-          const T = c.temp[v];
-          if (T === T) dose[v] += dt / (T >= Ts ? 0.2 * tauC0 : tauC0 * Math.pow(10, (Ts - T) / decK));
+      // the cool-down on the plate before removal: the part still slides on the bed and creeps, walked
+      // through in the same slices
+      let tLast = 0, ci = 0, sliceStart = 0;
+      for (let j = 1; j <= subs; j++) {
+        const last = j === subs;
+        const upto = last ? Infinity : (th.cool.length ? th.cool[th.cool.length - 1].t : 0) * (j / subs);
+        dose.fill(0);
+        let lastTemp: Float32Array | null = null;
+        for (; ci < th.cool.length && th.cool[ci].t <= upto + 1e-9; ci++) {
+          const c = th.cool[ci];
+          const dt = c.t - tLast; tLast = c.t; lastTemp = c.temp;
+          for (let v = 0; v < n0; v++) {
+            const T = c.temp[v];
+            if (T === T) dose[v] += dt / (T >= Ts ? 0.2 * tauC0 : tauC0 * Math.pow(10, (Ts - T) / decK));
+          }
         }
+        if (!last && !lastTemp) continue;
+        // at the temperatures in the middle of the slice: the bed cools fastest at its start, and judging a
+        // slice by its end would miss the gradient the part sat in first
+        const k = Math.floor((sliceStart + ci - 1) / 2);
+        if (subs === 1) setState(bornTo, th.tempRemoval, th.relaxedRemoval);
+        else setState(bornTo, k >= 0 && k < th.cool.length ? th.cool[k].temp : lastTemp ?? th.tempRemoval, last ? th.relaxedRemoval : th.relaxedStrain);
+        sliceStart = ci;
+        creepPrep();
+        creepCommit(solveAt(uPrev));
       }
-      creepSolve(() => setState(bornTo, th.tempRemoval, th.relaxedRemoval));
     }
     // birth: the stress-free in-plane state when the part comes off; birthEnd: at the end of the print
     for (let i = 0; i < 3 * n0; i++) birth[i] += creep[i];

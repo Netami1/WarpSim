@@ -139,8 +139,10 @@ export interface Calibration {
    * as it grips when fresh.)
    */
   bondShear: number;
-  /** solves each creep step's dose is spent over, re-solved in between (1 = one solve per step) */
+  /** slices each creep step is walked through in time, each solved at its own moment's temperatures (1 = one per step) */
   creepSubsteps: number;
+  /** minutes: time constant of the bed falling to the chamber's temperature after the print, heater off (0 = 20; an H2D at a 60 °C bed measured 18-20) */
+  bedCoolMin: number;
 }
 
 export interface SimSettings {

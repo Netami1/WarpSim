@@ -306,7 +306,7 @@ export function runThermal(
   let tc = 0, nextSnap = COOL_SNAP_S;
   while (tc < COOL_S) {
     const ch = room + (tCh - room) * Math.exp(-tc / COOL_TAU_AIR);
-    const bed = ch + (tBed - tCh) * Math.exp(-tc / COOL_TAU_BED);
+    const bed = ch + (tBed - tCh) * Math.exp(-tc / (60 * (s.calib.bedCoolMin > 0 ? s.calib.bedCoolMin : COOL_TAU_BED / 60)));
     for (let k = 0; k < nz; k++) tAirC[k] = ch + (bed - ch) * bedPlume * Math.exp(-((k + 0.5) * dz) / 10);
     for (let a = 0; a < active.length; a++) {
       const v = active[a];
@@ -338,5 +338,5 @@ export function runThermal(
   return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh, cool, tempRemoval, relaxedRemoval };
 }
 
-/** The cool-down on the plate before removal: how long, and how fast the bed and the air cool, s. */
-const COOL_S = 1800, COOL_TAU_BED = 600, COOL_TAU_AIR = 1800, COOL_SNAP_S = 60;
+/** The cool-down on the plate before removal: how long, and how fast the bed (unless the calibration sets it) and the air cool, s. */
+const COOL_S = 1800, COOL_TAU_BED = 1200, COOL_TAU_AIR = 1800, COOL_SNAP_S = 60;

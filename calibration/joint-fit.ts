@@ -7,6 +7,7 @@
 // Options (environment):
 //   CALIB='{"creepScale":5}'  calibration overrides, applied to every run (the shared settings)
 //   MAT='{"PETG":{"relaxTau0":50}}'  per-material overrides, by the label in the table
+//   PROC='{"printSpeed":50}'  process overrides, applied to every run
 //   RES=fast|normal|fine (default normal), ONLY=ASA1,PETG2 (only those runs), JSON=1 (one JSON line)
 import { buildSettings } from '../src/io/bambu';
 import { WarpSession } from '../src/sim/warp';
@@ -15,6 +16,7 @@ import type { MeshData, SimResult, SimSettings } from '../src/sim/types';
 const RES = (process.env.RES as SimSettings['resolution']) || 'normal';
 const CALIB = process.env.CALIB ? JSON.parse(process.env.CALIB) : {};
 const MAT: Record<string, any> = process.env.MAT ? JSON.parse(process.env.MAT) : {};
+const PROC = process.env.PROC ? JSON.parse(process.env.PROC) : {}; // process overrides, e.g. '{"printSpeed":50}'
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null;
 // SWAP='PLA1:ASA' runs that print with another material's filament (same layout, bed, room), to tell
 // what the layout does from what the material does
@@ -33,7 +35,10 @@ const bar = (y: number) => [[-100, y - 10, 0, 100, y + 10, 4], [-100, y - 2, 4, 
 // ASA plates: bar in front (y -45), block 150 x 20 x 30 behind (y +45)
 const ASA = new WarpSession(boxes([...bar(-45), [-75, 35, 0, 75, 55, 30]]));
 // PLA / PETG plates: bar in front (y -90), flat plate 150 x 150 x 3 behind (y +45)
-const PP = new WarpSession(boxes([...bar(-90), [-75, -30, 0, 75, 120, 3]]));
+// TOWER=30 adds a 10 x 10 mm tower that tall, well away from both pieces (a diagnostic: it makes the
+// print taller and longer without touching the pieces)
+const TOWER = process.env.TOWER ? Number(process.env.TOWER) : 0;
+const PP = new WarpSession(boxes([...bar(-90), [-75, -30, 0, 75, 120, 3], ...(TOWER ? [[130, 100, 0, 140, 110, TOWER]] : [])]));
 
 type Kind = 'bar' | 'block' | 'plate';
 interface Run {
@@ -75,6 +80,7 @@ function settings(run: Run): SimSettings {
   s.resolution = RES;
   run.set(s);
   Object.assign(s.calib, CALIB);
+  Object.assign(s.process, PROC);
   const mat = SWAP[run.id] || run.mat;
   if (MAT[mat]) merge(s.material, MAT[mat]);
   return s;
@@ -113,11 +119,11 @@ function measure(r: SimResult, front: boolean, split: number, kind: Kind) {
   return mean(end) - mean(mid);
 }
 
-const rows: { id: string; mat: string; kind: Kind; model: number; scan: number; chamber: number }[] = [];
+const rows: { id: string; mat: string; kind: Kind; model: number; scan: number; chamber: number; minutes: number }[] = [];
 for (const run of RUNS) {
   if (ONLY && !ONLY.includes(run.id)) continue;
   const r = run.sess.run(settings(run), undefined, true);
-  for (const p of run.pieces) rows.push({ id: SWAP[run.id] ? `${run.id} as ${SWAP[run.id]}` : run.id, mat: run.mat, kind: p.kind, model: measure(r, p.front, run.split, p.kind), scan: p.scan, chamber: r.metrics.chamberTemp });
+  for (const p of run.pieces) rows.push({ id: SWAP[run.id] ? `${run.id} as ${SWAP[run.id]}` : run.id, mat: run.mat, kind: p.kind, model: measure(r, p.front, run.split, p.kind), scan: p.scan, chamber: r.metrics.chamberTemp, minutes: r.metrics.printTime / 60 });
 }
 const rms = (f: (r: (typeof rows)[number]) => boolean) => {
   const sel = rows.filter(f);
@@ -129,6 +135,6 @@ else {
   const f = (v: number) => (v >= 0 ? '+' : '') + v.toFixed(2);
   console.log(`res ${RES}  calib ${JSON.stringify(CALIB)}  mat ${JSON.stringify(MAT)}`);
   console.log('| Run | Piece | Model | Scan | Model - scan | Chamber |\n|---|---|---|---|---|---|');
-  for (const r of rows) console.log(`| ${r.id} | ${r.kind} | ${f(r.model)} | ${f(r.scan)} | ${f(r.model - r.scan)} | ${r.chamber.toFixed(0)} °C |`);
+  for (const r of rows) console.log(`| ${r.id} | ${r.kind} | ${f(r.model)} | ${f(r.scan)} | ${f(r.model - r.scan)} | ${r.chamber.toFixed(0)} °C | ${r.minutes.toFixed(0)} min |`);
   console.log(`rms: all ${out.rmsAll.toFixed(3)}  ASA ${out.rmsASA.toFixed(3)}  PLA/PETG ${out.rmsPP.toFixed(3)} mm`);
 }

@@ -53,7 +53,9 @@ describe('warp trends', () => {
   });
   it('a tall part laid down in build steps comes off less flat than one treated as printed at once', () => {
     const petg = () => buildSettings('X1 Carbon', 'Bambu PETG Basic @BBL X1C', '0.20mm Standard @BBL X1C', 'textured_pei');
+    // creep off: with it on, how the warm part relaxes through the print outweighs the build steps
     const steps = petg(), once = petg();
+    steps.calib.creepScale = 0; once.calib.creepScale = 0;
     once.calib.buildStep = 1000;
     const rs = run(steps, block()), ro = run(once, block());
     console.log('steps', fmt(rs)); console.log('once ', fmt(ro));
