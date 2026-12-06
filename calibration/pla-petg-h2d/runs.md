@@ -21,6 +21,7 @@ predicts it: after a best-fit plane, the four 10 × 10 mm corners minus a 20 mm 
 | Piece | Scan | Size | Thickness | Corners vs middle | Refit / old model | Project |
 |---|---|---|---|---|---|---|
 | Run 1 PLA plate | Warp_test_pla_block (named block, it is the plate) | 149.6 × 149.6 mm | mean 2.98 mm, 2.81-3.30 off the number | **domed: bed face -0.19 mm, top face -0.11 mm, mid-thickness -0.15 mm** | -0.53 / +0.31 mm | Warp_test_pla_block/run1_plate.scanruler |
+| Run 1 PLA bar | warp_test_pla_bar | 199.95 × 20.1 mm | base 3.90 mm (3.78-3.97), even end to end | **arched, ends down: -0.33 mm** (bed face and top face alike; -0.34 / -0.31 at the two ends, no twist) | -0.14 / +0.13 mm; ASA bar rule -0.35 | warp_test_pla_bar/run1_bar.scanruler |
 
 Run 1 plate: hard to scan and stitch, so it was checked first. Size, square outline, mean thickness (2.98 mm),
 the number's height (0.59 mm) and four edge sections (one clean wall each, no steps or doubled surfaces) all
@@ -37,3 +38,13 @@ number: -0.15 mm.
 The plate came out domed, the way the refit predicts and the old model doesn't (it had it curling up 0.31 mm),
 but about a third as much as the refit's -0.53 mm: the same over-prediction the refit still makes for the ASA
 blocks on a bed near the plastic's softening point.
+
+Run 1 bar: measured as the ASA bars were (outer 10 mm at each end minus the middle 20 mm, after a best-fit line
+along it). A clean scan: the right size, the base an even 3.9 mm thick, the bed face and the top of the base
+bent alike. It arched -0.33 mm, ends down, which the ASA bars' rule, 0.0151 mm per °C × (bed − chamber), gives
+almost exactly at the real chamber (55 − 32 °C: -0.35 mm). The refit under-predicts it (-0.14 mm) and the old
+model has it the wrong way (+0.13 mm). The number is at the scan's -X end.
+
+So run 1 splits the refit's two predictions: it over-predicts the plate (-0.53 against -0.15 mm) and
+under-predicts the bar (-0.14 against -0.33 mm), while the bed-minus-chamber rule fitted to ASA carries over to
+PLA's bar unchanged. Both pieces came off bent the way the refit says, not the way the old model said.
