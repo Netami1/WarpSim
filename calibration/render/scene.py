@@ -36,7 +36,8 @@ def srgb(h):
     return tuple(((v + 0.055) / 1.055) ** 2.4 if v > 0.04045 else v / 12.92 for v in c)
 
 
-MATS = {"ASA": material("ASA", srgb("#1F2023"), 0.45, 0.5), "PLA": material("PLA", srgb("#00AE42"), 0.4)}
+MATS = {"ASA": material("ASA", srgb("#1F2023"), 0.45, 0.5), "PLA": material("PLA", srgb("#00AE42"), 0.4),
+        "PETG": material("PETG", srgb("#1F2023"), 0.3, 0.5)}  # printed in black too, a little glossier
 ink = material("ink", srgb("#2B2F36"), 0.8, 0.1)
 ink_soft = material("ink soft", srgb("#5F6670"), 0.8, 0.1)
 
