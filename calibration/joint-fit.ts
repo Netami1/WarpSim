@@ -119,11 +119,11 @@ function measure(r: SimResult, front: boolean, split: number, kind: Kind) {
   return mean(end) - mean(mid);
 }
 
-const rows: { id: string; mat: string; kind: Kind; model: number; scan: number; chamber: number; minutes: number }[] = [];
+const rows: { id: string; mat: string; kind: Kind; model: number; scan: number; chamber: number; minutes: number; coolMin: number }[] = [];
 for (const run of RUNS) {
   if (ONLY && !ONLY.includes(run.id)) continue;
   const r = run.sess.run(settings(run), undefined, true);
-  for (const p of run.pieces) rows.push({ id: SWAP[run.id] ? `${run.id} as ${SWAP[run.id]}` : run.id, mat: run.mat, kind: p.kind, model: measure(r, p.front, run.split, p.kind), scan: p.scan, chamber: r.metrics.chamberTemp, minutes: r.metrics.printTime / 60 });
+  for (const p of run.pieces) rows.push({ id: SWAP[run.id] ? `${run.id} as ${SWAP[run.id]}` : run.id, mat: run.mat, kind: p.kind, model: measure(r, p.front, run.split, p.kind), scan: p.scan, chamber: r.metrics.chamberTemp, minutes: r.metrics.printTime / 60, coolMin: r.metrics.coolTime / 60 });
 }
 const rms = (f: (r: (typeof rows)[number]) => boolean) => {
   const sel = rows.filter(f);

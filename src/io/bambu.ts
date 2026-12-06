@@ -50,6 +50,11 @@ export const DEFAULT_CALIBRATION: Calibration = {
   bondShear: 1e-6,
   creepSubsteps: 16,
   bedCoolMin: 20,
+  coolGrip: 0,
+  removeMin: 30,
+  removeBedC: 0,
+  chamberCoolMin: 30,
+  adhesionBedPower: 1,
 };
 
 const modelOf = (printerId: string) => findPrinter(printerId)?.model ?? printerId;

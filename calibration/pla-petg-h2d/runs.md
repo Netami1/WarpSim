@@ -190,3 +190,38 @@ Still off:
   too little at bed 85 (ASA 4).
 - The cool-down was measured once, after PLA at a 60 °C bed; the ASA runs cooled from 85-100 °C. Log the next
   prints (`node calibration/cloudlog.mjs log --out calibration/templogs/<run>`) to check it holds there.
+
+## Model-only checks (2026-12-06)
+
+New calibration options, all defaulting to the model as it was: coolGrip (the bed holds the part in shear
+through the cool-down), removeMin / removeBedC (taken off after a time, or once the bed reaches a temperature),
+chamberCoolMin (the enclosure air's cool-down), adhesionBedPower (grip falling faster on a cooler bed). Scored on
+all twelve pieces at Standard creep accuracy; rms 0.129 mm as it was.
+
+- **Bed grip through the cool-down: no.** Any grip makes the bars arch less (PETG -0.14 -> -0.05; 0.154-0.158).
+- **Grip falling on a cooler bed: no.** The ASA 4 block curls less, not more (+0.43 -> +0.35 at power 8).
+- **Removal time matters a lot.** Off at 10 / 30 / 60 / 120 min: ASA 1 bar -0.71 / -0.63 / -0.56 / -0.47, PLA
+  plate -0.39 / -0.26 / -0.13 / -0.03. In the model, the longer a part waits on the bed the more its bend creeps
+  back out.
+- **The enclosure cools much slower than modelled.** Measured on the H2D: about 135 min to the room (39 -> 36 °C
+  in 18 min), against the model's 30. Alone: rms 0.124.
+- **The bar still depends on its neighbour.** PLA's bar modelled in the ASA layout (beside the 30 mm block) arches
+  -0.35 (scan -0.33), beside the plate -0.17.
+
+Modelled as these parts were taken off (bed down to 37.5 °C, so ASA waits 70-150 min, PETG 47, PLA 28) with the
+measured enclosure, the current settings fall to 0.182: the ASA bars creep back nearly flat (ASA 1 -0.23 against
+-0.53). The scans kept their bend through that wait, so creep has to die off much faster as the part cools than
+ten times per 50 °C:
+
+| Creep slow-down / scale | rms all | ASA | PLA / PETG | |
+|---|---|---|---|---|
+| 50 °C / 5 (current) | 0.182 | 0.197 | 0.146 | ASA bars creep back |
+| 20 °C / 1 | 0.135 | 0.122 | 0.157 | ASA 4 block +0.50 (scan +0.70; was +0.43); PETG bar 0.00 |
+| 15 °C / 0.2 | 0.147 | 0.154 | 0.134 | both plates right (-0.16, -0.39); ASA bars 0.1-0.15 too bent |
+| 10-15 °C / 1 | 0.206-0.314 | | | ASA 4 block +0.58-0.64 |
+
+A steep slow-down (15-20 °C per decade) is what the ASA blocks' trend with the bed needs, and it keeps the bend
+through a long wait. The PLA bar doesn't move in any of these (-0.11 to -0.20 against -0.33): its arch still forms
+only with long hot-bed time while other parts print. Not changed in the app yet; next: a proper search over the
+shared settings with this removal, and the three-bar print (off at once / 15 min / cold) to test whether a longer
+wait on the bed relaxes the arch, as the model says.

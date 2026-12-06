@@ -82,7 +82,7 @@ export class WarpSession {
 
     // --- bed adhesion
     const plateMul = mat.plateAdhesion[s.bed.plate] ?? 1;
-    const bedFactor = Math.min(1, Math.max(0.25, (bedSurfaceTemp(s) - s.temps.room) / Math.max(5, Ts - 10 - s.temps.room)));
+    const bedFactor = Math.min(1, Math.max(0.25, (bedSurfaceTemp(s) - s.temps.room) / Math.max(5, Ts - 10 - s.temps.room))) ** (cal.adhesionBedPower > 0 ? cal.adhesionBedPower : 1);
     const sigma = mat.adhesion * plateMul * (s.bed.glue ? mat.glueFactor : 1) * bedFactor * cal.adhesionScale;
     const nb = fe.bottom.length;
     const capacity = new Float64Array(nb), kBond = new Float64Array(nb);
@@ -192,9 +192,14 @@ export class WarpSession {
     // a part lower than one build step that is the whole print, judged at its last layer, still hot.
     const subs = creepOn ? Math.max(1, Math.round(cal.creepSubsteps || 1)) : 1;
     const snaps = th.snapshots;
-    const solveAt = (guess: Float64Array | null) => {
+    /** Solve on the bed; with `ref`, the bonds hold the bottom in-plane at ref (not at where it was printed) with `shear` of their grip. */
+    const solveAt = (guess: Float64Array | null, shear = cal.bondShear, ref?: Float64Array) => {
       const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
-      return solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, guess ?? undefined, 1e-4, cal.bondShear).u as Float64Array;
+      if (ref) for (let b = 0; b < nb; b++) {
+        const node = fe.bottom[b], ks = kBond[b] * shear;
+        st.load[3 * node] += ks * ref[3 * node]; st.load[3 * node + 1] += ks * ref[3 * node + 1];
+      }
+      return solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, guess ?? undefined, 1e-4, shear).u as Float64Array;
     };
     /** Creep from the last creep time to tEnd, ending at this state; returns the solve at that end state. */
     const creepTo = (tEnd: number, upTo: number, temp: Float32Array, relaxedNow: Float32Array) => {
@@ -229,9 +234,10 @@ export class WarpSession {
       uPrev = creepTo(snap.t, snap.slab, snap.temp, snap.relaxed);
     }
     for (let v = 0; v < n0; v++) if (vk[v] > bornTo && uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
+    let uEnd: Float64Array | null = null;
     if (creepOn) {
       // the rest of the print, to its end (the whole print, for a part lower than one build step)
-      creepTo(th.printTime, vm.grid.nz, th.tempEnd, th.relaxedStrain);
+      uEnd = creepTo(th.printTime, vm.grid.nz, th.tempEnd, th.relaxedStrain);
     }
     // what crept is part of each voxel's stress-free in-plane state from here on, like its birth strain
     const birthEnd = birth.slice();
@@ -261,7 +267,9 @@ export class WarpSession {
         else setState(bornTo, k >= 0 && k < th.cool.length ? th.cool[k].temp : lastTemp ?? th.tempRemoval, last ? th.relaxedRemoval : th.relaxedStrain);
         sliceStart = ci;
         creepPrep();
-        creepCommit(solveAt(uPrev));
+        // once the print is done the first layer cools and may grip the plate, holding the bottom where it was
+        const grip = cal.coolGrip > cal.bondShear && uEnd;
+        creepCommit(grip ? solveAt(uEnd, cal.coolGrip, uEnd!) : solveAt(uPrev));
       }
     }
     // birth: the stress-free in-plane state when the part comes off; birthEnd: at the end of the print
@@ -346,6 +354,7 @@ export class WarpSession {
       maxDispAfter,
       printTime: th.printTime,
       chamberTemp: th.chamberTemp,
+      coolTime: th.coolTime,
       score: 0,
     };
     metrics.score = scoreOf(metrics);

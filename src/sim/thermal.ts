@@ -20,6 +20,8 @@ export interface ThermalResult {
   cool: { t: number; temp: Float32Array }[];
   /** temperatures and relaxed strain when the part is taken off */
   tempRemoval: Float32Array;
+  /** s on the plate after the print before removal */
+  coolTime: number;
   relaxedRemoval: Float32Array;
 }
 
@@ -304,9 +306,15 @@ export function runThermal(
   const room = s.temps.room;
   const tAirC = new Float64Array(nz);
   let tc = 0, nextSnap = COOL_SNAP_S;
-  while (tc < COOL_S) {
-    const ch = room + (tCh - room) * Math.exp(-tc / COOL_TAU_AIR);
+  // taken off after a set time, or once the bed has cooled to a set temperature (within 4 h)
+  const byBed = s.calib.removeBedC > 0 ? s.calib.removeBedC : 0;
+  const coolS = byBed ? 4 * 3600 : s.calib.removeMin > 0 ? 60 * s.calib.removeMin : COOL_S;
+  const tauAir = s.calib.chamberCoolMin > 0 ? 60 * s.calib.chamberCoolMin : COOL_TAU_AIR;
+  let bedNow = tBed;
+  while (tc < coolS && !(byBed && bedNow <= byBed)) {
+    const ch = room + (tCh - room) * Math.exp(-tc / tauAir);
     const bed = ch + (tBed - tCh) * Math.exp(-tc / (60 * (s.calib.bedCoolMin > 0 ? s.calib.bedCoolMin : COOL_TAU_BED / 60)));
+    bedNow = bed;
     for (let k = 0; k < nz; k++) tAirC[k] = ch + (bed - ch) * bedPlume * Math.exp(-((k + 0.5) * dz) / 10);
     for (let a = 0; a < active.length; a++) {
       const v = active[a];
@@ -331,11 +339,11 @@ export function runThermal(
       eps[v] += (target - eps[v]) * (1 - Math.exp(-dt / tau));
     }
     tc += dt;
-    if (tc >= nextSnap || tc >= COOL_S) { cool.push({ t: tc, temp: Float32Array.from(T) }); nextSnap += COOL_SNAP_S; }
+    if (tc >= nextSnap || tc >= coolS || (byBed && bedNow <= byBed)) { cool.push({ t: tc, temp: Float32Array.from(T) }); nextSnap += COOL_SNAP_S; }
   }
   const tempRemoval = Float32Array.from(T);
   const relaxedRemoval = Float32Array.from(eps);
-  return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh, cool, tempRemoval, relaxedRemoval };
+  return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh, cool, tempRemoval, relaxedRemoval, coolTime: tc };
 }
 
 /** The cool-down on the plate before removal: how long, and how fast the bed (unless the calibration sets it) and the air cool, s. */

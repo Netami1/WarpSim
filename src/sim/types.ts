@@ -143,6 +143,16 @@ export interface Calibration {
   creepSubsteps: number;
   /** minutes: time constant of the bed falling to the chamber's temperature after the print, heater off (0 = 20; an H2D at a 60 °C bed measured 18-20) */
   bedCoolMin: number;
+  /** how hard the bed holds the part against sliding through the cool-down, as a fraction of its full grip, from where the part sat at the end of the print (0 = it slides, as while printing) */
+  coolGrip: number;
+  /** minutes the part sits on the plate after the print before it is taken off (0 = 30) */
+  removeMin: number;
+  /** °C: take the part off once the bed has cooled to this, instead of after removeMin (0 = by time) */
+  removeBedC: number;
+  /** minutes: time constant of the enclosure air falling to the room's after the print (0 = 30) */
+  chamberCoolMin: number;
+  /** how steeply the bed's grip falls as the bed runs cooler than the plastic's softening point (1 = in proportion) */
+  adhesionBedPower: number;
 }
 
 export interface SimSettings {
@@ -191,6 +201,8 @@ export interface Metrics {
   maxDispAfter: number;
   printTime: number;
   chamberTemp: number;
+  /** s on the plate after the print before removal */
+  coolTime: number;
   /** single score the optimizer minimises */
   score: number;
 }
