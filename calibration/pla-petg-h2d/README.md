@@ -15,6 +15,13 @@ Every piece carries its run number (**1 PLA, 2 PETG**), raised 0.6 mm near its *
 end, seen from the front): on the bar, on the base beside the rib; on the plate, on its top near the middle
 of the right-hand edge. The bed face is the side without the number.
 
+The PETG pieces also carry **scan markers**, because the PLA plate was hard to scan and stitch: six different
+5 × 5-pixel glyphs (triangle, cross, ring, L, arrow, T) and a few square dots stand 0.6 mm proud on the top faces
+(on the bar, on the base either side of the rib, with dots and a dash on the rib top), and tabs 1 mm out from
+the side walls, from the bed up, full or half height and each a different width. Nothing is on the bed face.
+They are small enough to leave the warp alone (WarpSim's predictions leave them out); measure the bed face
+inside the tabs.
+
 Both files use Bambu's own **H2D 0.4 nozzle** presets and the filament's own profile, on the **Textured PEI
 Plate**, with the process the ASA plates printed with (5 bottom layers, 10% gyroid infill, Arachne walls,
 no brim, no supports). Nothing else is changed: the chamber heater is off (both profiles leave it off).
@@ -22,7 +29,7 @@ no brim, no supports). Nothing else is changed: the chamber heater is off (both 
 | File | Filament | Bed | Print time |
 |---|---|---|---|
 | `PLA_H2D_1_textured-pei_nobrim.3mf` | Bambu PLA Basic | 55 °C | 1 h 37 min |
-| `PETG_H2D_2_textured-pei_nobrim.3mf` | Bambu PETG Basic | 70 °C | 1 h 40 min |
+| `PETG_H2D_2_textured-pei_nobrim.3mf` | Bambu PETG Basic | 70 °C | 1 h 44 min (with the scan markers) |
 
 Both were checked with the Bambu Studio CLI: each slices, with those bed temperatures, the chamber heater
 off and no brim.
@@ -71,8 +78,8 @@ another bed would).
 4. Let the bed cool below 35 °C with the door closed, then flex the plate to take the pieces off. Note any
    piece that came off by itself.
 5. Scan both pieces, bottom face included, named by run and piece, e.g. `run1_plate`. A large flat plate
-   has little shape for the scanner to track; if it loses tracking, markers on the top face help (keep the
-   bed face clear).
+   has little shape for the scanner to track: the PETG pieces' glyphs and side tabs are there for it to lock
+   onto; stickers on the top face help too if it still loses tracking (keep the bed face clear).
 
 No scanner time? Lay a straightedge corner to corner across the plate's bed face, both diagonals: if it
 rocks on the middle with a gap at the corners, the plate is domed; if it touches at the corners with a gap
@@ -82,5 +89,6 @@ Notes to send back, per run: room temperature, chamber temperature at the end, a
 a piece came off by itself, plate type, anything odd.
 
 `flat_plate_150x150x3.stl` (here) and `../asa-bar-h2d/ribbed_bar_200.stl` are the exact reference shapes,
-without the numbers. `build.py` rebuilds both projects from the system presets in your Bambu Studio install,
-reusing the ASA set's build script.
+without the numbers or markers. `build.py` rebuilds both projects from the system presets in your Bambu Studio
+install, reusing the ASA set's build script; `python build.py 2` rebuilds the PETG one alone, leaving the PLA
+file as it printed.
