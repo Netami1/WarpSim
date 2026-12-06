@@ -113,6 +113,8 @@ export interface Calibration {
   hNatural: number; // W/m²K natural convection + linearised radiation
   hFanMax: number; // W/m²K part cooling fan at 100% on the freshly printed surface
   hAuxMax: number; // W/m²K aux fan at 100% on surfaces facing it
+  /** W/m²K on every open surface of the part from the draught the chamber / exhaust fan draws through the case, at 100% */
+  hVent: number;
   hBedContact: number; // W/m²K part/bed contact conductance
   plateResistance: number; // m²K/W from the heater to the plate surface (sheet, magnet, coating)
   /**

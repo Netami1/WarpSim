@@ -37,23 +37,24 @@ export const DEFAULT_CALIBRATION: Calibration = {
   hNatural: 12,
   hFanMax: 110,
   hAuxMax: 45,
+  hVent: 70,
   hBedContact: 400,
   plateResistance: 0.004,
-  buildStep: 10,
+  buildStep: 12.5,
   fanDecayMm: 6,
   passiveChamberGain: 0.3,
   adhesionScale: 1,
   shrinkScale: 1,
   relaxScale: 1,
-  creepScale: 5,
-  creepDecadeK: 50,
+  creepScale: 1.1,
+  creepDecadeK: 23,
   bondShear: 1e-6,
   creepSubsteps: 16,
   bedCoolMin: 20,
   coolGrip: 0,
   removeMin: 30,
-  removeBedC: 0,
-  chamberCoolMin: 30,
+  removeBedC: 37.5,
+  chamberCoolMin: 135,
   adhesionBedPower: 1,
 };
 
@@ -89,8 +90,9 @@ const chamberFanParts = (c: ChamberFan) => ({ chamberFan: c.chamberFan, chamberA
  * by Bambu Studio / OrcaSlicer when the printer supports air filtration (of Bambu's printers only
  * the X1E) and the filament activates it. Otherwise the printer's start G-code decides:
  * - H2C/H2D/H2S/H3C/X2D/P2S/P3C: with the chamber heated to 40 °C or more the air duct switches to
- *   heating (recirculation) and the chamber fan stays off; otherwise "auto-cooling" vents to hold
- *   the chamber near 40 °C (PLA/TPU, third-party PETG) or 50 °C (Bambu PETG and similar).
+ *   heating (recirculation) and the chamber fan stays off; otherwise "auto-cooling" opens the top
+ *   vent and runs the fan at 30–50% (more as the chamber nears its limit) to hold it under 40 °C
+ *   (PLA/TPU, third-party PETG) or 50 °C (Bambu PETG and similar). The draught cools the part.
  * - X1/X1C/X1E/P1S: the chamber fan runs (~70%) only for PLA on a bed above 45 °C, else it is off.
  */
 export function chamberFanFor(
@@ -109,7 +111,7 @@ export function chamberFanFor(
     if (chamberTarget >= 40) return off(`With the chamber heated to ${chamberTarget} °C the printer switches its air duct to heating (recirculation): the chamber fan stays off.`);
     const lowTemp = (f?.vitrification ?? (/^(PLA|TPU)/.test(type) ? 45 : 70)) <= 50;
     const t = lowTemp || f?.vendor !== 'Bambu Lab' ? 40 : 50;
-    return { chamberFan: 'auto', chamberAutoTemp: t, exhaustFan: 0, why: `The printer’s start G-code turns on chamber auto-cooling: the fan vents only as needed to hold the chamber near ${t} °C.` };
+    return { chamberFan: 'auto', chamberAutoTemp: t, exhaustFan: 0, why: `The printer’s start G-code turns on chamber auto-cooling: the top vent opens and the chamber fan runs at 30–50% through the print (more if needed) to keep the chamber under ${t} °C. Its draught cools the part.` };
   }
   if (CLASSIC_MODELS.test(p.model)) {
     if (/^PLA/.test(type) && bed > 45) return { chamberFan: 'fixed', chamberAutoTemp: 40, exhaustFan: 70, why: 'For PLA on a bed above 45 °C the start G-code runs the chamber fan at 70% against heat creep.' };

@@ -225,3 +225,44 @@ through a long wait. The PLA bar doesn't move in any of these (-0.11 to -0.20 ag
 only with long hot-bed time while other parts print. Not changed in the app yet; next: a proper search over the
 shared settings with this removal, and the three-bar print (off at once / 15 min / cold) to test whether a longer
 wait on the bed relaxes the arch, as the model says.
+
+## Removal as it really happened, and the H2D's vented cooling (2026-12-06)
+
+**Search.** With the parts taken off as they were (bed down to 37.5 °C) and the measured enclosure
+(135 min to the room), a parallel search (6 rounds of 12, scored on all twelve pieces at Standard) over creep
+slow-down, creep scale and build step settled at about 23 °C per decade, scale 1.1, step 12.5 mm: rms 0.121
+(ASA 0.114, PLA / PETG 0.136), against 0.182 for the old settings with that removal. The optimum is flat
+(the top five within 0.0015).
+
+**Vented cooling.** The H2D's cloud log of a print with an unheated chamber shows the air duct in cooling mode
+(top vent open) and the chamber fan at 30-50% the whole print, with the chamber at 35-38 °C. That is the
+start G-code's chamber auto-cooling (M142 ... U0.3 V0.5); it stops at the end of the print, and the flap
+closes. The model had that fan off below its 40 / 50 °C target and gave its draught only 4 W/m²K at full speed.
+Now auto-cooling runs the fan at 30-50% (more if needed to hold the target) on every printer that uses it
+(H2C, H2D, H2S, H3C, X2D, P2S, P3C), and its draught adds hVent × fan on the part's open faces during the
+print. On the PLA / PETG pieces (the ASA runs had the chamber heated or the fan off):
+
+| hVent (W/m²K at 100%) | PLA / PETG rms | PETG bar (scan -0.24) | PETG plate (-0.45) | PLA bar (-0.33) |
+|---|---|---|---|---|
+| 0 | 0.134 | -0.06 | -0.39 | -0.21 |
+| 45 | 0.105 | -0.13 | -0.44 | -0.22 |
+| 70 | 0.093 | -0.18 | -0.47 | -0.23 |
+| 100 | 0.088 | -0.23 | -0.49 | -0.23 |
+| 150 | 0.093 | -0.27 | -0.52 | -0.24 |
+
+The draught mostly reaches PETG: PLA already has its 75% aux fan and a strong part fan. Counting the draught on
+the exposed plate as well (a cooler bed surface) made it worse, so it is left out there. hVent 70 (21-35 W/m²K
+at the fan's 30-50%) is taken, short of the best fit, as one PETG bar carries most of it.
+
+**New defaults** (creep slow-down 23, creep scale 1.1, build step 12.5, removal at a 37.5 °C bed, enclosure
+135 min, hVent 70), all twelve pieces:
+
+| | rms all | ASA | PLA / PETG |
+|---|---|---|---|
+| Live before | 0.128 | | |
+| Standard (16) | 0.106 | 0.114 | 0.088 |
+| Accurate (32) | 0.117 | 0.127 | 0.096 |
+
+With the steeper slow-down Accurate no longer matches Standard: creep now happens in a shorter warm window,
+and 32 slices leave the ASA bars 0.06-0.11 mm less arched. The fit is at Standard. Left: the ASA 4 block
+(+0.42 against +0.70), the PLA bar (-0.23 against -0.33) and plate (-0.28 against -0.15).

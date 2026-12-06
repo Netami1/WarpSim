@@ -31,8 +31,11 @@ export function chamberTemperature(s: SimSettings): number {
 }
 
 /**
- * Steady chamber air temperature and how hard the chamber fan runs (0–1). An 'auto' fan is a
- * thermostat: it only vents what is needed to hold the chamber at chamberAutoTemp.
+ * Steady chamber air temperature and how hard the chamber fan runs (0–1). 'auto' is Bambu's
+ * chamber auto-cooling (the air duct's cooling mode, top vent open): the start G-code's
+ * M142 … U0.3 V0.5 keeps the fan between 30% and 50%, ramping up over the last 5 °C below
+ * chamberAutoTemp, and an H2D logged it at 30–50% through a whole print with the chamber well
+ * under its 40 °C. If even that cannot hold the target, the fan runs harder.
  */
 export function chamberState(s: SimSettings): { temp: number; fan: number } {
   const { printer, temps, cooling, calib } = s;
@@ -44,10 +47,15 @@ export function chamberState(s: SimSettings): { temp: number; fan: number } {
   let t = passive(fan);
   if (cooling.chamberFan === 'auto') {
     const target = Math.max(room, cooling.chamberAutoTemp);
+    // the firmware's floor, rising from 30% at 5 °C under the target to 50% at it
+    const ramp = (tt: number) => AUTO_FAN_MIN + (AUTO_FAN_MAX - AUTO_FAN_MIN) * Math.min(1, Math.max(0, (tt - (target - 5)) / 5));
+    fan = AUTO_FAN_MIN;
+    for (let i = 0; i < 4; i++) { t = passive(fan); fan = ramp(t); }
+    t = passive(fan);
     if (t > target) {
       // the fan speed that brings the chamber down to the target, at most full speed
-      const need = 2 * (1 - (target - room) / Math.max(1e-6, t - room));
-      fan = Math.min(1, need);
+      const need = 2 * (1 - (target - room) / Math.max(1e-6, passive(0) - room));
+      fan = Math.max(fan, Math.min(1, need));
       t = Math.max(target, passive(fan));
     }
   }
@@ -57,12 +65,17 @@ export function chamberState(s: SimSettings): { temp: number; fan: number } {
   return { temp: t, fan };
 }
 
+/** Bambu's chamber auto-cooling fan range (M142 U / V). */
+export const AUTO_FAN_MIN = 0.3, AUTO_FAN_MAX = 0.5;
+
 /** Extra convection on an open-frame printer: room drafts reach every surface. */
 export const OPEN_DRAFT_H = 15;
 
 /**
  * Temperature of the plate surface the part sits on. The set point is measured in the heater;
  * the sheet, magnet and coating above it lose heat to the air, more so in drafts on an open frame.
+ * (The chamber fan's draught is left out here: counting it on the plate made the scanned PLA / PETG
+ * pieces fit worse.)
  */
 export function bedSurfaceTemp(s: SimSettings): number {
   const air = chamberTemperature(s);
@@ -182,7 +195,7 @@ export function runThermal(
   }
 
   // --- explicit time step limit
-  const hMax = (cal.hNatural + cal.hFanMax + (hasAux ? cal.hAuxMax : 0) + 5) * hScale;
+  const hMax = (cal.hNatural + cal.hFanMax + (hasAux ? cal.hAuxMax : 0) + (cal.hVent || 0) + 5) * hScale;
   let dtc = Infinity;
   for (let v = 0; v < n; v++) {
     let g = 0;
@@ -211,7 +224,8 @@ export function runThermal(
   const cte = mat.cte;
   // open-frame printers see room drafts on every surface
   const hNat = (cal.hNatural + (s.printer.enclosed ? 0 : OPEN_DRAFT_H)) * hScale, hFan = cal.hFanMax * hScale, hAuxM = cal.hAuxMax * hScale;
-  const hExh = (s.printer.enclosed ? 4 * chamberState(s).fan : 0) * hScale;
+  // the chamber fan's draught through the case (it stops with the print, so not in the cool-down)
+  const hExh = (s.printer.enclosed ? (cal.hVent || 0) * chamberState(s).fan : 0) * hScale;
   const decay = new Float64Array(nz + 1);
   for (let d = 0; d <= nz; d++) decay[d] = Math.exp(-(d * dz) / cal.fanDecayMm);
 
