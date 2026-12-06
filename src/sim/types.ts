@@ -139,6 +139,8 @@ export interface Calibration {
    * as it grips when fresh.)
    */
   bondShear: number;
+  /** solves each creep step's dose is spent over, re-solved in between (1 = one solve per step) */
+  creepSubsteps: number;
 }
 
 export interface SimSettings {

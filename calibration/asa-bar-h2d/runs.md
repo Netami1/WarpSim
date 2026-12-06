@@ -172,3 +172,8 @@ Where it is still off:
   an A1, 1.7 mm in ABS on an X1C. That is roughly what the bar rule above gives when scaled to a plate, but no
   plate has been scanned. A PLA plate checked with a straightedge would test it.
 - Peel risks barely moved (calibrate.ts), so the peel-risk judgements still stand.
+
+**Joint refit (2026-12-06):** refitted with the PLA and PETG scans against all twelve pieces
+(`../pla-petg-h2d/runs.md`, "Joint refit"): creep spread over two solves per step, creep slow-down 50 °C per
+decade. ASA's rms went from 0.14 to 0.13 mm; the bars got closer, and the blocks' compressed trend with the bed
+got a little worse.

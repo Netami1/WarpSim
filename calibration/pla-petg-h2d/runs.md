@@ -81,3 +81,56 @@ half of ASA's and PLA's 0.0151 and 0.0143.
 So run 2 lines up with run 1: the refit over-predicts the plate and under-predicts the bar, with the bar's
 gap the larger here (2.4× against 1.4×). Every piece came off bent the way the refit says. A refit to both
 materials would need the thin plate bent less and the ribbed bar more.
+
+## Joint refit
+
+`../joint-fit.ts` scores the model against all twelve scanned pieces at once (the eight ASA pieces and these
+four), each in the layout and settings it printed with and measured the way its scan was. It changes only
+settings shared by every plastic, so ASA moves too; the rule was to keep it only if ASA stayed near its
+0.14 mm rms while PLA and PETG improved.
+
+What the search found:
+
+- **Creep was integrated too coarsely.** Creep is solved once per build step (10 mm). A plate whose tallest
+  piece is under 10 mm, like these, got one creep solve for the whole print, so the hot bottom relaxed once
+  and the stress it shed never moved on. Each step's creep is now spread over several solves (Creep
+  accuracy): Standard, 2 solves, is within 0.015 mm of 4 on every piece and is the default; Accurate, 4,
+  is what the settings were fitted at.
+- **Creep slows by ten for every 50 °C below the solid temperature**, not 30 °C. Creep scale stays 5.
+- No shared setting bends the PLA/PETG bars more while bending the plates less: every one moves both the
+  same way. The model's bar arch grows with the time the bar spends on the hot bed after it is finished,
+  hours in the ASA layout while the 30 mm block prints and minutes in this one. The same PLA bar modelled
+  beside the ASA block arches -0.32 mm, beside the plate -0.20 mm (Accurate). The scans show no such
+  dependence: PLA's bar, printed beside the plate, follows the bar rule fitted to the ASA bars.
+
+| Piece | Scan | Before | Joint refit | Before − scan | Refit − scan |
+|---|---|---|---|---|---|
+| ASA 1 bar | -0.53 | -0.62 | -0.51 | -0.09 | +0.02 |
+| ASA 2 bar | -0.83 | -0.82 | -0.78 | +0.01 | +0.05 |
+| ASA 3 bar | -0.73 | -0.59 | -0.66 | +0.14 | +0.07 |
+| ASA 4 bar | -0.52 | -0.44 | -0.57 | +0.08 | -0.05 |
+| ASA 1 block | +0.03 | +0.18 | +0.14 | +0.15 | +0.11 |
+| ASA 2 block | +0.11 | +0.36 | +0.30 | +0.25 | +0.19 |
+| ASA 3 block | +0.37 | +0.49 | +0.39 | +0.12 | +0.02 |
+| ASA 4 block | +0.70 | +0.54 | +0.43 | -0.16 | -0.27 |
+| PLA 1 bar | -0.33 | -0.14 | -0.10 | +0.19 | +0.23 |
+| PLA 1 plate | -0.15 | -0.53 | -0.34 | -0.38 | -0.19 |
+| PETG 2 bar | -0.24 | -0.10 | -0.10 | +0.14 | +0.14 |
+| PETG 2 plate | -0.45 | -0.64 | -0.51 | -0.19 | -0.06 |
+| **rms, all 12** | | | | **0.183** | **0.143** |
+| rms, ASA | | | | 0.141 | 0.130 |
+| rms, PLA / PETG | | | | 0.246 | 0.167 |
+
+mm, ends (or corners) minus middle; normal resolution, Standard creep accuracy. The plates' scan figures are
+the mid-thickness ones; PETG's room temperature wasn't logged and is taken as 25 °C.
+
+ASA got slightly better (its bars much better, its cool-bed block's curl further under) and the plates came
+much closer. Still off:
+
+- **The PLA/PETG bars arch 2-3× too little**, because of the time-on-the-bed effect above. Fixing it needs a
+  change to how creep builds the arch, not a setting.
+- **The ASA blocks' trend with the bed is compressed further**: +0.11 mm too much curl at bed 100, -0.27 mm
+  too little at bed 85.
+- The PLA plate is still domed twice the scan (-0.34 against -0.15 mm).
+
+Cost: Standard creep accuracy makes a full run about 20% slower than one solve per step; Accurate about 45%.

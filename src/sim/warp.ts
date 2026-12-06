@@ -136,12 +136,12 @@ export class WarpSession {
       if (tLast < tEnd) add(tEnd, snapAt < th.snapshots.length ? th.snapshots[snapAt].temp : th.tempEnd);
       tCreep = tEnd;
     };
-    /** Relax each voxel's in-plane stress by this step's dose, at solution u. */
-    const relax = (u: Float64Array) => {
+    /** Relax each voxel's in-plane stress by `share` of this step's dose, at solution u. */
+    const relax = (u: Float64Array, share = 1) => {
       for (let v = 0; v < n0; v++) {
         if (vk[v] > bornTo || dose[v] <= 0) continue;
         elemPlaneStrain(fe, u, v, dx, eps3, 0);
-        const f = 1 - Math.exp(-dose[v]);
+        const f = 1 - Math.exp(-share * dose[v]);
         creep[3 * v] += f * (eps3[0] - eigS[v] - planeS[3 * v]);
         creep[3 * v + 1] += f * (eps3[1] - eigS[v] - planeS[3 * v + 1]);
         creep[3 * v + 2] += f * (eps3[2] - planeS[3 * v + 2]);
@@ -161,6 +161,22 @@ export class WarpSession {
         }
       }
     };
+    // each creep step's dose is spent over `subs` solves, re-solved in between, so the stress that
+    // relaxes in one place can move to another within the step (one solve per step under-counts creep
+    // where a step is long: a part lower than one build step creeps in one step over the whole print)
+    const subs = Math.max(1, Math.round(cal.creepSubsteps || 1));
+    /** Solve at the state set, spend this step's dose in `subs` solves; returns the first solution. */
+    const creepSolve = (refresh: () => void) => {
+      let first: Float64Array | null = null;
+      for (let k = 0; k < (creepOn ? subs : 1); k++) {
+        if (k > 0) refresh();
+        const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
+        const u: Float64Array = solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, (first ?? uPrev) ?? undefined, 1e-4, cal.bondShear).u;
+        first ??= u;
+        if (creepOn) relax(u, 1 / subs);
+      }
+      return first!;
+    };
     for (let si = 0; si < stages.length; si++) {
       const snap = stages[si];
       progress?.('Warp on the bed', at(SPAN.onBed, (0.5 * si) / Math.max(1, stages.length)));
@@ -171,9 +187,7 @@ export class WarpSession {
       bornTo = snap.slab;
       setState(snap.slab, snap.temp, snap.relaxed);
       if (creepOn) doseTo(snap.t);
-      const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
-      uPrev = solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, uPrev ?? undefined, 1e-4, cal.bondShear).u;
-      if (creepOn) relax(uPrev);
+      uPrev = creepSolve(() => setState(snap.slab, snap.temp, snap.relaxed));
     }
     for (let v = 0; v < n0; v++) if (vk[v] > bornTo && uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
     if (creepOn) {
@@ -181,8 +195,7 @@ export class WarpSession {
       bornTo = vm.grid.nz;
       setState(bornTo, th.tempEnd, th.relaxedStrain);
       doseTo(th.printTime);
-      const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
-      relax(solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, uPrev ?? undefined, 1e-4, cal.bondShear).u);
+      creepSolve(() => setState(bornTo, th.tempEnd, th.relaxedStrain));
     }
     // what crept is part of each voxel's stress-free in-plane state from here on, like its birth strain
     const birthEnd = birth.slice();
@@ -199,8 +212,7 @@ export class WarpSession {
           if (T === T) dose[v] += dt / (T >= Ts ? 0.2 * tauC0 : tauC0 * Math.pow(10, (Ts - T) / decK));
         }
       }
-      const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
-      relax(solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, uPrev ?? undefined, 1e-4, cal.bondShear).u);
+      creepSolve(() => setState(bornTo, th.tempRemoval, th.relaxedRemoval));
     }
     // birth: the stress-free in-plane state when the part comes off; birthEnd: at the end of the print
     for (let i = 0; i < 3 * n0; i++) birth[i] += creep[i];
