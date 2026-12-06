@@ -5,7 +5,7 @@ WarpSim's predictions in README.md assume a 25 °C room.
 | Run | Date | Room | Chamber at end | Lift on the bed at the end | Came off by itself? | Plate | Notes |
 |---|---|---|---|---|---|---|---|
 | 1 PLA | 2026-12-05 | 78 °F (25.6 °C) | 32 °C (predicted 34 °C) | | | Textured PEI | Printed with the process re-selected as "0.20mm Standard @BBL H2D - Copy"; it prints the same as the file built (README). |
-| 2 PETG | | | (predicted 39 °C) | | | Textured PEI | |
+| 2 PETG | 2026-12-06 | | 38 °C (predicted 39 °C) | | | Textured PEI | Printed in black, with the scan markers. |
 
 Run 1 re-predicted for the 25.6 °C room: bar -0.14 mm, plate corners -0.53 mm (README: -0.14 / -0.55), chamber
 still 34 °C, so the model runs the chamber 2 °C warm here. At the real 32 °C the ASA bar rule (0.0151 mm per °C ×
@@ -22,6 +22,7 @@ predicts it: after a best-fit plane, the four 10 × 10 mm corners minus a 20 mm 
 |---|---|---|---|---|---|---|
 | Run 1 PLA plate | Warp_test_pla_block (named block, it is the plate) | 149.6 × 149.6 mm | mean 2.98 mm, 2.81-3.30 off the number | **domed: bed face -0.19 mm, top face -0.11 mm, mid-thickness -0.15 mm** | -0.53 / +0.31 mm | Warp_test_pla_block/run1_plate.scanruler |
 | Run 1 PLA bar | warp_test_pla_bar | 199.95 × 20.1 mm | base 3.90 mm (3.78-3.97), even end to end | **arched, ends down: -0.33 mm** (bed face and top face alike; -0.34 / -0.31 at the two ends, no twist) | -0.14 / +0.13 mm; ASA bar rule -0.35 | warp_test_pla_bar/run1_bar.scanruler |
+| Run 2 PETG plate | warp_test_petg_block (named block, it is the plate) | 149.5 × 149.5 mm | mean 3.03 mm, 2.90-3.09 as a smooth wedge | **domed: bed face -0.44 mm, top face -0.46 mm, mid-thickness -0.45 mm** | -0.64 / +0.04 mm | warp_test_petg_block/run2_plate.scanruler |
 
 Run 1 plate: hard to scan and stitch, so it was checked first. Size, square outline, mean thickness (2.98 mm),
 the number's height (0.59 mm) and four edge sections (one clean wall each, no steps or doubled surfaces) all
@@ -48,3 +49,18 @@ model has it the wrong way (+0.13 mm). The number is at the scan's -X end.
 So run 1 splits the refit's two predictions: it over-predicts the plate (-0.53 against -0.15 mm) and
 under-predicts the bar (-0.14 against -0.33 mm), while the bed-minus-chamber rule fitted to ASA carries over to
 PLA's bar unchanged. Both pieces came off bent the way the refit says, not the way the old model said.
+
+Run 2 plate: CrealityScan's own simplify failed on the 9.5 M-triangle mesh, so it was reduced in Blender
+(collapse decimation) to 1.5 M triangles, `Mesh_warp_test_petg_block_1.5M.ply` beside the original, and
+measured on that. The scan came in upside down and was turned over onto its bed face. The stitch checks out:
+the outline is 149.5 mm square, with all 12 side tabs where the design has them; sections at ±50 mm and
+through the middle each way are one clean loop, 3 mm thick, with no doubled surfaces; the glyphs stand
+0.6 mm proud. Most telling, the bed face and the top face, scanned in different passes, bend alike (-0.44
+and -0.46 mm). The thickness runs as a smooth wedge, 2.90 mm at one corner to 3.09 mm at the opposite one,
+which is either the print or a 0.05° tilt between passes. A best-fit plane takes it out, so the warp
+figures stand either way. One 5 mm cell, where a tracking sticker's filled patch has a pinhole, was left out.
+
+The plate came out domed by -0.45 mm, as the refit predicts (-0.64 mm, about 40 % too much), against the old
+model's +0.04 mm. PETG domed three times as much as PLA (-0.15 mm), on a bed 15 °C hotter (70 against 55 °C)
+with the chamber 6 °C warmer (38 against 32 °C). The refit over-predicts it by much less than PLA's plate
+(1.4× against 3.5×).
