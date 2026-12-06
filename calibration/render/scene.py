@@ -1,5 +1,7 @@
-"""Blender: render the printed calibration pieces from pieces.json. 1 unit = 1 mm.
-blender -b -P scene.py -- pieces.json out.png [samples]"""
+"""Blender: render the printed calibration pieces. 1 unit = 1 mm.
+blender -b --factory-startup -P scene.py -- layout.json out.png [samples] [exaggerate] [footer]
+A piece is either a list of triangles (the designed model) or {stl, at, warp}: a scan, its bed face's
+bend (warp, a polynomial) scaled by `exaggerate`, moved to `at`."""
 import json
 import math
 import sys
@@ -10,6 +12,8 @@ from mathutils import Vector
 argv = sys.argv[sys.argv.index("--") + 1:]
 src, out = argv[0], argv[1]
 samples = int(argv[2]) if len(argv) > 2 else 128
+exaggerate = float(argv[3]) if len(argv) > 3 else 1.0
+footer = argv[4] if len(argv) > 4 else ""
 groups = json.load(open(src))
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -32,14 +36,49 @@ def srgb(h):
     return tuple(((v + 0.055) / 1.055) ** 2.4 if v > 0.04045 else v / 12.92 for v in c)
 
 
-MATS = {"ASA": material("ASA", srgb("#D8D2C6"), 0.55), "PLA": material("PLA", srgb("#00AE42"), 0.4)}
+MATS = {"ASA": material("ASA", srgb("#1F2023"), 0.45, 0.5), "PLA": material("PLA", srgb("#00AE42"), 0.4)}
 ink = material("ink", srgb("#2B2F36"), 0.8, 0.1)
 ink_soft = material("ink soft", srgb("#5F6670"), 0.8, 0.1)
 
 LABEL_TURN = math.radians(-22)  # labels turned to face the camera's azimuth
 lo = Vector((1e9, 1e9, 0)); hi = Vector((-1e9, -1e9, 0))
+
+
+def add_scan(name, piece, mat):
+    """Import a scanned piece, scale its bed face's bend by `exaggerate`, centre it on piece['at']."""
+    import numpy as np
+    global lo, hi
+    bpy.ops.wm.stl_import(filepath=piece["stl"])
+    ob = bpy.context.selected_objects[0]
+    ob.name = name
+    me = ob.data
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    w = piece["warp"]
+    u = np.clip((co[:, 0] - w["centre"][0]) / w["scale"][0], -1.15, 1.15)
+    v = np.clip((co[:, 1] - w["centre"][1]) / w["scale"][1], -1.15, 1.15)
+    bend = sum(c * u ** i * v ** j for (i, j), c in zip(w["terms"], w["coef"]))
+    co[:, 2] += (exaggerate - 1.0) * bend
+    mid = (co[:, :2].min(0) + co[:, :2].max(0)) / 2
+    co[:, 0] += piece["at"][0] - mid[0]
+    co[:, 1] += piece["at"][1] - mid[1]
+    co[:, 2] -= co[:, 2].min()  # rest it on the ground
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
+    ob.data.materials.clear(); ob.data.materials.append(mat)
+    bpy.context.view_layer.objects.active = ob
+    try:
+        bpy.ops.object.shade_auto_smooth(angle=math.radians(40))
+    except Exception:
+        bpy.ops.object.shade_smooth()
+    lo.x, lo.y = min(lo.x, co[:, 0].min()), min(lo.y, co[:, 1].min())
+    hi.x, hi.y = max(hi.x, co[:, 0].max()), max(hi.y, co[:, 1].max())
 for gi, g in enumerate(groups):
     for pi, tris in enumerate(g["pieces"]):
+        if isinstance(tris, dict):
+            add_scan(f"g{gi}p{pi}", tris, MATS[g["material"]])
+            continue
         verts, faces, index = [], [], {}
         for t in tris:
             f = []
@@ -70,6 +109,17 @@ for gi, g in enumerate(groups):
         to.data.materials.append(mat)
         scene.collection.objects.link(to)
         lo.y = min(lo.y, to.location.y - 10)
+
+if footer:
+    cu = bpy.data.curves.new("footer", "FONT")
+    import re
+    cu.body = re.sub(r"(\d+)x\b", lambda m: m.group(1) + "×", footer)
+    cu.align_x = "CENTER"; cu.align_y = "TOP"; cu.size = 9; cu.extrude = 0.05
+    fo = bpy.data.objects.new("footer", cu)
+    fo.location = ((lo.x + hi.x) / 2, lo.y - 40, 0.05)
+    fo.rotation_euler = (0, 0, LABEL_TURN)
+    fo.data.materials.append(ink_soft)
+    scene.collection.objects.link(fo)
 
 # ground
 bpy.ops.mesh.primitive_plane_add(size=4000, location=(0, 0, 0))
