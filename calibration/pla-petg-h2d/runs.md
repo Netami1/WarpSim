@@ -23,6 +23,7 @@ predicts it: after a best-fit plane, the four 10 × 10 mm corners minus a 20 mm 
 | Run 1 PLA plate | Warp_test_pla_block (named block, it is the plate) | 149.6 × 149.6 mm | mean 2.98 mm, 2.81-3.30 off the number | **domed: bed face -0.19 mm, top face -0.11 mm, mid-thickness -0.15 mm** | -0.53 / +0.31 mm | Warp_test_pla_block/run1_plate.scanruler |
 | Run 1 PLA bar | warp_test_pla_bar | 199.95 × 20.1 mm | base 3.90 mm (3.78-3.97), even end to end | **arched, ends down: -0.33 mm** (bed face and top face alike; -0.34 / -0.31 at the two ends, no twist) | -0.14 / +0.13 mm; ASA bar rule -0.35 | warp_test_pla_bar/run1_bar.scanruler |
 | Run 2 PETG plate | warp_test_petg_block (named block, it is the plate) | 149.5 × 149.5 mm | mean 3.03 mm, 2.90-3.09 as a smooth wedge | **domed: bed face -0.44 mm, top face -0.46 mm, mid-thickness -0.45 mm** | -0.64 / +0.04 mm | warp_test_petg_block/run2_plate.scanruler |
+| Run 2 PETG bar | warp_test_petg_bar | 199.4 × 20.0 mm | base 3.92 mm (3.86-4.00 off the glyphs), even end to end | **arched, ends down: -0.24 mm** (bed face; top of base -0.21; -0.23 / -0.25 at the two ends, rows -0.22 to -0.27, no twist) | -0.10 / +0.01 mm; ASA bar rule -0.48 | warp_test_petg_bar/run2_bar.scanruler |
 
 Run 1 plate: hard to scan and stitch, so it was checked first. Size, square outline, mean thickness (2.98 mm),
 the number's height (0.59 mm) and four edge sections (one clean wall each, no steps or doubled surfaces) all
@@ -64,3 +65,19 @@ The plate came out domed by -0.45 mm, as the refit predicts (-0.64 mm, about 40 
 model's +0.04 mm. PETG domed three times as much as PLA (-0.15 mm), on a bed 15 °C hotter (70 against 55 °C)
 with the chamber 6 °C warmer (38 against 32 °C). The refit over-predicts it by much less than PLA's plate
 (1.4× against 3.5×).
+
+Run 2 bar: 2.4 M triangles, measured as it came, with the same script and cells that give PLA's -0.33 mm. A
+clean scan: the outline has all 8 side tabs at the design's places, sections at both ends, the middle and
+along both sides are one closed loop each, and the base is an even 3.9 mm thick away from the glyphs. It came
+out 199.4 mm long, 0.5 mm shorter than PLA's, about what PETG's larger shrinkage would give. It arched
+-0.24 mm, ends down, the bed face and the top of the base alike (-0.24 / -0.21; the top reads a little less
+where glyph cells get in), both ends and all four rows the same.
+
+The refit under-predicts it again (-0.10 mm, about 2.4× too little) and the old model has it flat (+0.01 mm).
+This time the ASA bar rule over-predicts, by about 2×: 0.0151 × (70 − 38 °C) gives -0.48 mm. So the
+bed-minus-chamber rule fits ASA and PLA but not PETG; per °C of bed over chamber, PETG's bar bent 0.0075 mm,
+half of ASA's and PLA's 0.0151 and 0.0143.
+
+So run 2 lines up with run 1: the refit over-predicts the plate and under-predicts the bar, with the bar's
+gap the larger here (2.4× against 1.4×). Every piece came off bent the way the refit says. A refit to both
+materials would need the thin plate bent less and the ribbed bar more.
