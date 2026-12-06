@@ -134,3 +134,59 @@ much closer. Still off:
 - The PLA plate is still domed twice the scan (-0.34 against -0.15 mm).
 
 Cost: Standard creep accuracy makes a full run about 20% slower than one solve per step; Accurate about 45%.
+
+## Creep settled in time, and the bed's cool-down measured
+
+The joint refit's creep wasn't settled: its answers kept moving with the number of solves per step, the thin
+plates by 0.1-0.2 mm between 4, 8 and 16. Two causes:
+
+- **Relax after the solve.** Each solve let a voxel's stress relax, and the next solve put part of it back, so
+  more solves meant more rounds of an iteration that never finished. Each slice is now solved with its creep
+  built in (the exponential rule for a Maxwell element: over a slice with dose x the voxel's modulus is scaled by
+  (1 - e^-x) / x and the stress it carried in decays by e^-x), so a hot voxel ends the slice relaxed in one solve.
+- **Time resolution.** Each slice sees the part at one moment's temperatures. The thermal history (a snapshot per
+  layer, one a minute through the cool-down) takes about 32 slices to settle: 16 lands within 0.04 mm of 32 on
+  every piece, and 32, 64 and every snapshot agree within 0.03 mm.
+
+Settled, at the 10-minute bed cool-down the model assumed, the PLA and PETG bars arch about half as much again as
+before (-0.08 / -0.03 mm): the joint refit's better bars came from cutting time too coarsely, not from the physics.
+
+The bed cool-down was a guess, so it was measured: `../templog.ps1` (reads Bambu Studio's Device tab) and
+`../cloudlog.mjs` (Bambu's cloud status feed, read-only) logged the H2D after a PLA print at a 60 °C bed. The
+bed's lead over the chamber fell with a time constant of 18-20 min (`../templogs/2026-12-06-h2d-bed-cooldown.csv`:
+60 to 45 °C in 17.5 min while the chamber held 36-39 °C), not 10. Refitted at 32 slices on all twelve pieces,
+the error is flat from 20 to 40 min (rms 0.151 at 10 min, 0.128 at 20, 0.122 at 30, 0.123 at 40, 0.127 at 50),
+and creep scale 5 and a slow-down of 50 °C per decade stay the best with it (3, 8 and 55, 60 tried). The default
+is now the measured 20 min.
+
+| Piece | Scan | Joint refit (live before) | Now, Accurate | Now, Standard | Joint refit − scan | Now − scan (Accurate) |
+|---|---|---|---|---|---|---|
+| ASA 1 bar | -0.53 | -0.51 | -0.59 | -0.63 | +0.02 | -0.06 |
+| ASA 2 bar | -0.83 | -0.78 | -0.84 | -0.89 | +0.05 | -0.01 |
+| ASA 3 bar | -0.73 | -0.66 | -0.64 | -0.68 | +0.07 | +0.09 |
+| ASA 4 bar | -0.52 | -0.57 | -0.52 | -0.57 | -0.05 | +0.00 |
+| ASA 1 block | +0.03 | +0.14 | +0.12 | +0.13 | +0.11 | +0.09 |
+| ASA 2 block | +0.11 | +0.30 | +0.29 | +0.29 | +0.19 | +0.18 |
+| ASA 3 block | +0.37 | +0.39 | +0.39 | +0.39 | +0.02 | +0.02 |
+| ASA 4 block | +0.70 | +0.43 | +0.43 | +0.43 | -0.27 | -0.27 |
+| PLA 1 bar | -0.33 | -0.10 | -0.16 | -0.17 | +0.23 | +0.17 |
+| PLA 1 plate | -0.15 | -0.34 | -0.27 | -0.26 | -0.19 | -0.12 |
+| PETG 2 bar | -0.24 | -0.10 | -0.12 | -0.14 | +0.14 | +0.12 |
+| PETG 2 plate | -0.45 | -0.51 | -0.34 | -0.31 | -0.06 | +0.11 |
+| **rms, all 12** | | 0.143 | **0.128** | 0.129 | | |
+| rms, ASA | | 0.130 | 0.126 | 0.129 | | |
+| rms, PLA / PETG | | 0.167 | 0.132 | 0.131 | | |
+
+mm, measured as above; normal resolution. "Joint refit" is the previous table's (two solves per step, which
+wasn't settled). Creep accuracy is now Quick 8 / Standard 16 (default) / Accurate 32 slices per step;
+Standard takes about 60 % of Accurate's time, Quick about 40 %, and Standard about 2.5× one slice per step.
+
+Still off:
+
+- **The PLA/PETG bars still arch about half the scan** (-0.16 / -0.12 against -0.33 / -0.24). The bed cool-down
+  is the one shared setting that moves them much (-0.21 / -0.18 at 30 min), and it is now measured, so the
+  missing arch needs a mechanism, not a setting.
+- The ASA blocks' trend with the bed is still compressed: +0.18 mm too much curl at bed 100 (ASA 2), -0.27 mm
+  too little at bed 85 (ASA 4).
+- The cool-down was measured once, after PLA at a 60 °C bed; the ASA runs cooled from 85-100 °C. Log the next
+  prints (`node calibration/cloudlog.mjs log --out calibration/templogs/<run>`) to check it holds there.

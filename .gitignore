@@ -6,3 +6,7 @@ __pycache__/
 .claude/settings.local.json
 .env*
 *.local
+
+# templog.ps1 evidence crops (the CSVs are kept)
+calibration/templogs/*/frames/
+calibration/templogs/*/state.jsonl

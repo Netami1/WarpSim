@@ -177,3 +177,8 @@ Where it is still off:
 (`../pla-petg-h2d/runs.md`, "Joint refit"): creep spread over two solves per step, creep slow-down 50 °C per
 decade. ASA's rms went from 0.14 to 0.13 mm; the bars got closer, and the blocks' compressed trend with the bed
 got a little worse.
+
+**Creep settled and the bed cool-down measured (2026-12-06):** creep is now solved with its relaxation built
+into each slice, 32 slices per step for the fit (16 by default), and the bed's cool-down after the print is
+the measured 20 min instead of 10 (`../pla-petg-h2d/runs.md`, "Creep settled in time"). ASA's rms went from
+0.130 to 0.126 mm: the bars within 0.09 mm, the blocks as before (ASA 4's curl still 0.27 mm under).
