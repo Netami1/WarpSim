@@ -1,14 +1,14 @@
 import { MATERIAL_FAMILIES, materialForType } from './data/materials';
 import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
 import { printerLimits, type LocalLibrary } from './io/profiles';
-import { brimWidthFor, firstLayer, type BrimType } from './sim/autobrim';
+import { brimWidthFor, firstLayer, partBrims, type BrimType } from './sim/autobrim';
 import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
 import { buildLibrary, forget, permission, recall, remember, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
 import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type OrientResult } from './io/orient';
 import { centreOnPlate, orientObject, placement, plateMesh, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
 import { SAMPLES } from './io/samples';
-import { defaultParams, setParam } from './sim/optimize';
+import { defaultParams, optimize, sensitivity, setParam, type OptContext } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, RemovalAdvice, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
@@ -295,7 +295,69 @@ function cancel() {
   for (const p of pending.values()) p.reject(new Error('Cancelled'));
   pending.clear();
   startWorker();
+  poolStop();
 }
+
+// The optimizer's and the sensitivity sweep's runs are independent of each other, so they go to a
+// pool of workers, each keeping the part loaded between its runs. One per core, not per thread: on
+// an 8-core, 16-thread CPU, 8 at once ran 25 simulations a minute and 12 only 26, while leaving the
+// computer slow to use. The pool is started for one optimisation or sweep and stopped after it.
+const POOL_SIZE = Math.max(1, Math.min(8, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+interface PoolJob { req: DistOmit<WorkerRequest, 'id'>; resolve: (m: WorkerResponse) => void; reject: (e: Error) => void; onProgress?: (f: number) => void }
+let pool: { w: Worker; job: PoolJob | null }[] = [];
+const poolQueue: PoolJob[] = [];
+function poolNext() {
+  for (const slot of pool) {
+    if (slot.job || !poolQueue.length) continue;
+    slot.job = poolQueue.shift()!;
+    slot.w.postMessage({ ...slot.job.req, id: ++reqId });
+  }
+}
+function poolCall(req: DistOmit<WorkerRequest, 'id'>, onProgress?: (f: number) => void): Promise<WorkerResponse> {
+  while (pool.length < POOL_SIZE) {
+    const slot: { w: Worker; job: PoolJob | null } = { w: new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' }), job: null };
+    slot.w.onmessage = (ev: MessageEvent<WorkerResponse>) => {
+      const m = ev.data, j = slot.job;
+      if (m.type === 'progress') { j?.onProgress?.(m.fraction); return; }
+      slot.job = null;
+      if (j) { if (m.type === 'error') j.reject(new Error(m.message)); else j.resolve(m); }
+      poolNext();
+    };
+    slot.w.onerror = (e) => { const j = slot.job; slot.job = null; j?.reject(new Error(e.message || 'Worker crashed')); poolNext(); };
+    pool.push(slot);
+  }
+  return new Promise((resolve, reject) => { poolQueue.push({ req, resolve, reject, onProgress }); poolNext(); });
+}
+function poolStop() {
+  for (const slot of pool) { slot.w.terminate(); slot.job?.reject(new Error('Cancelled')); }
+  pool = [];
+  for (const j of poolQueue.splice(0)) j.reject(new Error('Cancelled'));
+}
+/** The optimizer's view of the part: its runs go to the pool. The removal sweep runs at `creepSubsteps`. */
+function optContext(mesh: MeshData, creepSubsteps: number): OptContext {
+  const brimWidths = new Map<string, number>();
+  return {
+    parallel: POOL_SIZE,
+    autoBrimWidth(s) {
+      const p = s.process, k = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}`;
+      if (!brimWidths.has(k)) brimWidths.set(k, Math.max(0, ...partBrims(mesh, s).map((b) => b.width)));
+      return brimWidths.get(k)!;
+    },
+    evaluate: (list, onEach) => Promise.all(list.map((settings) => poolCall({ type: 'evaluate', mesh, settings }).then((m) => {
+      if (m.type !== 'evaluate') throw new Error(`unexpected reply ${m.type}`);
+      onEach?.();
+      return m.metrics;
+    }))),
+    sweep: (settings, temps, onProgress) => poolCall({ type: 'sweep', mesh, settings: { ...settings, calib: { ...settings.calib, creepSubsteps } }, temps }, onProgress).then((m) => (m.type === 'sweep' ? m.points : undefined)),
+  };
+}
+/**
+ * The optimizer and the sensitivity sweep run at the fast resolution, with creep cut into at most 4
+ * slices per build step: on a helmet shell and the open tray, ten setting changes each ranked the same
+ * as at 16 slices, scores within 1.5%, in 40% of the time. (Their removal sweep keeps the full count.)
+ */
+const OPT_CREEP_SUBSTEPS = 4;
+const optSettings = (s: SimSettings): SimSettings => ({ ...s, resolution: 'fast', calib: { ...s.calib, creepSubsteps: Math.min(s.calib.creepSubsteps || 1, OPT_CREEP_SUBSTEPS) } });
 /** The busy overlay in the middle of the viewport: a ring filling up, the percentage and the stage. */
 let shownFraction = 0;
 function showProgress(stage: string, f: number | null, cancellable = true) {
@@ -349,14 +411,13 @@ async function runSensitivity() {
   setBusy(true);
   showProgress('Sensitivity sweep', 0);
   try {
-    const m = await call({ type: 'sensitivity', mesh: st.mesh, settings: st.settings, params: activeParams() });
-    if (m.type !== 'sensitivity') return;
+    const m = await sensitivity(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), activeParams(), (f) => showProgress('Sensitivity sweep', f));
     st.sens = { baseline: m.baseline, entries: m.entries };
     st.tab = 'sens';
     renderTabs();
   } catch (e) {
     if ((e as Error).message !== 'Cancelled') alert(`Sensitivity sweep failed: ${(e as Error).message}`);
-  } finally { setBusy(false); }
+  } finally { poolStop(); setBusy(false); }
 }
 
 async function runOptimize() {
@@ -364,15 +425,13 @@ async function runOptimize() {
   setBusy(true);
   showProgress('Optimising', 0);
   try {
-    const m = await call({ type: 'optimize', mesh: st.mesh, settings: st.settings, params: activeParams(), maxEvals: 45 });
-    if (m.type !== 'optimize') return;
-    st.opt = m.result;
+    st.opt = await optimize(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), activeParams(), 90, (f) => showProgress('Optimising', f));
     st.optState = 'new';
     showTab('opt');
     renderOptBanner();
   } catch (e) {
     if ((e as Error).message !== 'Cancelled') alert(`Optimisation failed: ${(e as Error).message}`);
-  } finally { setBusy(false); }
+  } finally { poolStop(); setBusy(false); }
 }
 $('btn-sim').onclick = simulate;
 $('btn-sens').onclick = runSensitivity;

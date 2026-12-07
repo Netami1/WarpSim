@@ -1,6 +1,5 @@
 import { bedSurfaceTemp, coolDownBed } from './thermal';
 import type { Metrics, OptimizeResult, ParamKey, ParamSpec, RemovalAdvice, RemovalPoint, SensitivityEntry, SimSettings } from './types';
-import type { WarpSession } from './warp';
 
 // Settings the optimizer / sensitivity sweep may change.
 
@@ -66,58 +65,84 @@ export function defaultParams(s: SimSettings): ParamSpec[] {
   return out;
 }
 
+/**
+ * What the optimizer needs from the app: the simulations themselves, run in parallel where it can
+ * (a pool of workers, each with the part loaded), and the widest auto brim a setting gives.
+ */
+export interface OptContext {
+  /** runs each settings in the optimizer's quick mode (no full cool-down); onEach after every one finishes */
+  evaluate(list: SimSettings[], onEach?: () => void): Promise<Metrics[]>;
+  /** a full run of s with a removal sweep at these bed temperatures */
+  sweep(s: SimSettings, temps: number[], onProgress?: (f: number) => void): Promise<RemovalPoint[] | undefined>;
+  /** the widest brim auto brim gives a part on this plate */
+  autoBrimWidth(s: SimSettings): number;
+  /** how many simulations run at once */
+  parallel: number;
+}
+
 /** A setting's value as printed. With auto brim that's the widest brim auto gives a part on this plate. */
-function currentValue(session: WarpSession, s: SimSettings, key: ParamKey) {
-  if (key === 'brimWidth' && s.process.brimType === 'auto') return Math.max(0, ...session.partBrims(s).map((b) => b.width));
+function currentValue(ctx: OptContext, s: SimSettings, key: ParamKey) {
+  if (key === 'brimWidth' && s.process.brimType === 'auto') return ctx.autoBrimWidth(s);
   return getParam(s, key);
 }
 
-function settingsWith(session: WarpSession, base: SimSettings, values: Partial<Record<ParamKey, number>>): SimSettings {
+function settingsWith(ctx: OptContext, base: SimSettings, values: Partial<Record<ParamKey, number>>): SimSettings {
   const s: SimSettings = structuredClone(base);
   // only what differs from the base: an unchanged auto brim stays auto (per part), not one width for all
-  for (const [k, v] of Object.entries(values)) if (v !== currentValue(session, base, k as ParamKey)) setParam(s, k as ParamKey, v!);
+  for (const [k, v] of Object.entries(values)) if (v !== currentValue(ctx, base, k as ParamKey)) setParam(s, k as ParamKey, v!);
   return s;
 }
 
-function evaluate(session: WarpSession, base: SimSettings, values: Partial<Record<ParamKey, number>>): Metrics {
-  const s = settingsWith(session, base, values);
-  const r = session.run(s, undefined, false);
-  // keep the material within its comfort zone
-  let penalty = 0;
-  if (r.metrics.chamberTemp > s.material.maxChamber) penalty += 0.2 * (r.metrics.chamberTemp - s.material.maxChamber);
-  return { ...r.metrics, score: r.metrics.score + penalty };
+/** Scores a batch of setting values at once (in parallel), keeping the material within its comfort zone. */
+async function evaluateAll(ctx: OptContext, base: SimSettings, list: Partial<Record<ParamKey, number>>[], onEach?: () => void): Promise<Metrics[]> {
+  const settings = list.map((v) => settingsWith(ctx, base, v));
+  const ms = await ctx.evaluate(settings, onEach);
+  return ms.map((m, i) => {
+    const s = settings[i];
+    let penalty = 0;
+    if (m.chamberTemp > s.material.maxChamber) penalty += 0.2 * (m.chamberTemp - s.material.maxChamber);
+    return { ...m, score: m.score + penalty };
+  });
 }
 
-export function sensitivity(session: WarpSession, base: SimSettings, params: ParamSpec[], onProgress?: (f: number) => void) {
-  const baseline = evaluate(session, base, {});
-  const entries: SensitivityEntry[] = [];
+export async function sensitivity(ctx: OptContext, base: SimSettings, params: ParamSpec[], onProgress?: (f: number) => void) {
+  // every run is independent: the baseline plus each setting at its two ends, all in one batch
+  const ends = params.map((p) => ({ p, cur: currentValue(ctx, base, p.key), lowV: p.boolean ? 0 : p.min, highV: p.boolean ? 1 : p.max }));
+  const list: Partial<Record<ParamKey, number>>[] = [{}];
+  const at = (v: number, cur: number, key: ParamKey) => (v === cur ? 0 : list.push({ [key]: v }) - 1);
+  const idx = ends.map((e) => ({ lo: at(e.lowV, e.cur, e.p.key), hi: at(e.highV, e.cur, e.p.key) }));
   let done = 0;
-  for (const p of params) {
-    const cur = currentValue(session, base, p.key);
-    const lowV = p.boolean ? 0 : p.min, highV = p.boolean ? 1 : p.max;
-    const lo = lowV === cur ? baseline : evaluate(session, base, { [p.key]: lowV });
-    onProgress?.(++done / (2 * params.length));
-    const hi = highV === cur ? baseline : evaluate(session, base, { [p.key]: highV });
-    onProgress?.(++done / (2 * params.length));
-    entries.push({
-      key: p.key, label: p.label, base: cur,
-      low: { value: lowV, score: lo.score, lift: lo.maxLiftOnBed, flat: lo.flatnessAfter },
-      high: { value: highV, score: hi.score, lift: hi.maxLiftOnBed, flat: hi.flatnessAfter },
-    });
-  }
+  const ms = await evaluateAll(ctx, base, list, () => onProgress?.(++done / list.length));
+  const baseline = ms[0];
+  const entries: SensitivityEntry[] = ends.map((e, i) => {
+    const lo = ms[idx[i].lo], hi = ms[idx[i].hi];
+    return {
+      key: e.p.key, label: e.p.label, base: e.cur,
+      low: { value: e.lowV, score: lo.score, lift: lo.maxLiftOnBed, flat: lo.flatnessAfter },
+      high: { value: e.highV, score: hi.score, lift: hi.maxLiftOnBed, flat: hi.flatnessAfter },
+    };
+  });
   entries.sort((a, b) => Math.abs(b.high.score - b.low.score) - Math.abs(a.high.score - a.low.score));
   return { baseline, entries };
 }
 
-/** Pattern search (coordinate descent with step halving) over the chosen parameters. */
-export function optimize(session: WarpSession, base: SimSettings, params: ParamSpec[], maxEvals: number, onProgress?: (f: number) => void): OptimizeResult {
-  const baseValues: Partial<Record<ParamKey, number>> = {};
-  for (const p of params) baseValues[p.key] = currentValue(session, base, p.key);
-  const baseline = evaluate(session, base, {});
-  let bestV = { ...baseValues };
-  let best = baseline;
-  let evals = 1;
-  const history = [{ score: best.score, values: { ...bestV } }];
+/**
+ * Pattern search with step halving, run a round at a time so a round's runs go in parallel: every
+ * setting one step either way at once, then, if several helped, those moves together. The best of
+ * all of them is the next start; when nothing helps, the steps halve until they can't.
+ */
+export async function optimize(ctx: OptContext, base: SimSettings, params: ParamSpec[], maxEvals: number, onProgress?: (f: number) => void): Promise<OptimizeResult> {
+  type Vals = Partial<Record<ParamKey, number>>;
+  const baseValues: Vals = {};
+  for (const p of params) baseValues[p.key] = currentValue(ctx, base, p.key);
+  let evals = 0;
+  const report = () => onProgress?.(0.75 * Math.min(1, evals / maxEvals));
+  const run = (list: Vals[]) => evaluateAll(ctx, base, list, () => { evals++; report(); });
+  let bestV: Vals = { ...baseValues };
+  // the current settings are scored in the first round's batch, alongside the first moves
+  let baseline: Metrics | null = null;
+  let best = { score: Infinity } as Metrics;
+  const history: OptimizeResult['history'] = [];
   const steps = new Map<ParamKey, number>();
   for (const p of params) steps.set(p.key, p.boolean ? 1 : Math.max(p.step, (p.max - p.min) / 4));
   const clampQ = (p: ParamSpec, v: number) => {
@@ -126,50 +151,83 @@ export function optimize(session: WarpSession, base: SimSettings, params: ParamS
     if (p.integer) return Math.round(v);
     return Math.round(v / p.step) * p.step;
   };
-  let improved = true;
-  while (evals < maxEvals && improved) {
-    improved = false;
+  const key = (v: Vals) => JSON.stringify(params.map((p) => v[p.key]));
+  const seen = new Set<string>([key(bestV)]);
+  // settings that changed nothing at all in the first round (an aux fan the part never sees, a chamber
+  // auto-cooling point it never reaches): not worth a run in every round after
+  const inert = new Set<ParamKey>();
+  while (evals < maxEvals) {
+    // one step either way for every setting, from the best so far
+    const moves: { p: ParamSpec; v: Vals }[] = [];
     for (const p of params) {
-      if (evals >= maxEvals) break;
-      const st = steps.get(p.key)!;
-      const cur = bestV[p.key]!;
-      const cands = p.boolean ? [1 - cur] : [cur - st, cur + st];
-      for (const c0 of cands) {
+      if (inert.has(p.key)) continue;
+      const cur = bestV[p.key]!, st = steps.get(p.key)!;
+      for (const c0 of p.boolean ? [1 - cur] : [cur - st, cur + st]) {
         const c = clampQ(p, c0);
-        if (c === cur) continue;
-        const vals = { ...bestV, [p.key]: c };
-        const m = evaluate(session, base, vals);
-        evals++;
-        onProgress?.(0.7 * Math.min(1, evals / maxEvals));
-        if (m.score < best.score - 1e-4) {
-          best = m; bestV = vals; improved = true;
-          history.push({ score: m.score, values: { ...vals } });
-          break;
-        }
+        const v = { ...bestV, [p.key]: c };
+        if (c === cur || seen.has(key(v))) continue;
+        seen.add(key(v));
+        moves.push({ p, v });
       }
     }
-    if (!improved) {
-      // refine steps and keep going while any can still shrink
-      let any = false;
+    const room = maxEvals - evals - (baseline ? 0 : 1);
+    if (moves.length > room) moves.length = Math.max(0, room);
+    const ms = await run([...(baseline ? [] : [{}]), ...moves.map((m) => m.v)]);
+    if (!baseline) {
+      baseline = best = ms.shift()!;
+      history.push({ score: best.score, values: { ...bestV } });
+      const same = (m: Metrics) => m.score === baseline!.score && m.flatnessAfter === baseline!.flatnessAfter && m.maxLiftOnBed === baseline!.maxLiftOnBed;
       for (const p of params) {
-        if (p.boolean) continue;
-        const st = steps.get(p.key)!;
-        if (st / 2 >= p.step) { steps.set(p.key, st / 2); any = true; }
+        const mine = ms.filter((_, i) => moves[i].p === p);
+        if (mine.length && mine.every(same)) inert.add(p.key);
       }
-      improved = any;
     }
+    // each setting's best move, if it beat the best so far
+    const better = new Map<ParamKey, { v: Vals; m: Metrics }>();
+    moves.forEach((mv, i) => {
+      if (!(ms[i].score < best.score - 1e-4)) return;
+      const b = better.get(mv.p.key);
+      if (!b || ms[i].score < b.m.score) better.set(mv.p.key, { v: mv.v, m: ms[i] });
+    });
+    let roundBest = [...better.values()].sort((a, b) => a.m.score - b.m.score)[0];
+    if (roundBest && better.size > 1 && evals < maxEvals) {
+      // several settings helped on their own: try the best two, three, ... of them together, at once
+      const ranked = [...better.entries()].sort((a, b) => a[1].m.score - b[1].m.score);
+      const combos: Vals[] = [];
+      for (let k = 2; k <= ranked.length && combos.length < Math.max(1, ctx.parallel) && evals + combos.length < maxEvals; k++) {
+        const v = { ...bestV };
+        for (const [k2, b] of ranked.slice(0, k)) v[k2] = b.v[k2];
+        if (!seen.has(key(v))) { seen.add(key(v)); combos.push(v); }
+      }
+      const cm = combos.length ? await run(combos) : [];
+      cm.forEach((m, i) => { if (m.score < roundBest!.m.score) roundBest = { v: combos[i], m }; });
+    }
+    if (roundBest) {
+      best = roundBest.m; bestV = roundBest.v;
+      history.push({ score: best.score, values: { ...bestV } });
+      continue;
+    }
+    // nothing helped: refine the steps and keep going while any can still shrink
+    let any = false;
+    for (const p of params) {
+      if (p.boolean) continue;
+      const st = steps.get(p.key)!;
+      if (st / 2 >= p.step) { steps.set(p.key, st / 2); any = true; }
+    }
+    if (!any) break;
   }
+  if (!baseline) baseline = best = (await run([{}]))[0];
+  onProgress?.(0.75);
   // Rank the changes: from the suggestion, put each changed setting back on its own and see how much worse it gets.
   const changed = params.filter((p) => bestV[p.key] !== baseValues[p.key]);
-  const impact: Partial<Record<ParamKey, number>> = {};
-  changed.forEach((p, i) => {
-    impact[p.key] = evaluate(session, base, { ...bestV, [p.key]: baseValues[p.key]! }).score - best.score;
-    evals++;
-    onProgress?.(0.7 + 0.1 * ((i + 1) / changed.length));
-  });
+  const impact: Vals = {};
+  let k = 0;
+  const back = changed.length ? await evaluateAll(ctx, base, changed.map((p) => ({ ...bestV, [p.key]: baseValues[p.key]! })), () => onProgress?.(0.75 + 0.05 * (++k / changed.length))) : [];
+  changed.forEach((p, i) => { impact[p.key] = back[i].score - best.score; });
+  evals += changed.length;
   // and with those settings, when to take the part off the plate
-  const sBest = settingsWith(session, base, bestV);
-  const sweep = session.run(sBest, (_stage, f) => onProgress?.(0.8 + 0.2 * f), false, removalTemps(sBest)).removal;
+  const sBest = settingsWith(ctx, base, bestV);
+  const sweep = await ctx.sweep(sBest, removalTemps(sBest), (f) => onProgress?.(0.8 + 0.2 * f));
   evals++;
   const removal = sweep?.length ? removalAdvice(sweep, sBest) : undefined;
   return { baseline, best, values: bestV, baseValues, evaluations: evals, history, impact, removal };

@@ -1,6 +1,5 @@
 /// <reference lib="webworker" />
 import { autoOrient } from '../io/orient';
-import { optimize, sensitivity } from './optimize';
 import type { MeshData, WorkerRequest, WorkerResponse } from './types';
 import { WarpSession } from './warp';
 
@@ -29,14 +28,11 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
     if (req.type === 'simulate') {
       const result = s.run(req.settings, progress, true);
       post({ id: req.id, type: 'simulate', result });
-    } else if (req.type === 'sensitivity') {
-      const coarse = { ...req.settings, resolution: 'fast' as const };
-      const r = sensitivity(s, coarse, req.params, (f) => progress('Sensitivity sweep', f));
-      post({ id: req.id, type: 'sensitivity', baseline: r.baseline, entries: r.entries });
-    } else if (req.type === 'optimize') {
-      const coarse = { ...req.settings, resolution: 'fast' as const };
-      const result = optimize(s, coarse, req.params, req.maxEvals, (f) => progress('Optimising', f));
-      post({ id: req.id, type: 'optimize', result });
+    } else if (req.type === 'evaluate') {
+      // the optimizer's runs: one of a pool of workers, each with the part loaded (src/main.ts)
+      post({ id: req.id, type: 'evaluate', metrics: s.run(req.settings, undefined, false).metrics });
+    } else if (req.type === 'sweep') {
+      post({ id: req.id, type: 'sweep', points: s.run(req.settings, progress, false, req.temps).removal });
     }
   } catch (e) {
     post({ id: req.id, type: 'error', message: e instanceof Error ? e.message : String(e) });

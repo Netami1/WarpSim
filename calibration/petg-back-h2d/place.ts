@@ -11,7 +11,7 @@ export function placed(path: string) {
   return { mesh: placeOnBed(rotateMesh(raw, o.rot), BED), orient: o.best };
 }
 
-if (process.argv[3]) {
+if (/place\.ts$/.test(process.argv[1] ?? '') && process.argv[3]) { // run as a script, not imported
   const { mesh, orient } = placed(process.argv[2]);
   const P = mesh.positions, I = mesh.indices, nt = I.length / 3;
   const buf = Buffer.alloc(84 + 50 * nt);

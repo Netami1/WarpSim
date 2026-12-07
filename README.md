@@ -153,8 +153,11 @@ and strips g-code and other unused keys.
    With several parts on the plate, each part's bottom flatness is measured against its own best-fit
    plane and the worst part is reported.
 
-The optimizer and sensitivity sweep use the fast resolution and the bonded-only solve ("quick mode"),
-which ranks settings consistently with full runs and costs about 2–3 s per evaluation.
+The optimizer and sensitivity sweep use the fast resolution, the bonded-only solve ("quick mode") and
+at most 4 creep slices per build step, which rank settings as full runs do (ten setting changes on a
+helmet shell and an open tray ranked the same as at 16 slices, scores within 1.5%). Their runs go to a
+pool of workers, one per CPU core up to 8, a search round at a time; a 97 mm helmet shell optimises in
+about 3½ minutes on an 8-core desktop, a 3DBenchy in about 2.
 
 ## Calibration status: read this
 
