@@ -1,0 +1,108 @@
+// Does WarpSim get the yes/no question right: does each test piece stay down on the bed, or do its
+// ends lift? Every scanned test print, modelled as printed, against what was seen during the print
+// (paper slid under an end: about 0.1 mm). One print per run, so the prints can go side by side:
+//   npx vite-node calibration/verdict.ts ASA1        (one print, a JSON line)
+//   node calibration/verdict.mjs                      (all of them in parallel, and the table)
+// Options (environment): RES=fast|normal|fine (default normal), CALIB='{"adhesionScale":1.5}',
+// MAT='{"PETG":{"adhesion":2}}' (by material family).
+//
+// With PETG's grip at 4 (it was 1.1), WarpSim's verdict for the whole plate, the one the app shows, is right
+// on all six (ASA 1-4 lift; the PETG wall plate and helmet back stay down). Piece by piece it is 7 of 11: the
+// ASA bars (8 mm tall) lifted in all four runs, but WarpSim lifts them only in run 4 and puts run 1's lift
+// on the block instead. Parts lower than one build step (12.5 mm) don't get the layer-on-layer pull that
+// lifts the taller ones.
+import { existsSync } from 'node:fs';
+import { buildSettings } from '../src/io/bambu';
+import { WarpSession } from '../src/sim/warp';
+import type { MeshData, SimResult, SimSettings } from '../src/sim/types';
+
+const RES = (process.env.RES as SimSettings['resolution']) || 'normal';
+const CALIB = process.env.CALIB ? JSON.parse(process.env.CALIB) : {};
+const MAT: Record<string, any> = process.env.MAT ? JSON.parse(process.env.MAT) : {};
+
+function boxes(bs: number[][]): MeshData {
+  const pos: number[] = [], idx: number[] = [];
+  for (const [x0, y0, z0, x1, y1, z1] of bs) {
+    const b = pos.length / 3;
+    pos.push(x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1);
+    for (const i of [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]) idx.push(b + i);
+  }
+  return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
+}
+const bar = (y: number) => [[-100, y - 10, 0, 100, y + 10, 4], [-100, y - 2, 4, 100, y + 2, 8]];
+const FIL: Record<string, string> = { ASA: 'Bambu ASA @BBL H2D 0.4 nozzle', PLA: 'Bambu PLA Basic @BBL H2D', PETG: 'Bambu PETG Basic @BBL H2D 0.4 nozzle' };
+
+/** What was seen during the print: 'lift' = paper went under an end, 'down' = it didn't. */
+type Seen = 'lift' | 'down';
+interface Piece { name: string; front: boolean; seen: Seen; note?: string }
+interface Case { id: string; mat: string; mesh: () => MeshData | null; split: number; pieces: Piece[]; set?: (s: SimSettings) => void }
+
+const asa = (n: number, room: number, bed: number, heater: boolean, barSeen: Seen, blockSeen: Seen, note = ''): Case => ({
+  id: `ASA${n}`, mat: 'ASA', split: 0,
+  mesh: () => boxes([...bar(-45), [-75, 35, 0, 75, 55, 30]]),
+  pieces: [{ name: 'bar', front: true, seen: barSeen, note }, { name: 'block', front: false, seen: blockSeen }],
+  set: (s) => { s.temps.room = room; s.temps.bed = bed; if (!heater) s.temps.chamberTarget = 0; },
+});
+const BACK = 'calibration/petg-back-h2d/_work/Back.stl';
+
+export const CASES: Case[] = [
+  asa(1, 24.2, 100, true, 'lift', 'down', 'paper under the ends, about 0.1 mm'),
+  asa(2, 26.1, 100, false, 'lift', 'lift'),
+  asa(3, 25.6, 90, false, 'lift', 'lift'),
+  asa(4, 25.6, 85, false, 'lift', 'lift'),
+  { id: 'PETGwall', mat: 'PETG', split: 0, mesh: () => boxes([[-75, 35, 0, 75, 55, 30], [-75, -47.5, 0, 75, -42.5, 30]]),
+    pieces: [{ name: 'wall 5 mm', front: true, seen: 'down' }, { name: 'block', front: false, seen: 'down' }],
+    set: (s) => { s.temps.room = 27; } },
+  { id: 'PETGback', mat: 'PETG', split: Infinity, mesh: () => existsSync(BACK) ? placedBack() : null,
+    pieces: [{ name: 'helmet back', front: true, seen: 'down' }], set: (s) => { s.temps.room = 26; } },
+];
+let placedBack: () => MeshData = () => { throw new Error('not loaded'); };
+
+/** Per piece: the most any bottom node rose on the bed, and the share of its bottom that let go. */
+function pieceLift(r: SimResult, front: boolean, split: number) {
+  const { nx, ny, dx, origin } = r.grid;
+  const NX = nx + 1, NY = ny + 1;
+  let lift = 0, n = 0, off = 0, use: number[] = [];
+  r.nodes.forEach((g, i) => {
+    if (!r.bedState[i]) return;
+    const y = origin[1] + (Math.floor(g / NX) % NY) * dx;
+    if ((y < split) !== front) return;
+    n++;
+    if (r.bedState[i] === 2) off++;
+    else use.push(r.adhesionUse[i]);
+    lift = Math.max(lift, r.dispOnBed[3 * i + 2]);
+  });
+  use.sort((a, b) => b - a);
+  const k = Math.max(3, Math.ceil(0.03 * use.length));
+  return { lift, letGo: n ? off / n : 0, use: use.slice(0, k).reduce((a, b) => a + b, 0) / Math.max(1, Math.min(k, use.length)) };
+}
+
+function merge(dst: any, src: any) {
+  for (const k of Object.keys(src)) {
+    if (src[k] && typeof src[k] === 'object' && !Array.isArray(src[k])) merge(dst[k], src[k]);
+    else dst[k] = src[k];
+  }
+}
+
+async function main(id: string) {
+  const c = CASES.find((x) => x.id === id);
+  if (!c) throw new Error(`no case ${id}: ${CASES.map((x) => x.id).join(', ')}`);
+  if (c.id === 'PETGback' && existsSync(BACK)) { const { placed } = await import('./petg-back-h2d/place'); placedBack = () => placed(BACK).mesh; }
+  const mesh = c.mesh();
+  if (!mesh) { console.log(JSON.stringify({ id, skipped: `${BACK} not here` })); return; }
+  const s = buildSettings('H2D', FIL[c.mat], '0.20mm Standard @BBL H2D', 'textured_pei');
+  s.process.brimType = 'none';
+  s.process.infill = 0.1;
+  s.process.bottomLayers = 5;
+  s.resolution = RES;
+  c.set?.(s);
+  merge(s.calib, CALIB);
+  if (MAT[c.mat]) merge(s.material, MAT[c.mat]);
+  const r = new WarpSession(mesh).run(s, undefined, true);
+  const m = r.metrics, f = (v: number) => +v.toFixed(3);
+  console.log(JSON.stringify({
+    id, mat: c.mat, peelRisk: f(m.peelRisk), runaway: m.runaway, lift: f(m.maxLiftOnBed), letGo: f(m.detachedFraction), offBed: m.offBed, chamber: f(m.chamberTemp), flat: f(m.flatnessAfter),
+    pieces: c.pieces.map((p) => { const l = pieceLift(r, p.front, c.split); return { name: p.name, seen: p.seen, note: p.note, lift: f(l.lift), letGo: f(l.letGo), use: f(l.use) }; }),
+  }));
+}
+main(process.argv[2]);

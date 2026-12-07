@@ -82,3 +82,11 @@ how many steps fit in the part's height, then be refitted with this part as a th
   +0.18 mm, wall +0.47 mm, and with no build steps -0.06 / +0.06 mm. If the wall stays flat while the block bows,
   it's wall thickness; if both stay flat, it's the material; if both bow as predicted, it's the shell.
   Set up as `../petg-wall-h2d`.
+
+### PETG's grip, raised
+
+The block-and-wall plate's run 1 stayed down too, where WarpSim had its wall lifting 0.4 mm. WarpSim's PETG
+grip on textured PEI went from 1.1 to 4 (`../verdict.ts`), which leaves the ASA prints' lift as it was. With it,
+this part's peel risk is 0.43 (was 1.8), nothing lets go, and its rim flatness after removal comes out 0.10 mm
+(Normal; was 0.21), close to the scan's 0.07-0.08 mm: much of the over-prediction came from the rim letting go
+on the bed, which locks the curl in.
