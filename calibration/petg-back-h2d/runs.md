@@ -23,3 +23,40 @@ So the rim came off flat: what is left is the textured PEI's grain and the scan'
 0.21 mm (Normal) / 0.26 mm (Fast), three times too much, and a peel risk of 1.59 / 1.35 for a rim that never
 lifted. Both point the same way: for this PETG shell the model is too pessimistic, on the bed and after it.
 
+## Why the model over-predicts this part
+
+Same part, settings as printed (10% gyroid, 5 bottom layers, room 26 °C), each change on its own:
+
+| Run | Voxel (mm) | Peel risk | Let go | Lift on the bed | Rim flatness after |
+|---|---|---|---|---|---|
+| Fast | 4.5 | 1.33 | 37% | 0.21 mm | 0.25 mm |
+| Normal | 2.9 | 1.56 | 60% | 0.18 mm | 0.21 mm |
+| Fine | 2.1 | 1.74 | 59% | 0.11 mm | 0.14 mm |
+| 64k voxels | 1.8 | 1.82 | 59% | 0.14 mm | 0.15 mm |
+| Normal, creep off | 2.9 | 1.52 | 58% | 0.17 mm | 0.23 mm |
+| Normal, build step 25 mm (12.5 calibrated) | 2.9 | 1.21 | 47% | 0.15 mm | 0.16 mm |
+| Normal, no build steps | 2.9 | 1.02 | 26% | 0.07 mm | **0.067 mm** |
+| **Scan** | | | | under a sheet of paper | **0.067 mm** |
+
+- **Resolution.** The shell wall is about 5 mm (volume over half the area), so Fast and Normal have one or two
+  voxels through it. Rim flatness falls from 0.25 to about 0.15 mm by 2 mm voxels and then holds there: part of
+  the gap, not most of it.
+- **Build steps.** The layer-on-layer mismatch (each 12.5 mm step laid stress-free onto a body that has
+  already shrunk) is what makes nearly all of it. Without it the rim comes out at 0.067 mm, the scan's figure,
+  and the peel risk falls to 1.0 with 0.07 mm of lift. `buildStep` was fitted to the twelve calibration
+  pieces, none taller than 30 mm (two steps at most); this part is 97 mm tall and takes eight, and the
+  mismatch adds up with each.
+- **The whole shell.** Best-fitting the scan to the part as designed (5 mm cells, outside and inside faces,
+  818 cells), the difference is mostly shrinkage: an even 0.45% across the plate and 0.18% in height take the
+  RMS from 0.18 to 0.12 mm. The model's own shape change (Normal) is the arch opening: 0.30 mm wider between the
+  free ends, 0.55 mm shallower from the middle to the ends. Its weight in that fit is -0.02: it is not in the
+  part at all. The opening is the build steps too: without them it drops to 0.05 / 0.29 mm.
+- **Peel.** The rim never lifted where paper could find it, but half the part came free at a nudge as the
+  print ended: the bond had largely let go while the rim stayed down. The model's 26-60% let go with
+  0.07-0.18 mm of lift isn't far from that. A gauge that small can't settle it.
+
+So the build-step mismatch, fitted on short pieces, is too strong for a tall part. It locks in a fresh
+mismatch every 12.5 mm however tall the part is. A fix has to make the lock-in depend on something other than
+how many steps fit in the part's height, then be refitted with this part as a thirteenth piece in
+`../joint-fit.ts`.
+
