@@ -9,19 +9,19 @@ and 97 mm tall that stands on its rim. It tests two things the calibration piece
 
 The model is third-party, so neither it nor the project built from it is in the repo (`.gitignore`).
 `python build.py <path to Back.stl>` rebuilds the project here: the part turned the way WarpSim's
-auto-orient turns it (rim down: 1,295 mm� on the plate, almost no overhang), centred on the plate,
+auto-orient turns it (rim down: 1,295 mm짼 on the plate, almost no overhang), centred on the plate,
 with Bambu's own presets and nothing else changed except the brim:
 
 | File | Filament | Process | Plate | Bed | Print time |
 |---|---|---|---|---|---|
-| PETG_H2D_back_textured-pei_nobrim.3mf | Bambu PETG Basic @BBL H2D 0.4 nozzle | 0.20mm Standard @BBL H2D, no brim (15% grid, no supports) | Textured PEI | 70 캜 | 2 h 2 min (slicer) |
+| PETG_H2D_back_textured-pei_nobrim.3mf | Bambu PETG Basic @BBL H2D 0.4 nozzle | 0.20mm Standard @BBL H2D, no brim (15% grid, no supports) | Textured PEI | 70 째C | 2 h 2 min (slicer) |
 
 No scan markers: it is a part to use.
 
 ## Prediction
 
 `npx vite-node calibration/petg-back-h2d/predict.ts <path to Back.stl>` (RES=fast for the app's default),
-25 캜 room, the code at the commit that adds this folder:
+25 째C room, the code at the commit that adds this folder:
 
 | | Normal | Fast (the app's default) |
 |---|---|---|
@@ -33,7 +33,7 @@ No scan markers: it is a part to use.
 | Rim flatness after removal (peak to valley from its best-fit plane) | 0.21 mm | 0.30 mm |
 | Rocks on a flat table | 0.015 mm | 0.026 mm |
 | Most any point moves after removal | 0.68 mm | 0.68 mm |
-| Chamber at the end | 36 캜 | 36 캜 |
+| Chamber at the end | 36 째C | 36 째C |
 | Taken off after (bed cooling) | 41 min | 41 min |
 
 For comparison, at Normal the same part in PLA has peel risk 2.0 (68% let go) and in ASA 2.9, coming almost
@@ -47,3 +47,47 @@ to come off with its rim out of flat by 0.2-0.3 mm. The things to check, in orde
 2. **After removal:** the rim's flatness, from a scan (best-fit plane through the rim face, peak to
    valley) or feeler gauges with the part rim-down on a flat surface. Normal says 0.21 mm, Fast 0.30 mm.
 3. **The whole shape** against the model, if it is scanned: WarpSim's most movement is 0.68 mm.
+
+## Doing the run
+
+Before the print:
+
+1. Start from room temperature, door and top closed, the textured PEI plate cleaned (dish soap and water,
+   then dry), no glue. Note the **room temperature**.
+2. Load Bambu PETG Basic. Open the 3MF in Bambu Studio and print it as it is: don't re-orient, arrange,
+   or add a brim or supports. If Studio offers to add a brim, decline.
+3. Start the temperature log, with Bambu Studio on the Device tab (not minimised):
+   `powershell -ExecutionPolicy Bypass -File calibration	emplog.ps1 -Out calibration	emplogs\<date>-petg-back -Minutes 200`
+
+While it prints (about 2 hours):
+
+4. Watch the first layers go down, then look at the rim every 15-20 minutes. For any lift, note **when**
+   (time or layer from the printer screen), **where** along the rim (the two free ends of the curve, or
+   the middle of the arc), and roughly **how much** (paper slides under: about 0.1 mm a sheet). A photo with
+   the time beats a note.
+5. If it lifts badly enough to be knocked loose, stopping it is fine: note the layer and that it was
+   stopped. A part coming off mid-print is itself the answer to the test.
+
+At the end of the print, before touching anything:
+
+6. Note the **chamber temperature** the printer shows (WarpSim predicts 36 째C).
+7. Run paper or a feeler gauge along the rim from both sides and note where it slides under and how far.
+
+Taking it off:
+
+8. Leave the door closed and let the bed cool to about **37.5 째C**, around 40 minutes after the print
+   ends: the moment the prediction assumes. (WarpSim gives the same shape for any time from straight away
+   to 2 hours, so this is for matching the prediction, not because it matters much.)
+9. Flex the plate to take the part off. Note if it came off by itself or with no effort.
+
+After:
+
+10. Let it sit at room temperature for an hour before measuring.
+11. Stand it rim-down on something flat (glass, a stone tile, the cooled plate turned over). Note whether
+    it rocks, then measure the biggest gap under the rim with feeler gauges or stacked paper, and where it
+    is. WarpSim predicts the rim 0.21 mm out of flat (Normal), 0.30 mm (Fast), and almost no rocking
+    (0.015-0.026 mm).
+12. If you scan it: rim face included. `_work/Run 1 back.stl` (written by build.py) is the part exactly as
+    placed on the plate, the reference for a deviation comparison.
+13. Fill in `runs.md`: room, chamber at the end, lift during the print (when, where, how much), whether it
+    came off by itself, the rim's flatness after, anything odd.
