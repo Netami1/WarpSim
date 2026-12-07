@@ -116,3 +116,17 @@ export function materialForType(filamentType: string): MaterialProps {
 }
 
 export const MATERIAL_FAMILIES = Object.keys(BASE);
+
+/**
+ * Families whose model has been checked against scanned test prints (calibration/asa-bar-h2d,
+ * pla-petg-h2d, petg-back-h2d). The rest run on textbook values the scans have not tested.
+ */
+export const CHECKED_FAMILIES = ['PLA', 'PETG', 'ASA'];
+
+/** One short line on how far to trust a material's model: checked against prints, or not yet. */
+export function materialNote(m: MaterialProps): string {
+  const family = m.name.split(' ')[0];
+  if (CHECKED_FAMILIES.includes(family) && m.name === family) return `${family}: checked against scanned test prints.`;
+  if (CHECKED_FAMILIES.includes(family)) return `${m.name}: an estimate from plain ${family}, not checked against prints.`;
+  return `${m.name}: textbook values, not yet checked against prints.`;
+}

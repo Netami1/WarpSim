@@ -1,4 +1,4 @@
-import { MATERIAL_FAMILIES, materialForType } from './data/materials';
+import { MATERIAL_FAMILIES, materialForType, materialNote } from './data/materials';
 import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
 import { printerLimits, type LocalLibrary } from './io/profiles';
 import { brimWidthFor, firstLayer, partBrims, type BrimType } from './sim/autobrim';
@@ -1093,7 +1093,7 @@ function renderSidebar() {
     },
     {
       label: 'Filament', kind: 'select', rebuild: true,
-      options: filamentOptions(fils), hint: presetHint(findFilament(st.filamentName)),
+      options: filamentOptions(fils), hint: [presetHint(findFilament(st.filamentName)), esc(materialNote(s.material))].filter(Boolean).join(' '),
       get: () => st.filamentName, set: (v: string) => { st.filamentName = v; rebuildSettings(); },
     },
     { label: 'Process', kind: 'select', rebuild: true, options: processOptions(procs), get: () => st.processName, set: (v: string) => { st.processName = v; rebuildSettings(); }, hint: presetHint(LIB.processes.find((p) => p.name === st.processName)) },
