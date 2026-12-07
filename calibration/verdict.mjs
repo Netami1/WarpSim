@@ -2,7 +2,7 @@
 // says each piece does on the bed against what was seen. Same options (environment) as verdict.ts,
 // plus ONLY=ASA1,PETGwall. Run from the repo root: node calibration/verdict.mjs
 import { spawn } from 'node:child_process';
-const ALL = ['ASA1', 'ASA2', 'ASA3', 'ASA4', 'PETGwall', 'PETGback'];
+const ALL = ['ASA1', 'ASA2', 'ASA3', 'ASA4', 'PETGwall', 'PETGblock2', 'PETGback'];
 const ids = process.env.ONLY ? process.env.ONLY.split(',') : ALL;
 const run = (id) => new Promise((res, rej) => {
   let out = '', err = '';

@@ -73,7 +73,7 @@ build-step mismatch, it expects both to stay nearly flat. The ASA blocks, for co
 Run 1 stayed down on the bed (no paper under any end) where WarpSim, as then calibrated, had the wall's ends
 lifting 0.4 mm; the helmet back hadn't lifted either. So PETG's grip on textured PEI was raised from 1.1 to 4 to
 match (`../verdict.ts` scores every test print's lift). Run 2 checks the other side: the same plate, pushed to
-warp, which WarpSim now says lifts.
+warp, which WarpSim then said lifts. (The prediction below is the one made before printing, at grip 4.)
 
 `PETG_H2D_2_block-wall_textured-pei_nobrim_bed50-fans100-door-open.3mf` (`python build.py 2`): run 1's plate and
 process, marked **2**, with the filament changed to a 50 °C bed (first layer too) and the part fan and aux fan
@@ -105,3 +105,12 @@ WarpSim shows the plate as "Will lift". For comparison, with run 1's settings it
    in about 15 minutes), note whether either piece is loose, take them off.
 5. After an hour, stand each on something flat, bed face down: does it rock, and how big is the gap?
    Scanning is optional; the rock test and the lift during the print answer the question.
+
+### How run 2 went
+
+The wall never stuck: nothing of it was on the plate, only strings, from the first layer on. That's the first
+layer failing on a 50 °C bed, which WarpSim doesn't model, not lift; so the wall says nothing about warping and
+the block printed alone (the wall skipped at layer 33). Paper went under the block's corners by layer 33 and it
+lifted visibly more after that. At grip 4 WarpSim had the block alone barely lifting (0.10 mm, "corners lift
+slightly"); at 3.5 it lifts 0.19 mm and keeps peeling, while run 1 still holds (peel risk 0.66). PETG's grip is
+3.5.

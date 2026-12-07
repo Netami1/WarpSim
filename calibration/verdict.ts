@@ -6,8 +6,8 @@
 // Options (environment): RES=fast|normal|fine (default normal), CALIB='{"adhesionScale":1.5}',
 // MAT='{"PETG":{"adhesion":2}}' (by material family).
 //
-// With PETG's grip at 4 (it was 1.1), WarpSim's verdict for the whole plate, the one the app shows, is right
-// on all six (ASA 1-4 lift; the PETG wall plate and helmet back stay down). Piece by piece it is 7 of 11: the
+// With PETG's grip at 3.5 (it was 1.1), WarpSim's verdict for the whole plate, the one the app shows, is right
+// on all seven (ASA 1-4 and the PETG block on a cold bed lift; the PETG wall plate and helmet back stay down). Piece by piece it is 7 of 11: the
 // ASA bars (8 mm tall) lifted in all four runs, but WarpSim lifts them only in run 4 and puts run 1's lift
 // on the block instead. Parts lower than one build step (12.5 mm) don't get the layer-on-layer pull that
 // lifts the taller ones.
@@ -53,6 +53,11 @@ export const CASES: Case[] = [
   { id: 'PETGwall', mat: 'PETG', split: 0, mesh: () => boxes([[-75, 35, 0, 75, 55, 30], [-75, -47.5, 0, 75, -42.5, 30]]),
     pieces: [{ name: 'wall 5 mm', front: true, seen: 'down' }, { name: 'block', front: false, seen: 'down' }],
     set: (s) => { s.temps.room = 27; } },
+  // run 2: the same block (its wall never stuck: a first-layer failure, left out) on a 50 °C bed, part and
+  // aux fans at 100%, door open; paper under its corners by layer 33
+  { id: 'PETGblock2', mat: 'PETG', split: 0, mesh: () => boxes([[-75, 35, 0, 75, 55, 30]]),
+    pieces: [{ name: 'block', front: false, seen: 'lift' }],
+    set: (s) => { s.temps.room = 26; s.temps.bed = 50; Object.assign(s.cooling, { fanMin: 100, fanMax: 100, auxFan: 100, doorOpen: true }); } },
   { id: 'PETGback', mat: 'PETG', split: Infinity, mesh: () => existsSync(BACK) ? placedBack() : null,
     pieces: [{ name: 'helmet back', front: true, seen: 'down' }], set: (s) => { s.temps.room = 26; } },
 ];

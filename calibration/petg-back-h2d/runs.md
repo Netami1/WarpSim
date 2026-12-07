@@ -86,7 +86,7 @@ how many steps fit in the part's height, then be refitted with this part as a th
 ### PETG's grip, raised
 
 The block-and-wall plate's run 1 stayed down too, where WarpSim had its wall lifting 0.4 mm. WarpSim's PETG
-grip on textured PEI went from 1.1 to 4 (`../verdict.ts`), which leaves the ASA prints' lift as it was. With it,
-this part's peel risk is 0.43 (was 1.8), nothing lets go, and its rim flatness after removal comes out 0.10 mm
+grip on textured PEI went from 1.1 to 3.5 (`../verdict.ts`), which leaves the ASA prints' lift as it was. With
+it, this part's peel risk is 0.49 (was 1.8), nothing lets go, and its rim flatness after removal comes out 0.10 mm
 (Normal; was 0.21), close to the scan's 0.07-0.08 mm: much of the over-prediction came from the rim letting go
 on the bed, which locks the curl in.

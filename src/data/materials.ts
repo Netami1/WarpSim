@@ -18,9 +18,10 @@ const BASE: Record<string, Base> = {
   },
   PETG: {
     cte: 68e-6, tSolid: 80, E: 2000, poisson: 0.38, density: 1.27, conductivity: 0.2, specificHeat: 1300,
-    // adhesion fitted to two PETG prints on textured PEI that never lifted (calibration/verdict.ts): a
-    // 150 mm wall 5 mm thick and a helmet shell, both with no brim. At 1.1 the model had both lifting.
-    adhesion: 4, plateAdhesion: plates(1, 1.2, 0.8, 0.9, 1.4), glueFactor: 1.1,
+    // adhesion fitted to the PETG prints on textured PEI (calibration/verdict.ts): a 150 mm wall and block
+    // and a helmet shell that stayed down on a 70 °C bed (at 1.1 the model had them lifting), and the block
+    // that lifted on a 50 °C bed with every fan at 100% and the door open (at 4 the model had it barely).
+    adhesion: 3.5, plateAdhesion: plates(1, 1.2, 0.8, 0.9, 1.4), glueFactor: 1.1,
     relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 45, bedRange: [60, 85],
   },
   ABS: {
