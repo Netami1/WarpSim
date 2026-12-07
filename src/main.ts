@@ -402,6 +402,17 @@ async function loadFile(file: File) {
     alert(`Could not load ${file.name}: ${(e as Error).message}`);
   } finally { viewer.setBusy(false); if (!st.busy) hideProgress(); }
 }
+/** A sample part: most are built on the spot, a real model (3DBenchy) is fetched first. */
+function loadSample(smp: (typeof SAMPLES)[number]) {
+  const m = smp.make();
+  if (!(m instanceof Promise)) { setMesh(m, smp.label); return; }
+  if (st.busy) return;
+  showProgress(`Loading ${smp.label}`, null, false);
+  viewer.setBusy(true);
+  m.then((mesh) => setMesh(mesh, smp.label))
+    .catch((e) => alert(`Could not load ${smp.label}: ${(e as Error).message}`))
+    .finally(() => { viewer.setBusy(false); if (!st.busy) hideProgress(); });
+}
 let nextObjectId = 1;
 /** One part, centred on the first plate (samples). */
 function setMesh(m: MeshData, name: string) {
@@ -912,7 +923,7 @@ function renderSidebar() {
 
   // Model
   const model = section('Model', [
-    { label: 'Sample part', kind: 'select', options: [{ value: '', label: 'Choose…' }, ...SAMPLES.map((x) => ({ value: x.id, label: x.label }))], get: () => '', set: (v: string) => { const smp = SAMPLES.find((x) => x.id === v); if (smp) setMesh(smp.make(), smp.label); } },
+    { label: 'Sample part', kind: 'select', options: [{ value: '', label: 'Choose…' }, ...SAMPLES.map((x) => ({ value: x.id, label: x.label }))], get: () => '', set: (v: string) => { const smp = SAMPLES.find((x) => x.id === v); if (smp) loadSample(smp); } },
   ], true, `
     <div class="file-row">
       <button id="btn-open">Open model…</button>
@@ -1443,7 +1454,7 @@ renderLegend(null);
 
 // start with a sample so there is something to look at: the ribbed bar, a classic warp test
 const first = SAMPLES.find((x) => x.id === 'bar') ?? SAMPLES[0];
-setMesh(first.make(), first.label);
+loadSample(first);
 
 // presets from the user's slicer: found by the local server, or the folder connected before
 bootSlicerPresets();

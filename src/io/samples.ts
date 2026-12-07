@@ -1,4 +1,6 @@
+import { gunzipSync } from 'fflate';
 import type { MeshData } from '../sim/types';
+import { parseSTL } from './loadMesh';
 
 // Built-in test parts so the simulator can be tried without a file.
 
@@ -38,9 +40,23 @@ export function block(w = 60, d = 60, h = 60): MeshData {
   return boxesToMesh([[-w / 2, -d / 2, 0, w / 2, d / 2, h]]);
 }
 
-export const SAMPLES: { id: string; label: string; make: () => MeshData }[] = [
+/**
+ * 3DBenchy by Creative Tools (3dbenchy.com), CC0 / public domain since 2025: the unmodified STL,
+ * gzipped in public/samples and fetched only when picked.
+ */
+export async function benchy(): Promise<MeshData> {
+  const r = await fetch(`${import.meta.env.BASE_URL}samples/3DBenchy.stl.gz`);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  let buf = new Uint8Array(await r.arrayBuffer());
+  // a server may already have undone the gzip (Content-Encoding); only unpack what is still packed
+  if (buf[0] === 0x1f && buf[1] === 0x8b) buf = gunzipSync(buf);
+  return parseSTL(buf);
+}
+
+export const SAMPLES: { id: string; label: string; make: () => MeshData | Promise<MeshData> }[] = [
   { id: 'plate', label: 'Flat plate 150×150×3', make: () => plate() },
   { id: 'tray', label: 'Open tray 160×100×30', make: () => tray() },
   { id: 'bar', label: 'Ribbed bar 200 mm', make: () => bar() },
   { id: 'block', label: 'Block 60 mm', make: () => block() },
+  { id: 'benchy', label: '3DBenchy (Creative Tools, CC0)', make: benchy },
 ];

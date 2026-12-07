@@ -197,3 +197,5 @@ If you host a modified copy for others to use, you must offer them its source.
 `src/data/bambu-presets.json` is derived from the system profiles shipped with
 [Bambu Studio](https://github.com/bambulab/BambuStudio) (AGPL-3.0). Bambu Lab, Bambu Studio and
 OrcaSlicer are their owners' names; WarpSim is not affiliated with or endorsed by them.
+The 3DBenchy sample (`public/samples/3DBenchy.stl.gz`, the unmodified STL, gzipped) is by
+[Creative Tools](https://www.3dbenchy.com/), released under CC0 (public domain) in 2025.
