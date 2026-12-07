@@ -1,7 +1,8 @@
 // WarpSim's prediction for the helmet back as build.py lays it out: turned rim-down the way auto-orient
 // turns it, centred on the plate, textured PEI, Bambu's 0.20mm Standard @BBL H2D with no brim.
 // Run from the repo root: npx vite-node calibration/petg-back-h2d/predict.ts <Back.stl>
-// Options (environment): MAT=PETG|PLA|ASA (default PETG), RES=fast|normal|fine (default normal), ROOM=25
+// Options (environment): MAT=PETG|PLA|ASA (default PETG), RES=fast|normal|fine (default normal), ROOM=25,
+// PROC='{"infill":0.1,"bottomLayers":5}' (process overrides)
 import { buildSettings } from '../../src/io/bambu';
 import { WarpSession } from '../../src/sim/warp';
 import { placed } from './place';
@@ -12,6 +13,7 @@ const FIL: Record<string, string> = {
 const mat = process.env.MAT || 'PETG';
 const s = buildSettings('H2D', FIL[mat], '0.20mm Standard @BBL H2D', 'textured_pei');
 s.process.brimType = 'none';
+if (process.env.PROC) Object.assign(s.process, JSON.parse(process.env.PROC)); // e.g. '{"infill":0.1,"bottomLayers":5}'
 s.resolution = (process.env.RES as any) || 'normal';
 s.temps.room = process.env.ROOM ? Number(process.env.ROOM) : 25;
 const t0 = Date.now();
