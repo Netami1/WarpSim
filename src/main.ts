@@ -3,7 +3,7 @@ import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFi
 import { printerLimits, type LocalLibrary } from './io/profiles';
 import { brimWidthFor, firstLayer, type BrimType } from './sim/autobrim';
 import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
-import { buildLibrary, canPickFolder, forget, permission, pickFolder, recall, remember, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
+import { buildLibrary, forget, permission, recall, remember, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
 import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type OrientResult } from './io/orient';
 import { centreOnPlate, orientObject, placement, plateMesh, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
@@ -611,7 +611,7 @@ async function useLocalPresets(lib: LocalLibrary, meta: Pick<ScanResult, 'folder
     return;
   }
   st.local = { lib, folderName: meta.folderName, version: meta.version, when: Date.now(), live, via };
-  if (handle) st.localHandle = handle;
+  if (handle || live) st.localHandle = handle; // a live read without a handle (folder input, server) replaces an old one
   st.localMsg = '';
   setLibrary(lib.set);
   if (save) await remember(slicer, lib, meta, via, handle ?? undefined).catch(() => { /* storage full / private mode */ });
@@ -652,15 +652,12 @@ async function scanFolder(h: FileSystemDirectoryHandle) {
     await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', h, true);
   });
 }
-async function connectFolder() {
+/** A folder <input>, not showDirectoryPicker: Chromium refuses that for app data folders (see localProfiles.ts). */
+function connectFolder() {
   if (!st.slicer) return;
-  if (!canPickFolder) { $('dir-slicer').click(); return; }
-  let h: FileSystemDirectoryHandle;
-  try { h = await pickFolder(st.slicer); } catch (e) {
-    if ((e as Error).name !== 'AbortError') { st.localMsg = (e as Error).message; renderSidebar(); }
-    return;
-  }
-  await scanFolder(h);
+  const dir = $('dir-slicer') as HTMLInputElement;
+  dir.value = ''; // so picking the same folder again still fires change
+  dir.click();
 }
 async function rescan() {
   if (serverHas(st.slicer)) return loadFromServer();
@@ -732,7 +729,7 @@ function localPresetsHtml() {
     : L
       ? `${st.localHandle ? '<button id="btn-slicer-rescan">Rescan</button>' : ''}<button id="btn-slicer-connect">Change folder…</button><button id="btn-slicer-forget" class="link">Stop using</button>`
       : `<button id="btn-slicer-connect">Choose ${info.name} folder…</button>`;
-  const how = auto || L ? '' : `<div class="note">${st.server ? `${info.name} was not found in its usual place. ` : 'A web page cannot search your disk, so point it at the folder once (it is remembered): '}paste <code>${esc(folderHint(info))}</code> into the folder picker’s address bar. <button id="btn-copy-path" class="link">Copy path</button>${st.server ? '' : '<br>Running WarpSim locally (<code>npm run dev</code>) finds it automatically.'}</div>`;
+  const how = auto || L ? '' : `<div class="note">${st.server ? `${info.name} was not found in its usual place. ` : 'A web page cannot search your disk, so point it at the folder once (what it reads is remembered): '}paste <code>${esc(folderHint(info))}</code> into the folder picker’s address bar. <button id="btn-copy-path" class="link">Copy path</button> If the browser asks to “upload” the files, that only lets this page read them: nothing leaves your computer.${st.server ? '' : '<br>Running WarpSim locally (<code>npm run dev</code>) finds it automatically.'}</div>`;
   return `<div class="local-presets">${select}${status}<div class="file-row">${buttons}</div>${how}${st.localMsg ? `<div class="note warn">${esc(st.localMsg)}</div>` : ''}<input id="dir-slicer" type="file" webkitdirectory hidden></div>`;
 }
 function wireLocalPresets() {
@@ -1163,9 +1160,9 @@ const LIFT_UNSEEN = 0.05, LIFT_SLIGHT = 0.2;
 function statusOf(m: Metrics) {
   switch (liftKind(m)) {
     case 'holds': return { color: 'var(--good)', label: 'Holds', icon: '✓' };
-    case 'eases': return { color: 'var(--good)', label: 'Holds (edge spots ease)', icon: '✓' };
-    case 'marginal': return { color: 'var(--warning)', label: 'Marginal', icon: '!' };
-    case 'slight': return { color: 'var(--warning)', label: 'Edges lift slightly', icon: '!' };
+    case 'eases': return { color: 'var(--good)', label: 'Holds · corners barely lift', icon: '✓' };
+    case 'marginal': return { color: 'var(--warning)', label: 'Close to lifting', icon: '!' };
+    case 'slight': return { color: 'var(--warning)', label: 'Corners lift slightly', icon: '!' };
     case 'lifts': return { color: 'var(--critical)', label: 'Will lift', icon: '✕' };
     case 'off': return { color: 'var(--critical)', label: 'Comes off', icon: '✕' };
   }
@@ -1413,8 +1410,8 @@ function advice(r: SimResult): string[] {
   const kind = liftKind(m);
   const peel = `peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength`;
   const letGo = `${(m.detachedFraction * 100).toFixed(m.detachedFraction < 0.1 ? 1 : 0)}% of the first layer`;
-  if (kind === 'eases') out.push(`A few edge spots are loaded past what the bond holds (${peel}), so the very edge lets go there, but the peel stops at once: ${letGo}, lifting ${m.maxLiftOnBed.toFixed(2)} mm. Too little to see; the first layer holds.`);
-  else if (kind === 'slight') out.push(`The edges are loaded past what the bond holds (${peel}) and let go over ${letGo}, then the peel stops: corners lift about ${m.maxLiftOnBed.toFixed(2)} mm, a slight lift you may just see on the first layer.`);
+  if (kind === 'eases') out.push(`A few sharp corners pull slightly harder than the plate holds (${peel}), so they come loose by a hair and stop there: ${letGo}, lifting ${m.maxLiftOnBed.toFixed(2)} mm. Too little to see; the first layer holds.`);
+  else if (kind === 'slight') out.push(`The corners pull harder than the plate holds (${peel}) and come loose over ${letGo}, then stop: they lift about ${m.maxLiftOnBed.toFixed(2)} mm, which you may just see on the first layer.`);
   else if (m.offBed) out.push(`The first layer lets go almost everywhere (${(m.detachedFraction * 100).toFixed(0)}% of it; peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength): expect the part to come off the bed partway through the print. The shape on the bed is where the simulation stopped with the part hanging on its last few bonds, not a real outcome, so no lift or distortion after removal is given.`);
   else if (m.peelRisk > 1) out.push(`The first layer is overloaded at the edges (peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength): corners will lift${m.runaway ? ' and the peel keeps spreading' : ''}.`);
   else if (m.peelRisk > 0.7) out.push(`Edges are close to letting go (peel load ${(m.peelRisk * 100).toFixed(0)}%): small changes in bed cleanliness or drafts may tip it over.`);

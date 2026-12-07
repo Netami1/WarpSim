@@ -1,12 +1,16 @@
 // Reading presets from the user's slicer folder (Bambu Studio or OrcaSlicer).
 //
-// Three ways in, best first:
+// Two ways in, best first:
 //  1. Auto-find: when WarpSim runs from its own local server (`npm run dev` / `npm run preview`), the
 //     server finds the slicer folders itself and serves their presets (see vite.config.ts).
 //     A web page cannot look at the disk on its own, so a static host cannot do this.
-//  2. Chromium (Chrome, Edge): the File System Access API. The folder handle is kept in IndexedDB so
-//     a reload can rescan it (after one permission click if the browser asks again).
-//  3. Other browsers: a folder <input>.
+//  2. Every browser: a folder <input webkitdirectory>.
+// Not the File System Access API (showDirectoryPicker): Chromium (Chrome, Edge, Opera, etc.) refuses it
+// for app data folders and everything inside them ("can't open this folder because it contains system
+// files"): %APPDATA%, %LOCALAPPDATA% and ProgramData on Windows, ~/Library on macOS, ~/.config on
+// Linux. That is exactly where the slicers keep their presets, user/ and system/ included. The
+// refusal reaches the page as the same AbortError as a cancelled picker. The folder <input> is not
+// subject to that list. Folder handles saved by earlier versions are still rescanned.
 // Whatever was read last is cached per slicer (resolved), so it survives a reload either way.
 
 import { buildLocalLibrary, enterPresetDir, type LocalLibrary, type PresetSet, type RawFile } from './profiles';
@@ -32,8 +36,6 @@ async function idbOp<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDB
 const idbGet = <T>(k: string) => idbOp<T | undefined>('readonly', (s) => s.get(k));
 const idbSet = (k: string, v: unknown) => idbOp<void>('readwrite', (s) => s.put(v, k));
 const idbDel = (k: string) => idbOp<void>('readwrite', (s) => s.delete(k));
-
-export const canPickFolder = typeof window !== 'undefined' && 'showDirectoryPicker' in window;
 
 export interface ScanResult { files: RawFile[]; folderName: string; version?: string }
 
@@ -75,10 +77,6 @@ async function readAll(jobs: { path: string; file: () => Promise<File> }[], fold
   return { files, folderName, version };
 }
 
-export async function pickFolder(slicer: SlicerId): Promise<FileSystemDirectoryHandle> {
-  return (window as any).showDirectoryPicker({ id: `slicer-${slicer}`, mode: 'read' });
-}
-
 // ---- auto-find through WarpSim's local server
 
 export interface ServerSlicer { id: SlicerId; name: string; dir: string; found: boolean }
@@ -107,6 +105,7 @@ export async function remember(slicer: SlicerId, lib: LocalLibrary, scan: Pick<S
   const cached: CachedProfiles = { lib, folderName: scan.folderName, version: scan.version, when: Date.now(), via };
   await idbSet(`${slicer}-cache`, cached);
   if (handle) await idbSet(`${slicer}-handle`, handle);
+  else await idbDel(`${slicer}-handle`);
 }
 export async function forget(slicer: SlicerId) {
   await idbDel(`${slicer}-cache`);
