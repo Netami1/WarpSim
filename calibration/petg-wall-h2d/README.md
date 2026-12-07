@@ -67,3 +67,41 @@ build-step mismatch, it expects both to stay nearly flat. The ASA blocks, for co
 7. Scan both pieces, the bed face included, the same way as the earlier pieces (0.15-0.2 mm resolution is
    enough). The markers on the sides are there to help the passes stitch.
 8. Fill in `runs.md`.
+
+## Run 2: pushed to warp
+
+Run 1 stayed down on the bed (no paper under any end) where WarpSim, as then calibrated, had the wall's ends
+lifting 0.4 mm; the helmet back hadn't lifted either. So PETG's grip on textured PEI was raised from 1.1 to 4 to
+match (`../verdict.ts` scores every test print's lift). Run 2 checks the other side: the same plate, pushed to
+warp, which WarpSim now says lifts.
+
+`PETG_H2D_2_block-wall_textured-pei_nobrim_bed50-fans100-door-open.3mf` (`python build.py 2`): run 1's plate and
+process, marked **2**, with the filament changed to a 50 °C bed (first layer too) and the part fan and aux fan
+at 100% (from layer 4, as the filament has it). The door stays open for the whole print. 1 h 15 min (slicer).
+The H2D preset has no air filtration, so the slicer can't run the exhaust fan: the printer's chamber
+auto-cooling does, as in run 1.
+
+`RUN=2 npx vite-node calibration/petg-wall-h2d/predict.ts` (room 26 °C):
+
+| | Fast | Normal | Fine |
+|---|---|---|---|
+| Wall: lift on the bed | 0.40 mm, 38% let go | 0.55 mm, 58% let go | 0.58 mm, 67% let go |
+| Block: lift on the bed | 0.13 mm, 8% let go | 0.13 mm, 6% let go | 0.10 mm, 5% let go |
+| Peel risk (above 1: an edge lifts) | 1.49 | 1.52 | 1.65 |
+| Wall, ends minus middle after removal | +0.67 mm | +0.83 mm | +0.86 mm |
+| Block, ends minus middle after removal | +0.33 mm | +0.32 mm | +0.31 mm |
+
+So the wall's ends should lift clearly (paper slides well in), and the block's at most just enough for paper.
+WarpSim shows the plate as "Will lift". For comparison, with run 1's settings it now has both pieces holding
+(peel risk 0.57) and coming off nearly flat (+0.04 and +0.10 mm). At a 45 °C bed it has both pieces lifting
+(`RUN=2 BED=45`: wall 0.60 mm, block 0.34 mm), if run 2 doesn't.
+
+1. Note the room temperature. Start the temperature log with the date in the folder name, as for run 1
+   (`--out calibration/templogs/<date>-petg-wall-2-cloud`).
+2. Clean the plate as for run 1, no glue. Open the door before the print starts and leave it open.
+3. Every 15 minutes, check both ends of both pieces with paper; note when each first lifts and how far paper
+   goes in. If a piece breaks loose and the nozzle starts knocking it, stop the print: that's a result too.
+4. When it ends, note the chamber temperature, wait for the bed to reach 38 °C (with the door open it gets there
+   in about 15 minutes), note whether either piece is loose, take them off.
+5. After an hour, stand each on something flat, bed face down: does it rock, and how big is the gap?
+   Scanning is optional; the rock test and the lift during the print answer the question.

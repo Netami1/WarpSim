@@ -13,7 +13,12 @@ Textured PEI, Bambu's own system presets plus the process the earlier test plate
 layers, 10% gyroid, Arachne walls, no brim). Scan markers on the top and side faces, none on the bed
 face. Writes the wall's reference shape (no number or markers; the block's is ../asa-bar-h2d/
 block_150x20x30.stl) and the Bambu Studio project, written and slice-checked by the Bambu Studio CLI,
-reusing the ASA set's helpers. Run: python build.py
+reusing the ASA set's helpers. Run: python build.py [run], run 1 (default) or 2.
+
+Run 2 is the same plate pushed to warp: the bed at 50 °C, the part fan and aux fan at 100% from layer 4,
+printed with the door open. WarpSim has the wall's ends lifting there and the block borderline, where run
+1 held. (The H2D preset has no air filtration, so the slicer can't set the exhaust fan: the printer's own
+chamber auto-cooling runs it, as in run 1.)
 """
 import json
 import sys
@@ -26,8 +31,17 @@ import build as asa  # noqa: E402  (the ASA set's helpers)
 MACHINE = asa.MACHINE
 PROCESS = asa.PROCESS
 PLATE = "Textured PEI Plate"
-RUN = 1
+RUN = int(sys.argv[1]) if len(sys.argv) > 1 else 1
 MATERIAL = "PETG"
+# each run's name in the file, and its changes to the filament preset
+RUNS = {
+    1: ("textured-pei_nobrim", {}),
+    2: ("textured-pei_nobrim_bed50-fans100-door-open", {
+        "textured_plate_temp": ["50"], "textured_plate_temp_initial_layer": ["50"],
+        "fan_min_speed": ["100"], "fan_max_speed": ["100"], "additional_cooling_fan_speed": ["100"],
+    }),
+}
+SUFFIX, FILAMENT_CHANGES = RUNS[RUN]
 FILAMENT = "Bambu PETG Basic @BBL H2D 0.4 nozzle"
 
 # where each piece's centre goes on the H2D plate (350 x 320 mm): the ASA set's block place, the wall
@@ -150,14 +164,14 @@ def main():
         asa.write_stl(q, asa.moved(tris, cx, cy), f"run {RUN} {piece}")
         stls.append(q)
     paths = []
-    for kind, pname, changes in (("machine", MACHINE, {}), ("process", PROCESS, PROCESS_CHANGES), ("filament", FILAMENT, {})):
+    for kind, pname, changes in (("machine", MACHINE, {}), ("process", PROCESS, PROCESS_CHANGES), ("filament", FILAMENT, FILAMENT_CHANGES)):
         q = work / f"{tag}_{kind}.json"
         q.write_text(json.dumps(asa.preset(kind, pname, changes), indent=1), encoding="utf-8")
         paths.append(q)
     out_dir = work / tag
     out_dir.mkdir(exist_ok=True)
     (out_dir / "result.json").unlink(missing_ok=True)
-    target = HERE / f"{MATERIAL}_H2D_{RUN}_block-wall_textured-pei_nobrim.3mf"
+    target = HERE / f"{MATERIAL}_H2D_{RUN}_block-wall_{SUFFIX}.3mf"
     cmd = [
         str(asa.STUDIO), "--outputdir", str(out_dir),
         "--load-settings", f"{paths[0]};{paths[1]}", "--load-filaments", str(paths[2]),

@@ -4,7 +4,8 @@
 // 10 mm at each end minus the middle 20 mm (positive: the ends stand proud of the middle, a dome).
 // Run from the repo root: npx vite-node calibration/petg-wall-h2d/predict.ts
 // Options (environment): ROOM=25 (room °C), RES=fast|normal|fine (default normal), MAT=PETG|ASA|PLA,
-// W=5 / H=30 (the wall's thickness and both pieces' height, mm), CAL='{"buildStep":200}' (calibration overrides).
+// W=5 / H=30 (the wall's thickness and both pieces' height, mm), CAL='{"buildStep":200}' (calibration overrides),
+// RUN=2 (run 2's settings: bed 50 °C, part and aux fans 100%, door open; BED=45 for another bed temperature).
 import { buildSettings } from '../../src/io/bambu';
 import { WarpSession } from '../../src/sim/warp';
 import type { MeshData, SimResult } from '../../src/sim/types';
@@ -24,6 +25,11 @@ const s = buildSettings('H2D', FIL[mat], '0.20mm Standard @BBL H2D', 'textured_p
 s.process.brimType = 'none'; s.process.infill = 0.1; s.process.bottomLayers = 5;
 s.resolution = (process.env.RES as any) || 'normal'; s.temps.room = Number(process.env.ROOM || 25);
 Object.assign(s.calib, JSON.parse(process.env.CAL || '{}'));
+if (process.env.RUN === '2') {
+  s.temps.bed = 50;
+  Object.assign(s.cooling, { fanMin: 100, fanMax: 100, auxFan: 100, doorOpen: true });
+}
+if (process.env.BED) s.temps.bed = Number(process.env.BED);
 const r = new WarpSession(boxes([[-75, 35, 0, 75, 55, H], [-75, -45 - W / 2, 0, 75, -45 + W / 2, H]])).run(s, undefined, true);
 function measure(r: SimResult, front: boolean) {
   const { nx, ny, dx, origin } = r.grid; const NX = nx + 1, NY = ny + 1;
@@ -45,8 +51,19 @@ function measure(r: SimResult, front: boolean) {
   return mean((i) => Math.abs(pts[i].x - cx) >= 65) - mean((i) => Math.abs(pts[i].x - cx) <= 10);
 }
 const m = r.metrics, f = (v: number) => (v >= 0 ? '+' : '') + v.toFixed(2);
-console.log(`${mat}, ${s.resolution}, room ${s.temps.room} °C, bed ${s.temps.bed} °C, calibration overrides ${JSON.stringify(JSON.parse(process.env.CAL || '{}'))}`);
+console.log(`${mat}, ${s.resolution}, room ${s.temps.room} °C, bed ${s.temps.bed} °C${s.cooling.doorOpen ? ', door open' : ''}, fans ${s.cooling.fanMin}-${s.cooling.fanMax}% aux ${s.cooling.auxFan}%, calibration overrides ${JSON.stringify(JSON.parse(process.env.CAL || '{}'))}`);
 console.log(`block 150 x 20 x ${H}: ends minus middle ${f(measure(r, false))} mm`);
 console.log(`wall 150 x ${W} x ${H}: ends minus middle ${f(measure(r, true))} mm`);
 console.log(`peel risk ${m.peelRisk.toFixed(2)}, first layer let go ${(100 * m.detachedFraction).toFixed(0)}%, lift on the bed ${m.maxLiftOnBed.toFixed(2)} mm, worst flatness after ${m.flatnessAfter.toFixed(2)} mm`);
+{ // each piece on the bed: how far its bottom rose, and how much of it let go
+  const { nx, ny, dx, origin } = r.grid; const NX = nx + 1, NY = ny + 1;
+  for (const [name, front] of [['block', false], ['wall', true]] as const) {
+    let lift = 0, n = 0, off = 0;
+    r.nodes.forEach((g, i) => {
+      if (!r.bedState[i] || (origin[1] + (Math.floor(g / NX) % NY) * dx < 0) !== front) return;
+      n++; if (r.bedState[i] === 2) off++; lift = Math.max(lift, r.dispOnBed[3 * i + 2]);
+    });
+    console.log(`  ${name} on the bed: lift ${lift.toFixed(2)} mm, ${(100 * off / n).toFixed(0)}% of its bottom let go`);
+  }
+}
 console.log(`print ${(m.printTime / 60).toFixed(0)} min, chamber ${m.chamberTemp.toFixed(0)} °C, taken off after ${(m.coolTime / 60).toFixed(0)} min`);
