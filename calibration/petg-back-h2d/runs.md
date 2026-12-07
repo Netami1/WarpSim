@@ -81,4 +81,4 @@ how many steps fit in the part's height, then be refitted with this part as a th
   30 block and a 150 x 5 x 30 wall beside it separates them. WarpSim predicts (ends minus middle, Normal): block
   +0.18 mm, wall +0.47 mm, and with no build steps -0.06 / +0.06 mm. If the wall stays flat while the block bows,
   it's wall thickness; if both stay flat, it's the material; if both bow as predicted, it's the shell.
-
+  Set up as `../petg-wall-h2d`.
