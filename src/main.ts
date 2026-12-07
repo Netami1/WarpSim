@@ -8,7 +8,7 @@ import { loadModelFile, type LoadedModel } from './io/loadMesh';
 import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type OrientResult } from './io/orient';
 import { centreOnPlate, orientObject, placement, plateMesh, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
 import { SAMPLES } from './io/samples';
-import { defaultParams, optimize, sensitivity, setParam, type OptContext } from './sim/optimize';
+import { defaultParams, optimize, removalAdvice, removalTemps, sensitivity, setParam, type OptContext } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, RemovalAdvice, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
@@ -42,6 +42,8 @@ interface State {
   modelName: string;
   notes: string[];
   result: SimResult | null;
+  /** when to take the part off, from the removal sweep Simulate runs beside the main run */
+  simRemoval: RemovalAdvice | null;
   stale: boolean;
   sens: { baseline: Metrics; entries: SensitivityEntry[] } | null;
   opt: OptimizeResult | null;
@@ -73,7 +75,7 @@ const st: State = {
   plate: 'textured_pei',
   settings: null as unknown as SimSettings,
   mesh: null, objects: [], plates: 1, plateSel: 0, selId: null, faceMode: false, orientMsg: '', modelName: '', notes: [],
-  result: null, stale: false, sens: null, opt: null, optState: 'new',
+  result: null, simRemoval: null, stale: false, sens: null, opt: null, optState: 'new',
   paramsOn: new Set(),
   tab: 'summary',
   busy: false,
@@ -410,8 +412,18 @@ async function simulate() {
   if (!st.mesh || st.busy) return;
   setBusy(true);
   showProgress('Starting', 0);
+  st.simRemoval = null;
+  // When to take it off: a second run beside the main one, in the pool, trying each bed temperature
+  // at removal. The main result keeps the calibration's removal temperature.
+  const settings = st.settings, temps = removalTemps(settings);
+  let sweepF = 0, mainDone = false;
+  const sweepStage = 'Working out when to take it off';
+  const sweep = temps.length < 2 ? Promise.resolve(null)
+    : poolCall({ type: 'sweep', mesh: st.mesh, settings, temps }, (f) => { sweepF = f; if (mainDone) showProgress(sweepStage, f); })
+      .then((m) => (m.type === 'sweep' && m.points?.length ? removalAdvice(m.points, settings) : null))
+      .catch(() => null); // a failed or cancelled sweep leaves the result without the advice
   try {
-    const m = await call({ type: 'simulate', mesh: st.mesh, settings: st.settings });
+    const m = await call({ type: 'simulate', mesh: st.mesh, settings });
     if (m.type !== 'simulate') return;
     st.result = m.result;
     st.stale = false;
@@ -421,9 +433,13 @@ async function simulate() {
     renderViewControls();
     renderMetrics();
     renderTabs();
+    mainDone = true;
+    showProgress(sweepStage, sweepF);
+    const advice = await sweep;
+    if (st.result === m.result) { st.simRemoval = advice; renderTabs(); }
   } catch (e) {
     if ((e as Error).message !== 'Cancelled') alert(`Simulation failed: ${(e as Error).message}`);
-  } finally { setBusy(false); }
+  } finally { poolStop(); setBusy(false); }
 }
 
 function activeParams(): ParamSpec[] {
@@ -535,7 +551,7 @@ function sceneChanged(reframe = false) {
   if (!st.objects.some((o) => o.id === st.selId)) { st.selId = null; selectOnPlate(); }
   viewer.select(st.selId);
   st.mesh = plateMesh(st.objects, st.plateSel, layout());
-  st.result = null; st.sens = null; st.opt = null; st.stale = false;
+  st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
   renderOptBanner();
   viewer.mode = 'model';
   viewer.setResult(null);
@@ -1326,7 +1342,7 @@ function renderMetrics() {
       : `<div class="tile"><div class="k">Corner lift on bed</div><div class="v">${m.maxLiftOnBed.toFixed(2)} mm</div>
       <div class="s muted">${(m.detachedFraction * 100).toFixed(0)}% of first layer let go${m.runaway ? ' · still peeling' : ''}</div></div>
     <div class="tile"><div class="k">Distortion after removal</div><div class="v">${m.flatnessAfter.toFixed(2)} mm</div>
-      <div class="s muted">bottom flatness · ${curl}</div></div>`}
+      <div class="s muted">bottom flatness · ${curl}${st.settings.calib.removeBedC > 0 ? ` · off at ${+st.settings.calib.removeBedC.toFixed(1)} °C bed` : ''}</div></div>`}
     <div class="tile"><div class="k">Warp score</div><div class="v">${m.score.toFixed(2)}</div><div class="s muted">lower is better</div></div>
     <div class="tile"><div class="k">Chamber air</div><div class="v">${m.chamberTemp.toFixed(0)} °C</div><div class="s muted">${st.settings.printer.enclosed ? (st.settings.cooling.doorOpen ? 'door open' : 'enclosed') : 'open frame'}</div></div>
     <div class="tile"><div class="k">Print time (est.)</div><div class="v">${fmtTime(m.printTime)}</div><div class="s muted">${r.voxels.length.toLocaleString()} voxels · ${r.grid.dx.toFixed(1)}×${r.grid.dz.toFixed(1)} mm</div></div>
@@ -1352,6 +1368,7 @@ function renderTabs() {
     body.innerHTML = `
       ${r.warnings.length ? `<h4>Warnings</h4><ul class="warnings">${r.warnings.map((w) => `<li>${w}</li>`).join('')}</ul>` : ''}
       <h4>What the simulation says</h4><ul class="warnings">${tips.map((t) => `<li>${t}</li>`).join('')}</ul>
+      ${st.simRemoval && !r.metrics.offBed ? removalHtml(st.simRemoval, false) : ''}
       <p class="note">Model: layer-by-layer heat flow with Bambu’s fan logic → temperature-dependent stress relaxation → voxel FEM with the first layer bonded to the plate (bonds let go above the plate’s peel strength). Numbers are only as good as the calibration: compare against a real print and adjust <i>Material model & calibration</i>. Solve times: ${Object.entries(r.timings).map(([k, v]) => `${k} ${v} ms`).join(', ')}.</p>`;
   } else if (st.tab === 'layers') {
     if (!r) { body.innerHTML = '<p class="muted">Run a simulation to see the per-layer fan speeds and layer times.</p>'; return; }
