@@ -130,7 +130,10 @@ and strips g-code and other unused keys.
    like the upper layers in a 45–65 °C chamber, keeps it. Stiffness fades over the last 10 K below Tg.
 4. **Mechanics** (`src/sim/mechanics.ts`, `fem.ts`, `multigrid.ts`): linear voxel FEM with 8-node
    bricks using incompatible modes, so thin plates bend correctly. It is solved by CG with a geometric
-   multigrid preconditioner.
+   multigrid preconditioner. Every level is stored as 3×3 blocks to each node's 27 grid neighbours,
+   and the levels' layout is worked out once per part, so each solve only refills the numbers.
+   The default resolution is *Fast* (~4k voxels): it matches the scanned test prints as well as
+   *Normal* (~12k) does, in about a third of the time.
    - *On the bed*: the first layer is bonded with springs. Bonds whose peel load (averaged over a
      10 mm process zone) exceeds the plate's adhesion let go, iterating as the peel front advances.
      The brim adds bond area along the outline.

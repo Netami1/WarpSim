@@ -233,6 +233,17 @@ export function runThermal(
   const hNat = (cal.hNatural + (s.printer.enclosed ? 0 : OPEN_DRAFT_H)) * hScale, hFan = cal.hFanMax * hScale, hAuxM = cal.hAuxMax * hScale;
   // the chamber fan's draught through the case (it stops with the print, so not in the cool-down)
   const hExh = (s.printer.enclosed ? (cal.hVent || 0) * chamberState(s).fan : 0) * hScale;
+  // how far a voxel's strain moves to its target in one step, 1 - e^(-dt/τ(T)): tabulated finely over
+  // the range where it relaxes (a power and an exponential per voxel per step otherwise)
+  const RELAX_DT = 0.01; // K
+  const relaxTab = new Float64Array(Math.ceil((Ts - relaxCutoff) / RELAX_DT) + 2);
+  for (let i = 0; i < relaxTab.length; i++) relaxTab[i] = 1 - Math.exp(-dt / (tau0 * Math.pow(10, (Ts - (relaxCutoff + i * RELAX_DT)) / decK)));
+  const relaxHot = 1 - Math.exp(-dt / (tau0 * 0.2));
+  const relaxStep = (Tv: number) => {
+    if (Tv >= Ts) return relaxHot;
+    const x = (Tv - relaxCutoff) / RELAX_DT, i = x | 0;
+    return relaxTab[i] + (x - i) * (relaxTab[i + 1] - relaxTab[i]);
+  };
   const decay = new Float64Array(nz + 1);
   for (let d = 0; d <= nz; d++) decay[d] = Math.exp(-(d * dz) / cal.fanDecayMm);
 
@@ -309,8 +320,7 @@ export function runThermal(
       T[v] = Tv;
       if (Tv < relaxCutoff) continue;
       const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
-      const tau = Tv >= Ts ? tau0 * 0.2 : tau0 * Math.pow(10, (Ts - Tv) / decK);
-      eps[v] += (target - eps[v]) * (1 - Math.exp(-dt / tau));
+      eps[v] += (target - eps[v]) * relaxStep(Tv);
     }
     time += dt;
     if (onProgress && time / end >= nextProgress) { onProgress(Math.min(1, time / end)); nextProgress += 0.02; }
@@ -365,8 +375,7 @@ export function runThermal(
       T[v] = Tv;
       if (Tv < relaxCutoff) continue;
       const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
-      const tau = Tv >= Ts ? tau0 * 0.2 : tau0 * Math.pow(10, (Ts - Tv) / decK);
-      eps[v] += (target - eps[v]) * (1 - Math.exp(-dt / tau));
+      eps[v] += (target - eps[v]) * relaxStep(Tv);
     }
     tc += dt;
     const due = tc >= nextSnap;

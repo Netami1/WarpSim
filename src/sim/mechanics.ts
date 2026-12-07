@@ -1,5 +1,5 @@
-import { brickMatrices, pcg, type CSR } from './fem';
-import { buildMultigrid } from './multigrid';
+import { brickMatrices, pcg } from './fem';
+import { addDiag, blockMul, buildMultigrid, diagOf, type BlockOp } from './multigrid';
 import type { VoxelModel } from './voxelize';
 
 // Builds the FE system on the voxel grid and solves
@@ -112,7 +112,7 @@ export function buildFEModel(vm: VoxelModel, brimAt: (e: number) => number): FEM
 }
 
 /**
- * Assemble K (CSR) and the eigenstrain load for per-element modulus E, isotropic eigenstrain `eig`
+ * Assemble K (27 blocks per node, see BlockOp) and the eigenstrain load for per-element modulus E, isotropic eigenstrain `eig`
  * and, optionally, an in-plane eigenstrain (εxx, εyy, γxy per element) on top of it.
  */
 export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Float64Array, eig: Float64Array, plane?: Float64Array) {
@@ -137,31 +137,7 @@ export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Flo
       }
     }
   }
-  // scalar CSR
-  let nnz = 0;
-  for (let i = 0; i < nN; i++) for (let s = 0; s < 27; s++) if (fe.slotNbr[27 * i + s] >= 0) nnz += 9;
-  const n = 3 * nN;
-  const rowPtr = new Int32Array(n + 1), col = new Int32Array(nnz), val = new Float64Array(nnz), diag = new Int32Array(n);
-  let p = 0;
-  for (let i = 0; i < nN; i++) {
-    for (let r = 0; r < 3; r++) {
-      const row = 3 * i + r;
-      rowPtr[row] = p;
-      for (let s = 0; s < 27; s++) {
-        const j = fe.slotNbr[27 * i + s];
-        if (j < 0) continue;
-        const o = (27 * i + s) * 9;
-        for (let c = 0; c < 3; c++) {
-          col[p] = 3 * j + c;
-          val[p] = blocks[o + 3 * r + c];
-          if (j === i && c === r) diag[row] = p;
-          p++;
-        }
-      }
-    }
-  }
-  rowPtr[n] = p;
-  const A: CSR = { n, rowPtr, col, val, diag };
+  const A: BlockOp = { n: 3 * nN, nN, nbr: fe.slotNbr, blk: blocks };
   return { A, load };
 }
 
@@ -184,11 +160,13 @@ export interface BedSolve {
  * With maxRounds = 1 only the fully bonded state is solved. A bond holds the part down with kBond
  * and against sliding with shear × kBond.
  */
-export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8, onRound?: (f: number) => void, guess?: Float64Array, tol = 1e-5, shear = 1): BedSolve {
+export function solveOnBed(fe: FEModel, A: BlockOp, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8, onRound?: (f: number) => void, guess?: Float64Array, tol = 1e-5, shear = 1): BedSolve {
   const nb = fe.bottom.length;
   const state = new Uint8Array(nb).fill(1); // 1 bonded, 2 free, 3 free-in-contact
   const hood = peelNeighbourhoods(fe, Math.max(PEEL_LENGTH, 1.01 * fe.spacing[0]));
-  const base = A.val.slice();
+  // the bonds go on the diagonal of the bottom nodes: keep it as assembled to start each round from
+  const base = new Float64Array(3 * nb);
+  for (let b = 0; b < nb; b++) for (let c = 0; c < 3; c++) base[3 * b + c] = diagOf(A, 3 * fe.bottom[b] + c);
   const u = guess ? guess.slice() : new Float64Array(A.n);
   const use = new Float64Array(nb);
   let useBonded = new Float64Array(nb);
@@ -197,20 +175,15 @@ export function solveOnBed(fe: FEModel, A: CSR, load: Float64Array, capacity: Fl
   let runaway = false;
   for (; iter < maxRounds; iter++) {
     onRound?.(iter / maxRounds);
-    A.val.set(base);
     for (let b = 0; b < nb; b++) {
       const node = fe.bottom[b];
       const k = kBond[b];
-      if (state[b] === 1) {
-        const ks = k * shear;
-        A.val[A.diag[3 * node]] += ks; A.val[A.diag[3 * node + 1]] += ks; A.val[A.diag[3 * node + 2]] += k;
-      } else if (state[b] === 3) {
-        A.val[A.diag[3 * node + 2]] += k;
-      }
+      const sx = state[b] === 1 ? k * shear : 0, sz = state[b] === 1 || state[b] === 3 ? k : 0;
+      for (let c = 0; c < 3; c++) addDiag(A, 3 * node + c, base[3 * b + c] - diagOf(A, 3 * node + c) + (c < 2 ? sx : sz));
     }
     // coarse levels must see the current bonds, so the hierarchy is rebuilt every round
     const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
-    const cg = pcg(A, load, u, mg.apply, tol, 400);
+    const cg = pcg(A.n, (x, y) => blockMul(A, x, y), load, u, mg.apply, tol, 400);
     if ((globalThis as any).WARP_DEBUG) console.log('contact round', iter, cg, 'bonded', state.filter((x) => x === 1).length);
     let changed = 0;
     // bond tension, averaged over a fixed physical length so results don't depend on voxel size
@@ -280,7 +253,17 @@ export function elemPlaneStrain(fe: FEModel, u: Float64Array, e: number, dx: num
 /** Peel process-zone length (mm) over which bond demand and capacity are averaged. */
 export const PEEL_LENGTH = 10;
 
+const hoods = new WeakMap<FEModel, { R: number; ptr: Int32Array; idx: Int32Array }>();
+/** bottom nodes within R of each bottom node (CSR); kept per model */
 function peelNeighbourhoods(fe: FEModel, R: number) {
+  const kept = hoods.get(fe);
+  if (kept && kept.R === R) return kept;
+  const h = { R, ...findNeighbourhoods(fe, R) };
+  hoods.set(fe, h);
+  return h;
+}
+
+function findNeighbourhoods(fe: FEModel, R: number) {
   const nb = fe.bottom.length, xy = fe.bottomXY;
   const cell = R;
   const grid = new Map<string, number[]>();
@@ -305,8 +288,8 @@ function peelNeighbourhoods(fe: FEModel, R: number) {
 }
 
 /** Free body after removal: 3-2-1 support per connected component (supports carry ~no load). */
-export function solveFree(fe: FEModel, A: CSR, load: Float64Array): Float64Array {
-  const kPen = (() => { let s = 0; for (let i = 0; i < A.n; i++) s += A.val[A.diag[i]]; return (10 * s) / A.n; })();
+export function solveFree(fe: FEModel, A: BlockOp, load: Float64Array): Float64Array {
+  const kPen = (() => { let s = 0; for (let i = 0; i < A.n; i++) s += diagOf(A, i); return (10 * s) / A.n; })();
   for (let c = 0; c < fe.nComp; c++) {
     // pick three well-spread bottom nodes of this component
     const cand: number[] = [];
@@ -325,15 +308,15 @@ export function solveFree(fe: FEModel, A: CSR, load: Float64Array): Float64Array
       if (area > best) { best = area; p2 = b; }
     }
     const n0 = fe.bottom[p0], n1 = fe.bottom[p1], n2 = fe.bottom[p2];
-    A.val[A.diag[3 * n0]] += kPen; A.val[A.diag[3 * n0 + 1]] += kPen; A.val[A.diag[3 * n0 + 2]] += kPen;
+    addDiag(A, 3 * n0, kPen); addDiag(A, 3 * n0 + 1, kPen); addDiag(A, 3 * n0 + 2, kPen);
     // n1: fix y (or x if the pair lies along y) and z; n2: fix z
-    if (Math.abs(ax) >= Math.abs(ay)) A.val[A.diag[3 * n1 + 1]] += kPen; else A.val[A.diag[3 * n1]] += kPen;
-    A.val[A.diag[3 * n1 + 2]] += kPen;
-    A.val[A.diag[3 * n2 + 2]] += kPen;
+    addDiag(A, Math.abs(ax) >= Math.abs(ay) ? 3 * n1 + 1 : 3 * n1, kPen);
+    addDiag(A, 3 * n1 + 2, kPen);
+    addDiag(A, 3 * n2 + 2, kPen);
   }
   const u = new Float64Array(A.n);
   const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
-  const cg = pcg(A, load, u, mg.apply, 1e-6, 1000);
+  const cg = pcg(A.n, (x, y) => blockMul(A, x, y), load, u, mg.apply, 1e-6, 1000);
   if ((globalThis as any).WARP_DEBUG) console.log('free solve', cg);
   return u;
 }

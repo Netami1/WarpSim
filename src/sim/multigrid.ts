@@ -1,175 +1,259 @@
-import type { CSR } from './fem';
-
 // Geometric multigrid V-cycle preconditioner for the voxel FE system.
-// Trilinear prolongation on the structured node grid (exact for rigid-body modes), Galerkin coarse
-// operators (Pᵀ A P, so irregular part outlines are handled automatically), semi-coarsening along
-// the finest spacing first (voxels are usually flatter than they are wide), symmetric Gauss-Seidel
-// smoothing and a dense Cholesky solve on the coarsest level.
+// Every level is a 3×3-block operator on a structured node grid in which a node couples only to its
+// 27 grid neighbours (Galerkin coarsening with trilinear interpolation keeps that stencil), so a level
+// is stored as 27 blocks per node: one neighbour index per 9 values, no general sparse matrix.
+// Trilinear prolongation (exact for rigid-body modes), Galerkin coarse operators (Pᵀ A P, so irregular
+// part outlines are handled automatically), semi-coarsening along the finest spacing first (voxels are
+// usually flatter than they are wide), symmetric block Gauss-Seidel smoothing and a dense Cholesky
+// solve on the coarsest level.
+// Which nodes each level has and how they connect depends only on the part, not on the stiffness, so
+// it is worked out once per part and kept; each solve only refills the numbers.
 
-interface Level {
-  A: CSR;
-  P?: CSR; // fine (this level) -> coarse (next level)
-  Pt?: CSR;
+/** A 3×3-block operator on voxel grid nodes; slot s = (dx+1) + 3(dy+1) + 9(dz+1) of a node holds the neighbour at that offset. */
+export interface BlockOp {
+  /** unknowns: 3 per node */
+  n: number;
+  nN: number;
+  /** 27 per node: the neighbour node in each slot, -1 = none; slot 13 is the node itself */
+  nbr: Int32Array;
+  /** 27 · 9 per node: the 3×3 block (row-major) coupling the node to the neighbour in each slot */
+  blk: Float64Array;
+}
+
+/** the slot of a node's own block */
+export const SELF = 13;
+
+/** add v to the diagonal entry of unknown `dof` */
+export function addDiag(A: BlockOp, dof: number, v: number) {
+  const i = (dof / 3) | 0, c = dof - 3 * i;
+  A.blk[(27 * i + SELF) * 9 + 4 * c] += v;
+}
+export function diagOf(A: BlockOp, dof: number) {
+  const i = (dof / 3) | 0, c = dof - 3 * i;
+  return A.blk[(27 * i + SELF) * 9 + 4 * c];
+}
+
+/** y = A x */
+export function blockMul(A: BlockOp, x: Float64Array, y: Float64Array) {
+  const { nN, nbr, blk } = A;
+  for (let i = 0; i < nN; i++) {
+    let y0 = 0, y1 = 0, y2 = 0;
+    for (let s = 0; s < 27; s++) {
+      const j = nbr[27 * i + s];
+      if (j < 0) continue;
+      const o = (27 * i + s) * 9, q = 3 * j;
+      const x0 = x[q], x1 = x[q + 1], x2 = x[q + 2];
+      y0 += blk[o] * x0 + blk[o + 1] * x1 + blk[o + 2] * x2;
+      y1 += blk[o + 3] * x0 + blk[o + 4] * x1 + blk[o + 5] * x2;
+      y2 += blk[o + 6] * x0 + blk[o + 7] * x1 + blk[o + 8] * x2;
+    }
+    y[3 * i] = y0; y[3 * i + 1] = y1; y[3 * i + 2] = y2;
+  }
+}
+
+/** One level's shape: its nodes, their neighbours, and how it hands down to the next coarser level. */
+interface Shape {
+  nN: number;
+  nbr: Int32Array;
+  /** grid coordinates (3 per node) */
+  ijk: Int32Array;
+  /** to the next coarser level: the coarse parents of each node (CSR) and their weights */
+  pPtr?: Int32Array;
+  pIdx?: Int32Array;
+  pW?: Float64Array;
+  /** numeric buffers, refilled by every build */
+  blk: Float64Array | null;
+  dinv: Float64Array;
   x: Float64Array; b: Float64Array; r: Float64Array;
 }
 
-export interface Multigrid {
-  levels: Level[];
-  coarseL: Float64Array; // dense Cholesky factor of the coarsest operator
-  apply: (r: Float64Array, z: Float64Array) => void;
-}
+/** coarsest level: solved directly */
+const COARSEST_DOF = 450;
+/** Gauss-Seidel sweeps before and after the coarse correction */
+const SWEEPS = 2;
 
-/**
- * @param nodeIJK per-node grid coordinates (3 per node) on the finest grid
- * @param dims node-grid dimensions [NX, NY, NZ]
- * @param h spacing [hx, hy, hz]
- */
-export function buildMultigrid(A: CSR, nodeIJK: Int32Array, dims: number[], h: number[]): Multigrid {
-  const levels: Level[] = [];
-  let curA = A;
-  let ijk = nodeIJK;
-  let D = dims.slice();
-  let H = h.slice();
+const shapes = new WeakMap<Int32Array, Shape[]>();
+
+function hierarchyShape(nbr0: Int32Array, nodeIJK: Int32Array, dims: number[], h: number[]): Shape[] {
+  const cached = shapes.get(nodeIJK);
+  if (cached) return cached;
+  const levels: Shape[] = [];
+  let nbr = nbr0, ijk = nodeIJK, D = dims.slice(), H = h.slice();
   for (let lev = 0; lev < 12; lev++) {
-    const L: Level = { A: curA, x: new Float64Array(curA.n), b: new Float64Array(curA.n), r: new Float64Array(curA.n) };
+    const nN = ijk.length / 3;
+    const L: Shape = { nN, nbr, ijk, blk: null, dinv: new Float64Array(9 * nN), x: new Float64Array(3 * nN), b: new Float64Array(3 * nN), r: new Float64Array(3 * nN) };
     levels.push(L);
-    if (curA.n <= 900) break;
+    if (3 * nN <= COARSEST_DOF) break;
     const minH = Math.min(...H.map((v, d) => (D[d] > 2 ? v : Infinity)));
     if (!Number.isFinite(minH)) break;
     let coarsen = H.map((v, d) => D[d] > 2 && v < 1.9 * minH && (D[d] > 4 || d < 2));
     // a thin direction with few nodes barely shrinks the problem; coarsen the others instead
     if (!coarsen.some(Boolean)) coarsen = H.map((_, d) => D[d] > 2);
-    const nNodes = curA.n / 3;
-    // coarse grid sizes
     const CD = D.map((N, d) => (coarsen[d] ? Math.ceil((N - 1) / 2) + 1 : N));
-    const map = new Map<number, number>();
-    const contrib: number[][] = []; // per fine node: list of [coarseGridIndex, weight]
-    const keys: number[] = [];
-    for (let f = 0; f < nNodes; f++) {
-      const per: [number, number][][] = [0, 1, 2].map((d) => {
+    // parents of each node, as coarse grid indices
+    const pPtr = new Int32Array(nN + 1);
+    const gList: number[] = [], wList: number[] = [];
+    const per: number[][] = [[], [], []];
+    for (let f = 0; f < nN; f++) {
+      for (let d = 0; d < 3; d++) {
         const i = ijk[3 * f + d];
-        if (!coarsen[d]) return [[i, 1]];
-        return i % 2 === 0 ? [[i / 2, 1]] : [[(i - 1) / 2, 0.5], [(i + 1) / 2, 0.5]];
-      });
-      const list: number[] = [];
-      for (const [a, wa] of per[0]) for (const [b, wb] of per[1]) for (const [c, wc] of per[2]) {
-        const g = a + CD[0] * (b + CD[1] * c);
-        list.push(g, wa * wb * wc);
-        if (!map.has(g)) { map.set(g, -1); keys.push(g); }
+        per[d] = !coarsen[d] ? [i, 1] : i % 2 === 0 ? [i / 2, 1] : [(i - 1) / 2, 0.5, (i + 1) / 2, 0.5];
       }
-      contrib.push(list);
+      for (let a = 0; a < per[0].length; a += 2) for (let b = 0; b < per[1].length; b += 2) for (let c = 0; c < per[2].length; c += 2) {
+        gList.push(per[0][a] + CD[0] * (per[1][b] + CD[1] * per[2][c]));
+        wList.push(per[0][a + 1] * per[1][b + 1] * per[2][c + 1]);
+      }
+      pPtr[f + 1] = gList.length;
     }
-    keys.sort((p, q) => p - q);
-    keys.forEach((g, i) => map.set(g, i));
+    const keys = Array.from(new Set(gList)).sort((p, q) => p - q);
     const nc = keys.length;
-    if (nc * 3 >= curA.n * 0.85) break; // not coarsening any more
+    if (nc >= nN * 0.85) break; // not coarsening any more
+    const id = new Map<number, number>();
+    keys.forEach((g, i) => id.set(g, i));
+    const pIdx = Int32Array.from(gList, (g) => id.get(g)!);
     const cijk = new Int32Array(3 * nc);
     keys.forEach((g, i) => { cijk[3 * i] = g % CD[0]; cijk[3 * i + 1] = Math.floor(g / CD[0]) % CD[1]; cijk[3 * i + 2] = Math.floor(g / (CD[0] * CD[1])); });
-    // P (3 nNodes x 3 nc)
-    const rowPtr = new Int32Array(3 * nNodes + 1);
-    for (let f = 0; f < nNodes; f++) for (let c = 0; c < 3; c++) rowPtr[3 * f + c + 1] = rowPtr[3 * f + c] + contrib[f].length / 2;
-    const col = new Int32Array(rowPtr[3 * nNodes]);
-    const val = new Float64Array(rowPtr[3 * nNodes]);
-    for (let f = 0; f < nNodes; f++) {
-      const list = contrib[f];
-      const pairs: [number, number][] = [];
-      for (let q = 0; q < list.length; q += 2) pairs.push([map.get(list[q])!, list[q + 1]]);
-      pairs.sort((p, q) => p[0] - q[0]);
-      for (let c = 0; c < 3; c++) {
-        let p = rowPtr[3 * f + c];
-        for (const [C, w] of pairs) { col[p] = 3 * C + c; val[p] = w; p++; }
+    // the coarse stencil: where Pᵀ A P has a block
+    const cnbr = new Int32Array(27 * nc).fill(-1);
+    for (let i = 0; i < nN; i++) {
+      for (let p = pPtr[i]; p < pPtr[i + 1]; p++) {
+        const I = pIdx[p];
+        for (let s = 0; s < 27; s++) {
+          const j = nbr[27 * i + s];
+          if (j < 0) continue;
+          for (let q = pPtr[j]; q < pPtr[j + 1]; q++) {
+            const J = pIdx[q];
+            cnbr[27 * I + slotOf(cijk, I, J)] = J;
+          }
+        }
       }
     }
-    const P: CSR = { n: 3 * nNodes, rowPtr, col, val, diag: new Int32Array(0) };
-    const Pt = transpose(P, 3 * nc);
-    L.P = P; L.Pt = Pt;
-    curA = galerkin(curA, P, Pt);
-    ijk = cijk; D = CD; H = H.map((v, d) => (coarsen[d] ? 2 * v : v));
+    L.pPtr = pPtr; L.pIdx = pIdx; L.pW = Float64Array.from(wList);
+    nbr = cnbr; ijk = cijk; D = CD; H = H.map((v, d) => (coarsen[d] ? 2 * v : v));
+  }
+  shapes.set(nodeIJK, levels);
+  return levels;
+}
+
+const slotOf = (ijk: Int32Array, I: number, J: number) =>
+  (ijk[3 * J] - ijk[3 * I] + 1) + 3 * (ijk[3 * J + 1] - ijk[3 * I + 1] + 1) + 9 * (ijk[3 * J + 2] - ijk[3 * I + 2] + 1);
+
+export interface Multigrid {
+  apply: (r: Float64Array, z: Float64Array) => void;
+}
+
+/**
+ * Preconditioner for A. The hierarchy's numbers live in buffers kept with the part's shape, so a
+ * multigrid is good until the next one is built for the same part (solves run one after another).
+ * @param nodeIJK per-node grid coordinates (3 per node) on the finest grid; also the key the shape is kept under
+ * @param dims node-grid dimensions [NX, NY, NZ]
+ * @param h spacing [hx, hy, hz]
+ */
+export function buildMultigrid(A: BlockOp, nodeIJK: Int32Array, dims: number[], h: number[]): Multigrid {
+  const levels = hierarchyShape(A.nbr, nodeIJK, dims, h);
+  levels[0].blk = A.blk;
+  for (let l = 0; l < levels.length; l++) {
+    const L = levels[l];
+    if (l > 0) galerkin(levels[l - 1], L);
+    invertDiagonal(L);
   }
   const last = levels[levels.length - 1];
-  const coarseL = denseCholesky(last.A);
-  const mg: Multigrid = { levels, coarseL, apply: (r, z) => vcycle(mg, 0, r, z) };
-  return mg;
+  const coarseL = denseCholesky(last);
+  return { apply: (r, z) => vcycle(levels, coarseL, 0, r, z) };
 }
 
-function transpose(P: CSR, ncols: number): CSR {
-  const cnt = new Int32Array(ncols + 1);
-  for (let p = 0; p < P.col.length; p++) cnt[P.col[p] + 1]++;
-  for (let i = 0; i < ncols; i++) cnt[i + 1] += cnt[i];
-  const rowPtr = cnt.slice();
-  const pos = cnt.slice(0, ncols);
-  const col = new Int32Array(P.col.length), val = new Float64Array(P.col.length);
-  for (let i = 0; i < P.n; i++) {
-    for (let p = P.rowPtr[i]; p < P.rowPtr[i + 1]; p++) {
-      const j = P.col[p];
-      col[pos[j]] = i; val[pos[j]] = P.val[p]; pos[j]++;
-    }
-  }
-  return { n: ncols, rowPtr, col, val, diag: new Int32Array(0) };
-}
-
-/** C = A·B for CSR matrices (B has `ncolsB` columns). */
-function spgemm(A: CSR, B: CSR, ncolsB: number): CSR {
-  const marker = new Int32Array(ncolsB).fill(-1);
-  const acc = new Float64Array(ncolsB);
-  const rowPtr = new Int32Array(A.n + 1);
-  let cols: Int32Array = new Int32Array(Math.max(16, A.col.length * 2));
-  let vals: Float64Array = new Float64Array(cols.length);
-  let nnz = 0;
-  const rowCols: number[] = [];
-  for (let i = 0; i < A.n; i++) {
-    rowCols.length = 0;
-    for (let p = A.rowPtr[i]; p < A.rowPtr[i + 1]; p++) {
-      const k = A.col[p], a = A.val[p];
-      for (let q = B.rowPtr[k]; q < B.rowPtr[k + 1]; q++) {
-        const j = B.col[q];
-        if (marker[j] !== i) { marker[j] = i; acc[j] = 0; rowCols.push(j); }
-        acc[j] += a * B.val[q];
+/** C = Pᵀ A P into the coarse level's blocks */
+function galerkin(F: Shape, C: Shape) {
+  const n = 27 * 9 * C.nN;
+  if (!C.blk || C.blk.length !== n) C.blk = new Float64Array(n);
+  const cb = C.blk; cb.fill(0);
+  const fb = F.blk!, nbr = F.nbr, pPtr = F.pPtr!, pIdx = F.pIdx!, pW = F.pW!, cijk = C.ijk;
+  for (let i = 0; i < F.nN; i++) {
+    for (let p = pPtr[i]; p < pPtr[i + 1]; p++) {
+      const I = pIdx[p], wI = pW[p];
+      const xI = cijk[3 * I] - 1, yI = cijk[3 * I + 1] - 1, zI = cijk[3 * I + 2] - 1;
+      for (let s = 0; s < 27; s++) {
+        const j = nbr[27 * i + s];
+        if (j < 0) continue;
+        const bo = (27 * i + s) * 9;
+        for (let q = pPtr[j]; q < pPtr[j + 1]; q++) {
+          const J = pIdx[q], w = wI * pW[q];
+          const cs = (cijk[3 * J] - xI) + 3 * (cijk[3 * J + 1] - yI) + 9 * (cijk[3 * J + 2] - zI);
+          const co = (27 * I + cs) * 9;
+          for (let k = 0; k < 9; k++) cb[co + k] += w * fb[bo + k];
+        }
       }
     }
-    rowCols.sort((x, y) => x - y);
-    if (nnz + rowCols.length > cols.length) {
-      const nl = Math.max(cols.length * 2, nnz + rowCols.length);
-      const c2 = new Int32Array(nl); c2.set(cols.subarray(0, nnz)); cols = c2;
-      const v2 = new Float64Array(nl); v2.set(vals.subarray(0, nnz)); vals = v2;
+  }
+}
+
+/** inverse of each node's own 3×3 block, for block Gauss-Seidel */
+function invertDiagonal(L: Shape) {
+  const b = L.blk!, d = L.dinv;
+  for (let i = 0; i < L.nN; i++) {
+    const o = (27 * i + SELF) * 9;
+    const a = b[o], bb = b[o + 1], c = b[o + 2], e = b[o + 3], f = b[o + 4], g = b[o + 5], hh = b[o + 6], k = b[o + 7], m = b[o + 8];
+    const c0 = f * m - g * k, c1 = g * hh - e * m, c2 = e * k - f * hh;
+    const det = a * c0 + bb * c1 + c * c2;
+    const q = 9 * i;
+    if (Math.abs(det) > 1e-30 * Math.abs(a * f * m) && det !== 0) {
+      const r = 1 / det;
+      d[q] = c0 * r; d[q + 1] = (c * k - bb * m) * r; d[q + 2] = (bb * g - c * f) * r;
+      d[q + 3] = c1 * r; d[q + 4] = (a * m - c * hh) * r; d[q + 5] = (c * e - a * g) * r;
+      d[q + 6] = c2 * r; d[q + 7] = (bb * hh - a * k) * r; d[q + 8] = (a * f - bb * e) * r;
+    } else {
+      d.fill(0, q, q + 9);
+      d[q] = a ? 1 / a : 0; d[q + 4] = f ? 1 / f : 0; d[q + 8] = m ? 1 / m : 0;
     }
-    for (const j of rowCols) { cols[nnz] = j; vals[nnz] = acc[j]; nnz++; }
-    rowPtr[i + 1] = nnz;
   }
-  return { n: A.n, rowPtr, col: cols.slice(0, nnz), val: vals.slice(0, nnz), diag: new Int32Array(0) };
 }
 
-function galerkin(A: CSR, P: CSR, Pt: CSR): CSR {
-  const nc = Pt.n;
-  const AP = spgemm(A, P, nc);
-  const C = spgemm(Pt, AP, nc);
-  const diag = new Int32Array(nc);
-  for (let i = 0; i < nc; i++) {
-    for (let p = C.rowPtr[i]; p < C.rowPtr[i + 1]; p++) if (C.col[p] === i) { diag[i] = p; break; }
+/** one block Gauss-Seidel sweep, forward or backward */
+function sweep(L: Shape, b: Float64Array, x: Float64Array, forward: boolean) {
+  const { nN, nbr, dinv } = L, blk = L.blk!;
+  for (let t = 0; t < nN; t++) {
+    const i = forward ? t : nN - 1 - t;
+    let r0 = b[3 * i], r1 = b[3 * i + 1], r2 = b[3 * i + 2];
+    for (let s = 0; s < 27; s++) {
+      const j = nbr[27 * i + s];
+      if (j < 0) continue;
+      const o = (27 * i + s) * 9, q = 3 * j;
+      const x0 = x[q], x1 = x[q + 1], x2 = x[q + 2];
+      r0 -= blk[o] * x0 + blk[o + 1] * x1 + blk[o + 2] * x2;
+      r1 -= blk[o + 3] * x0 + blk[o + 4] * x1 + blk[o + 5] * x2;
+      r2 -= blk[o + 6] * x0 + blk[o + 7] * x1 + blk[o + 8] * x2;
+    }
+    const d = 9 * i;
+    x[3 * i] += dinv[d] * r0 + dinv[d + 1] * r1 + dinv[d + 2] * r2;
+    x[3 * i + 1] += dinv[d + 3] * r0 + dinv[d + 4] * r1 + dinv[d + 5] * r2;
+    x[3 * i + 2] += dinv[d + 6] * r0 + dinv[d + 7] * r1 + dinv[d + 8] * r2;
   }
-  C.diag = diag;
-  return C;
 }
 
-function denseCholesky(A: CSR): Float64Array {
-  const n = A.n;
-  const L = new Float64Array(n * n);
-  for (let i = 0; i < n; i++) for (let p = A.rowPtr[i]; p < A.rowPtr[i + 1]; p++) L[i * n + A.col[p]] = A.val[p];
+function denseCholesky(L: Shape): Float64Array {
+  const n = 3 * L.nN, blk = L.blk!;
+  const M = new Float64Array(n * n);
+  for (let i = 0; i < L.nN; i++) for (let s = 0; s < 27; s++) {
+    const j = L.nbr[27 * i + s];
+    if (j < 0) continue;
+    const o = (27 * i + s) * 9;
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) M[(3 * i + r) * n + 3 * j + c] = blk[o + 3 * r + c];
+  }
   let maxD = 0;
-  for (let i = 0; i < n; i++) maxD = Math.max(maxD, L[i * n + i]);
+  for (let i = 0; i < n; i++) maxD = Math.max(maxD, M[i * n + i]);
   for (let j = 0; j < n; j++) {
-    let d = L[j * n + j];
-    for (let k = 0; k < j; k++) d -= L[j * n + k] * L[j * n + k];
+    let d = M[j * n + j];
+    for (let k = 0; k < j; k++) d -= M[j * n + k] * M[j * n + k];
     d = d > 1e-12 * maxD ? Math.sqrt(d) : Math.sqrt(1e-12 * maxD + 1e-300);
-    L[j * n + j] = d;
+    M[j * n + j] = d;
     for (let i = j + 1; i < n; i++) {
-      let s = L[i * n + j];
-      for (let k = 0; k < j; k++) s -= L[i * n + k] * L[j * n + k];
-      L[i * n + j] = s / d;
+      let s = M[i * n + j];
+      for (let k = 0; k < j; k++) s -= M[i * n + k] * M[j * n + k];
+      M[i * n + j] = s / d;
     }
-    for (let k = j + 1; k < n; k++) L[j * n + k] = 0;
+    for (let k = j + 1; k < n; k++) M[j * n + k] = 0;
   }
-  return L;
+  return M;
 }
 
 function choleskySolve(L: Float64Array, n: number, b: Float64Array, x: Float64Array) {
@@ -185,51 +269,32 @@ function choleskySolve(L: Float64Array, n: number, b: Float64Array, x: Float64Ar
   }
 }
 
-function gsForward(A: CSR, b: Float64Array, x: Float64Array) {
-  const { n, rowPtr, col, val, diag } = A;
-  for (let i = 0; i < n; i++) {
-    let s = b[i];
-    for (let p = rowPtr[i], e = rowPtr[i + 1]; p < e; p++) s -= val[p] * x[col[p]];
-    x[i] += s / val[diag[i]];
-  }
-}
-function gsBackward(A: CSR, b: Float64Array, x: Float64Array) {
-  const { rowPtr, col, val, diag } = A;
-  for (let i = A.n - 1; i >= 0; i--) {
-    let s = b[i];
-    for (let p = rowPtr[i], e = rowPtr[i + 1]; p < e; p++) s -= val[p] * x[col[p]];
-    x[i] += s / val[diag[i]];
-  }
-}
-
-function vcycle(mg: Multigrid, l: number, b: Float64Array, x: Float64Array) {
-  const L = mg.levels[l];
-  const A = L.A;
-  if (l === mg.levels.length - 1) { choleskySolve(mg.coarseL, A.n, b, x); return; }
+function vcycle(levels: Shape[], coarseL: Float64Array, l: number, b: Float64Array, x: Float64Array) {
+  const L = levels[l];
+  if (l === levels.length - 1) { choleskySolve(coarseL, 3 * L.nN, b, x); return; }
   x.fill(0);
-  gsForward(A, b, x);
-  gsForward(A, b, x);
-  // residual
+  for (let k = 0; k < SWEEPS; k++) sweep(L, b, x, true);
   const r = L.r;
-  for (let i = 0; i < A.n; i++) {
-    let s = b[i];
-    for (let p = A.rowPtr[i], e = A.rowPtr[i + 1]; p < e; p++) s -= A.val[p] * x[A.col[p]];
-    r[i] = s;
+  blockMul({ n: 3 * L.nN, nN: L.nN, nbr: L.nbr, blk: L.blk! }, x, r);
+  for (let i = 0; i < r.length; i++) r[i] = b[i] - r[i];
+  const C = levels[l + 1];
+  const bc = C.b, xc = C.x, pPtr = L.pPtr!, pIdx = L.pIdx!, pW = L.pW!;
+  bc.fill(0);
+  for (let i = 0; i < L.nN; i++) {
+    const r0 = r[3 * i], r1 = r[3 * i + 1], r2 = r[3 * i + 2];
+    for (let p = pPtr[i]; p < pPtr[i + 1]; p++) {
+      const I = 3 * pIdx[p], w = pW[p];
+      bc[I] += w * r0; bc[I + 1] += w * r1; bc[I + 2] += w * r2;
+    }
   }
-  const next = mg.levels[l + 1];
-  const Pt = L.Pt!, P = L.P!;
-  const bc = next.b, xc = next.x;
-  for (let i = 0; i < Pt.n; i++) {
-    let s = 0;
-    for (let p = Pt.rowPtr[i], e = Pt.rowPtr[i + 1]; p < e; p++) s += Pt.val[p] * r[Pt.col[p]];
-    bc[i] = s;
+  vcycle(levels, coarseL, l + 1, bc, xc);
+  for (let i = 0; i < L.nN; i++) {
+    let s0 = 0, s1 = 0, s2 = 0;
+    for (let p = pPtr[i]; p < pPtr[i + 1]; p++) {
+      const I = 3 * pIdx[p], w = pW[p];
+      s0 += w * xc[I]; s1 += w * xc[I + 1]; s2 += w * xc[I + 2];
+    }
+    x[3 * i] += s0; x[3 * i + 1] += s1; x[3 * i + 2] += s2;
   }
-  vcycle(mg, l + 1, bc, xc);
-  for (let i = 0; i < P.n; i++) {
-    let s = 0;
-    for (let p = P.rowPtr[i], e = P.rowPtr[i + 1]; p < e; p++) s += P.val[p] * xc[P.col[p]];
-    x[i] += s;
-  }
-  gsBackward(A, b, x);
-  gsBackward(A, b, x);
+  for (let k = 0; k < SWEEPS; k++) sweep(L, b, x, false);
 }

@@ -115,103 +115,19 @@ function invert(A: Float64Array, n: number): Float64Array {
   return out;
 }
 
-export interface CSR {
-  n: number;
-  rowPtr: Int32Array;
-  col: Int32Array;
-  val: Float64Array;
-  diag: Int32Array; // index of the diagonal entry per row
-}
-
-export function matvec(A: CSR, x: Float64Array, y: Float64Array) {
-  const { n, rowPtr, col, val } = A;
-  for (let i = 0; i < n; i++) {
-    let s = 0;
-    for (let p = rowPtr[i], e = rowPtr[i + 1]; p < e; p++) s += val[p] * x[col[p]];
-    y[i] = s;
-  }
-}
-
-export interface IC0 { lp: Int32Array; lc: Int32Array; lv: Float64Array; n: number }
-
-/** Incomplete Cholesky with zero fill, with an increasing diagonal shift if a pivot breaks down. */
-export function ic0(A: CSR): IC0 | null {
-  const { n, rowPtr, col, val } = A;
-  const lp = new Int32Array(n + 1);
-  for (let i = 0; i < n; i++) {
-    let c = 0;
-    for (let p = rowPtr[i]; p < rowPtr[i + 1]; p++) if (col[p] <= i) c++;
-    lp[i + 1] = lp[i] + c;
-  }
-  const lc = new Int32Array(lp[n]);
-  const base = new Float64Array(lp[n]);
-  for (let i = 0; i < n; i++) {
-    let q = lp[i];
-    for (let p = rowPtr[i]; p < rowPtr[i + 1]; p++) if (col[p] <= i) { lc[q] = col[p]; base[q] = val[p]; q++; }
-  }
-  for (const shift of [0, 1e-3, 1e-2, 5e-2, 0.2, 1]) {
-    const lv = base.slice();
-    let ok = true;
-    for (let i = 0; i < n && ok; i++) {
-      const rs = lp[i], re = lp[i + 1] - 1; // re = diagonal slot
-      for (let p = rs; p < re; p++) {
-        const k = lc[p];
-        let s = lv[p];
-        let a = rs, b = lp[k];
-        const be = lp[k + 1] - 1;
-        while (a < p && b < be) {
-          const ca = lc[a], cb = lc[b];
-          if (ca === cb) { s -= lv[a] * lv[b]; a++; b++; } else if (ca < cb) a++; else b++;
-        }
-        lv[p] = s / lv[lp[k + 1] - 1];
-      }
-      let d = lv[re] * (1 + shift);
-      for (let p = rs; p < re; p++) d -= lv[p] * lv[p];
-      if (!(d > 0)) { ok = false; break; }
-      lv[re] = Math.sqrt(d);
-    }
-    if (ok) return { lp, lc, lv, n };
-  }
-  return null;
-}
-
-function applyIC0(M: IC0, r: Float64Array, z: Float64Array) {
-  const { lp, lc, lv, n } = M;
-  for (let i = 0; i < n; i++) {
-    let s = r[i];
-    const re = lp[i + 1] - 1;
-    for (let p = lp[i]; p < re; p++) s -= lv[p] * z[lc[p]];
-    z[i] = s / lv[re];
-  }
-  for (let i = n - 1; i >= 0; i--) {
-    const re = lp[i + 1] - 1;
-    const zi = z[i] / lv[re];
-    z[i] = zi;
-    for (let p = lp[i]; p < re; p++) z[lc[p]] -= lv[p] * zi;
-  }
-}
-
-/** Preconditioned conjugate gradients; x is used as the initial guess and overwritten. */
-export type Preconditioner = IC0 | ((r: Float64Array, z: Float64Array) => void) | null;
-
-export function pcg(A: CSR, b: Float64Array, x: Float64Array, M: Preconditioner, tol = 1e-7, maxIt = 4000) {
-  const n = A.n;
+/** Preconditioned conjugate gradients for an SPD operator `mul` (y = A x) of size n; x is used as the initial guess and overwritten. */
+export function pcg(n: number, mul: (x: Float64Array, y: Float64Array) => void, b: Float64Array, x: Float64Array, prec: (r: Float64Array, z: Float64Array) => void, tol = 1e-7, maxIt = 4000) {
   const r = new Float64Array(n), z = new Float64Array(n), p = new Float64Array(n), Ap = new Float64Array(n);
-  matvec(A, x, Ap);
+  mul(x, Ap);
   let bn = 0;
   for (let i = 0; i < n; i++) { r[i] = b[i] - Ap[i]; bn += b[i] * b[i]; }
   bn = Math.sqrt(bn) || 1;
-  const prec = (src: Float64Array, dst: Float64Array) => {
-    if (typeof M === 'function') M(src, dst);
-    else if (M) applyIC0(M, src, dst);
-    else for (let i = 0; i < n; i++) dst[i] = src[i] / A.val[A.diag[i]];
-  };
   prec(r, z);
   let rz = 0;
   for (let i = 0; i < n; i++) { p[i] = z[i]; rz += r[i] * z[i]; }
   let it = 0, rn = 0;
   for (; it < maxIt; it++) {
-    matvec(A, p, Ap);
+    mul(p, Ap);
     let pAp = 0;
     for (let i = 0; i < n; i++) pAp += p[i] * Ap[i];
     if (!(pAp > 0)) break;
