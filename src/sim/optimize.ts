@@ -105,6 +105,13 @@ async function evaluateAll(ctx: OptContext, base: SimSettings, list: Partial<Rec
   });
 }
 
+/**
+ * A brim isn't free: it takes cleaning off and can leave a mark on the bottom edge. The search adds
+ * this much to the score per mm of brim, so it widens one only while each mm buys at least that much
+ * (0.025 of peel risk, say): a brim as wide as it pays for, not as wide as the range allows.
+ */
+export const BRIM_COST_PER_MM = 0.05;
+
 /** Progress: the fraction done, and a line saying what is running ("12 of 21 simulations done"). */
 export type OptProgress = (f: number, status: string) => void;
 
@@ -146,6 +153,8 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   report();
   const run = (list: Vals[]) => evaluateAll(ctx, base, list, () => { evals++; report(); });
   let bestV: Vals = { ...baseValues };
+  // what the search minimises: the score plus what the brim costs
+  const cost = (m: Metrics, v: Vals) => m.score + BRIM_COST_PER_MM * (v.brimWidth ?? 0);
   // the current settings are scored in the first round's batch, alongside the first moves
   let baseline: Metrics | null = null;
   let best = { score: Infinity } as Metrics;
@@ -192,15 +201,16 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     }
     // each setting's best move, if it beat the best so far
     const better = new Map<ParamKey, { v: Vals; m: Metrics }>();
+    const bestCost = cost(best, bestV);
     moves.forEach((mv, i) => {
-      if (!(ms[i].score < best.score - 1e-4)) return;
+      if (!(cost(ms[i], mv.v) < bestCost - 1e-4)) return;
       const b = better.get(mv.p.key);
-      if (!b || ms[i].score < b.m.score) better.set(mv.p.key, { v: mv.v, m: ms[i] });
+      if (!b || cost(ms[i], mv.v) < cost(b.m, b.v)) better.set(mv.p.key, { v: mv.v, m: ms[i] });
     });
-    let roundBest = [...better.values()].sort((a, b) => a.m.score - b.m.score)[0];
+    let roundBest = [...better.values()].sort((a, b) => cost(a.m, a.v) - cost(b.m, b.v))[0];
     if (roundBest && better.size > 1 && evals < maxEvals) {
       // several settings helped on their own: try the best two, three, ... of them together, at once
-      const ranked = [...better.entries()].sort((a, b) => a[1].m.score - b[1].m.score);
+      const ranked = [...better.entries()].sort((a, b) => cost(a[1].m, a[1].v) - cost(b[1].m, b[1].v));
       const combos: Vals[] = [];
       for (let k = 2; k <= ranked.length && combos.length < Math.max(1, ctx.parallel) && evals + combos.length < maxEvals; k++) {
         const v = { ...bestV };
@@ -208,7 +218,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
         if (!seen.has(key(v))) { seen.add(key(v)); combos.push(v); }
       }
       const cm = combos.length ? await run(combos) : [];
-      cm.forEach((m, i) => { if (m.score < roundBest!.m.score) roundBest = { v: combos[i], m }; });
+      cm.forEach((m, i) => { if (cost(m, combos[i]) < cost(roundBest!.m, roundBest!.v)) roundBest = { v: combos[i], m }; });
     }
     if (roundBest) {
       best = roundBest.m; bestV = roundBest.v;

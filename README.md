@@ -136,7 +136,10 @@ and strips g-code and other unused keys.
    *Normal* (~12k) does, in about a third of the time.
    - *On the bed*: the first layer is bonded with springs. Bonds whose peel load (averaged over a
      10 mm process zone) exceeds the plate's adhesion let go, iterating as the peel front advances.
-     The brim adds bond area along the outline.
+     The brim adds bond area along the outline, levelling off with width: a one-layer brim's hold is
+     mostly in its first ~5 mm, and it can pass on no more than its thin join to the part carries
+     (8 MPa over the first layer's height), so past a few mm on a strong bond the part would tear off
+     its brim instead. Neither is fitted to prints yet: all the scanned calibration pieces had none.
    - *The build*: every *Build step* (10 mm by default) the part printed so far is solved on the bed,
      and the next step's material is laid stress-free onto it as it is by then: shrunk wherever it
      has cooled and the bed does not hold it. So upper layers start out shorter than the bed-held
@@ -157,7 +160,8 @@ The optimizer and sensitivity sweep use the fast resolution, the bonded-only sol
 at most 4 creep slices per build step, which rank settings as full runs do (ten setting changes on a
 helmet shell and an open tray ranked the same as at 16 slices, scores within 1.5%). Their runs go to a
 pool of workers, one per CPU core up to 8, a search round at a time; a 97 mm helmet shell optimises in
-about 3½ minutes on an 8-core desktop, a 3DBenchy in about 2.
+about 3½ minutes on an 8-core desktop, a 3DBenchy in about 2. A brim costs the search 0.05 of score
+per mm (it takes cleaning off and can mark the edge), so it suggests one only as wide as it pays for.
 
 ## Calibration status: read this
 

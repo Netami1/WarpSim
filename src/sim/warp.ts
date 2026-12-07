@@ -1,4 +1,4 @@
-import { assemble, bottomFaceStrain, buildFEModel, elemPlaneStrain, solveFree, solveOnBed, type FEModel } from './mechanics';
+import { assemble, BRIM_JOINT_MPA, bottomFaceStrain, buildFEModel, elemPlaneStrain, solveFree, solveOnBed, type FEModel } from './mechanics';
 import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
 import { partBrims, type PartBrim } from './autobrim';
 import type { MeshData, Metrics, SimResult, SimSettings } from './types';
@@ -86,9 +86,11 @@ export class WarpSession {
     const bedFactor = Math.min(1, Math.max(0.25, (bedSurfaceTemp(s) - s.temps.room) / Math.max(5, Ts - 10 - s.temps.room))) ** (cal.adhesionBedPower > 0 ? cal.adhesionBedPower : 1);
     const sigma = mat.adhesion * plateMul * (s.bed.glue ? mat.glueFactor : 1) * bedFactor * cal.adhesionScale;
     const nb = fe.bottom.length;
+    const brimJoint = BRIM_JOINT_MPA * s.process.firstLayerHeight; // N per mm of brimmed outline
     const capacity = new Float64Array(nb), kBond = new Float64Array(nb);
     for (let b = 0; b < nb; b++) {
-      capacity[b] = sigma * (fe.bottomArea[b] + fe.brimArea[b]);
+      // the brim's hold, but no more than its join to the part can pass on
+      capacity[b] = sigma * fe.bottomArea[b] + Math.min(sigma * fe.brimArea[b], brimJoint * fe.brimEdge[b]);
       kBond[b] = (5 * mat.E * Math.max(fe.bottomArea[b], 0.25 * dx * dx)) / dz;
     }
     const soften = (T: number) => Math.min(1, Math.max(0.02, (Ts - T) / 10));

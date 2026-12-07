@@ -17,9 +17,11 @@ export interface FEModel {
   slotNbr: Int32Array;
   /** bottom (z = 0) FE nodes */
   bottom: Int32Array;
-  /** tributary first-layer area and brim area per bottom node */
+  /** tributary first-layer area and brim area per bottom node (the brim's as much as holds: brimHold) */
   bottomArea: Float64Array;
   brimArea: Float64Array;
+  /** length of part outline with a brim per bottom node, mm: the brim holds the part only through this join */
+  brimEdge: Float64Array;
   /** x, y of bottom nodes (for flatness fitting) */
   bottomXY: Float64Array;
   /** component id per FE node */
@@ -30,6 +32,26 @@ export interface FEModel {
   dims: number[];
   spacing: number[];
 }
+
+/**
+ * How much of a brim actually holds the part down. A brim is one thin layer: when the part's edge pulls
+ * up, the brim nearest it takes the load and the far side of a wide brim hardly any, so its hold
+ * levels off with width (most of it is in the first BRIM_HOLD_LENGTH mm), and per mm² it holds
+ * BRIM_EFF as well as the part's own first layer.
+ */
+export const BRIM_HOLD_LENGTH = 5;
+export const BRIM_EFF = 0.6;
+/** a brim of width w (mm) holds like a bonded strip this wide (mm) */
+export function brimHold(w: number) {
+  return w > 0 ? BRIM_EFF * BRIM_HOLD_LENGTH * (1 - Math.exp(-w / BRIM_HOLD_LENGTH)) : 0;
+}
+/**
+ * The join between brim and part: the brim touches the part only along the first layer's edge, across
+ * the slicer's brim gap (0.1 mm by default, so it snaps off clean), a partial weld that is loaded in peel.
+ * It can pass on at most this stress over the first layer's height: past that, the part tears off its
+ * brim and a wider brim doesn't help (a strong bond, PETG on PEI say, gets there with a few mm of brim).
+ */
+export const BRIM_JOINT_MPA = 8;
 
 // local corner offsets in the order used by brickMatrices
 const CORNER = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
@@ -66,13 +88,12 @@ export function buildFEModel(vm: VoxelModel, brimAt: (e: number) => number): FEM
   const bottomIdx = new Map<number, number>();
   const bList: number[] = [];
   const bArea: number[] = [];
-  const brim: number[] = [];
+  const brim: number[] = [], brimEdge: number[] = [];
   const addB = (node: number) => {
     let b = bottomIdx.get(node);
-    if (b === undefined) { b = bList.length; bottomIdx.set(node, b); bList.push(node); bArea.push(0); brim.push(0); }
+    if (b === undefined) { b = bList.length; bottomIdx.set(node, b); bList.push(node); bArea.push(0); brim.push(0); brimEdge.push(0); }
     return b;
   };
-  const brimEff = 0.6;
   for (let e = 0; e < n; e++) {
     if (vm.vk[e] !== 0) continue;
     const ids = [0, 1, 2, 3].map((c) => addB(elemNodes[8 * e + c]));
@@ -83,8 +104,9 @@ export function buildFEModel(vm: VoxelModel, brimAt: (e: number) => number): FEM
       const edges: [number, number, number][] = [[0, 0, 3], [1, 1, 2], [2, 0, 1], [3, 3, 2]]; // dir -x,+x,-y,+y
       for (const [d, c0, c1] of edges) {
         if (vm.nbr[6 * e + d] >= 0) continue;
-        const a = brimEff * brimWidth * dx / 2;
+        const a = brimHold(brimWidth) * dx / 2;
         brim[ids[c0]] += a; brim[ids[c1]] += a;
+        brimEdge[ids[c0]] += dx / 2; brimEdge[ids[c1]] += dx / 2;
       }
     }
   }
@@ -105,7 +127,7 @@ export function buildFEModel(vm: VoxelModel, brimAt: (e: number) => number): FEM
   }
   return {
     nNodes, nodeGrid, elemNodes, slotNbr, bottom,
-    bottomArea: Float64Array.from(bArea), brimArea: Float64Array.from(brim),
+    bottomArea: Float64Array.from(bArea), brimArea: Float64Array.from(brim), brimEdge: Float64Array.from(brimEdge),
     bottomXY, nodeComp, nComp: vm.nComp,
     nodeIJK, dims: [NX, NY, vm.grid.nz + 1], spacing: [dx, dx, vm.grid.dz],
   };
