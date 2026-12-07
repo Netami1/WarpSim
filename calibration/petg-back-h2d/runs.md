@@ -61,3 +61,24 @@ mismatch every 12.5 mm however tall the part is. A fix has to make the lock-in d
 how many steps fit in the part's height, then be refitted with this part as a thirteenth piece in
 `../joint-fit.ts`.
 
+### Trying to fix it
+
+- **The scan's figure is its noise.** 740 cells at σ 0.011 mm give a peak to valley of 0.070 mm from noise
+  alone, and the arch stations sit within ±0.010 mm of the plane: the real rim is flat to better than about
+  0.02 mm. The model's arch opening (ends 0.20-0.30 mm further apart, 0.46-0.55 mm shallower, at every resolution
+  from Fast to Fine) is well above the scan's noise and not in the part.
+- **The mismatch growing with height is not it.** A lock height (above it, each step passes on only its share
+  lockHeight / height of what the top below has shrunk, so a tall part's mismatch levels off) takes the rim
+  from 0.21 only to 0.19 / 0.15 mm at 12.5 / 6 mm. A single 25 mm step already gives 0.16 mm: the first step
+  or two make it. Not kept.
+- **The step length can't be refitted to suit both.** Only the four ASA blocks (30 mm) reach a second build
+  step; the bars and plates are lower than one. Over the twelve pieces, rms is 0.106 mm at 12.5 mm steps,
+  0.140 at 25, 0.215 with none (the blocks lose their dome: ASA4 +0.06 against +0.70), 0.303 at 6. With the
+  helmet as a thirteenth piece 12.5 mm is still best (0.110 against 0.137 at 25). Nothing in the model now
+  tells a 20 mm block that needs the mismatch from a 5 mm shell that doesn't.
+- **What would tell them apart.** The candidates: thin walls lock in less (the new layer's heat goes through
+  them), PETG locks in less than ASA, or something about tall curved shells. One PETG plate with the 150 x 20 x
+  30 block and a 150 x 5 x 30 wall beside it separates them. WarpSim predicts (ends minus middle, Normal): block
+  +0.18 mm, wall +0.47 mm, and with no build steps -0.06 / +0.06 mm. If the wall stays flat while the block bows,
+  it's wall thickness; if both stay flat, it's the material; if both bow as predicted, it's the shell.
+
