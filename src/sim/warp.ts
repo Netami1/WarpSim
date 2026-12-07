@@ -391,6 +391,7 @@ export class WarpSession {
     const metrics: Metrics = {
       maxLiftOnBed: maxLift,
       detachedFraction,
+      offBed: detachedFraction >= OFF_BED_FRACTION,
       peakAdhesionUse: peakUse,
       peelRisk,
       runaway: bed.runaway,
@@ -464,6 +465,9 @@ function pickStages(snaps: ThermalResult['snapshots'], nz: number, dz: number, s
  * quantities, except that full runs add the curl of edges that let go to the distortion, which only
  * raises the score of settings the peel risk already marks as bad, so both rank settings alike.
  */
+/** Let go over this much of the first layer and the part is taken to come off the bed (see Metrics.offBed). */
+export const OFF_BED_FRACTION = 0.9;
+
 export function scoreOf(m: Metrics): number {
   return m.flatnessAfter + 2 * m.peelRisk + 4 * Math.max(0, m.peelRisk - 1);
 }

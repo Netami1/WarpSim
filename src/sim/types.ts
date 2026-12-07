@@ -195,6 +195,12 @@ export interface Metrics {
   peelRisk: number;
   /** the peel front kept advancing: the part is likely to come off the bed */
   runaway: boolean;
+  /**
+   * Nearly all the first layer let go (OFF_BED_FRACTION): the part comes off the bed partway through
+   * the print. The solve then hangs the part on its last few bonds, so the lift, the shape on the bed
+   * and the curl it carries into the shape after removal are where the solver stopped, not an outcome.
+   */
+  offBed: boolean;
   /** after removal & cool-down: deviation of the bottom face from flat (peak-to-valley), mm */
   flatnessAfter: number;
   /** after removal: max corner/edge rise when resting on a table, mm */

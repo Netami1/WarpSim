@@ -1031,10 +1031,15 @@ function renderMetrics() {
   host.innerHTML = `
     <div class="tile"><div class="k">Peel risk while printing</div><div class="v">${(m.peelRisk * 100).toFixed(0)}%</div>
       <div class="s"><span class="status-dot" style="background:${sRisk.color}"></span>${sRisk.icon} ${sRisk.label}</div></div>
-    <div class="tile"><div class="k">Corner lift on bed</div><div class="v">${m.maxLiftOnBed.toFixed(2)} mm</div>
+    ${m.offBed
+      ? `<div class="tile"><div class="k">Corner lift on bed</div><div class="v">Comes off</div>
+      <div class="s muted">${(m.detachedFraction * 100).toFixed(0)}% of first layer let go</div></div>
+    <div class="tile"><div class="k">Distortion after removal</div><div class="v">–</div>
+      <div class="s muted">the print fails before it ends</div></div>`
+      : `<div class="tile"><div class="k">Corner lift on bed</div><div class="v">${m.maxLiftOnBed.toFixed(2)} mm</div>
       <div class="s muted">${(m.detachedFraction * 100).toFixed(0)}% of first layer let go${m.runaway ? ' · still peeling' : ''}</div></div>
     <div class="tile"><div class="k">Distortion after removal</div><div class="v">${m.flatnessAfter.toFixed(2)} mm</div>
-      <div class="s muted">bottom flatness · ${curl}</div></div>
+      <div class="s muted">bottom flatness · ${curl}</div></div>`}
     <div class="tile"><div class="k">Warp score</div><div class="v">${m.score.toFixed(2)}</div><div class="s muted">lower is better</div></div>
     <div class="tile"><div class="k">Chamber air</div><div class="v">${m.chamberTemp.toFixed(0)} °C</div><div class="s muted">${st.settings.printer.enclosed ? (st.settings.cooling.doorOpen ? 'door open' : 'enclosed') : 'open frame'}</div></div>
     <div class="tile"><div class="k">Print time (est.)</div><div class="v">${fmtTime(m.printTime)}</div><div class="s muted">${r.voxels.length.toLocaleString()} voxels · ${r.grid.dx.toFixed(1)}×${r.grid.dz.toFixed(1)} mm</div></div>
@@ -1250,10 +1255,11 @@ function removalHtml(a: RemovalAdvice, suggested: boolean) {
 function advice(r: SimResult): string[] {
   const m = r.metrics, s = st.settings;
   const out: string[] = [];
-  if (m.peelRisk > 1) out.push(`The first layer is overloaded at the edges (peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength): corners will lift${m.runaway ? ' and the peel keeps spreading' : ''}.`);
+  if (m.offBed) out.push(`The first layer lets go almost everywhere (${(m.detachedFraction * 100).toFixed(0)}% of it; peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength): expect the part to come off the bed partway through the print. The shape on the bed is where the simulation stopped with the part hanging on its last few bonds, not a real outcome, so no lift or distortion after removal is given.`);
+  else if (m.peelRisk > 1) out.push(`The first layer is overloaded at the edges (peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength): corners will lift${m.runaway ? ' and the peel keeps spreading' : ''}.`);
   else if (m.peelRisk > 0.7) out.push(`Edges are close to letting go (peel load ${(m.peelRisk * 100).toFixed(0)}%): small changes in bed cleanliness or drafts may tip it over.`);
   else out.push(`The first layer should hold (peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength).`);
-  out.push(`After removal and cool-down the bottom deviates ${m.flatnessAfter.toFixed(2)} mm from flat (${m.rockAfter >= 0 ? 'edges curling up' : 'edges curling down'}).`);
+  if (!m.offBed) out.push(`After removal and cool-down the bottom deviates ${m.flatnessAfter.toFixed(2)} mm from flat (${m.rockAfter >= 0 ? 'edges curling up' : 'edges curling down'}).`);
   if (m.peelRisk > 0.7) {
     const ideas: string[] = [];
     if (s.printer.chamberHeaterMax > 0 && s.temps.chamberTarget < Math.min(s.printer.chamberHeaterMax, s.material.maxChamber)) ideas.push('raise the chamber heater');

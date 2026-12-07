@@ -513,7 +513,7 @@ export class Viewer {
       label = mode === 'onbed' ? 'Warp on the bed' : 'Distortion after removal'; unit = 'mm'; digits = 2;
       legend = {
         title: `${label} (mm)`, kind: 'deviation', unit: 'mm', stepped: this.devStepped,
-        note: mode === 'onbed' ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned · shape ×${this.exaggeration}`,
+        note: (mode === 'onbed' ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned · shape ×${this.exaggeration}`) + offBedNote(r),
       };
     } else if (mode === 'temp') {
       voxVal = snap ? snap.temp : r.tempEnd;
@@ -629,7 +629,7 @@ export class Viewer {
     const label = onBed ? 'Warp on the bed' : 'Distortion after removal';
     const legend: LegendSpec = {
       title: `${label} (mm)`, kind: 'deviation', unit: 'mm', stepped: this.devStepped,
-      note: onBed ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned · shape ×${this.exaggeration}`,
+      note: (onBed ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned · shape ×${this.exaggeration}`) + offBedNote(r),
     };
     const nv = m.pos.length / 3, ex = this.exaggeration;
     const pos = new Float32Array(3 * nv), val = new Float32Array(nv), col = new Float32Array(3 * nv);
@@ -698,6 +698,11 @@ export class Viewer {
 }
 
 /** Subtract the best-fit rigid motion (translation + small rotation) from a displacement field. */
+/** The warp views of a part that comes off the bed show where the solve stopped, not an outcome: say so under the legend. */
+function offBedNote(r: SimResult) {
+  return r.metrics.offBed ? ' · comes off the bed: not a real shape' : '';
+}
+
 function removeRigid(r: SimResult, u: Float32Array): Float32Array {
   const { nx, ny, dx, dz } = r.grid;
   const NX = nx + 1, NY = ny + 1;
