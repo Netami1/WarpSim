@@ -4,7 +4,11 @@
 //  1. Auto-find: when WarpSim runs from its own local server (`npm run dev` / `npm run preview`), the
 //     server finds the slicer folders itself and serves their presets (see vite.config.ts).
 //     A web page cannot look at the disk on its own, so a static host cannot do this.
-//  2. Every browser: a folder <input webkitdirectory>.
+//  2. Every browser: the folder dragged onto the page. The browser asks nothing, and only the preset
+//     files are ever opened (scanEntry walks the folder and reads just those).
+//  3. Every browser: a folder <input webkitdirectory>. Chromium first asks "Upload N files to this
+//     site?", counting every file in the folder; nothing is uploaded (the page only reads the preset
+//     files), but the wording alarms people, so the page explains it before opening the picker.
 // Not the File System Access API (showDirectoryPicker): Chromium (Chrome, Edge, Opera, etc.) refuses it
 // for app data folders and everything inside them ("can't open this folder because it contains system
 // files"): %APPDATA%, %LOCALAPPDATA% and ProgramData on Windows, ~/Library on macOS, ~/.config on
@@ -53,6 +57,30 @@ export async function scanHandle(root: FileSystemDirectoryHandle, onProgress?: (
   };
   await walk(root, [root.name], 0);
   return readAll(jobs.map((j) => ({ path: j.path, file: () => j.h.getFile() })), root.name, onProgress);
+}
+
+/** Same, from a folder dragged onto the page (DataTransferItem.webkitGetAsEntry). */
+export async function scanEntry(root: FileSystemDirectoryEntry, onProgress?: (n: number) => void): Promise<ScanResult> {
+  const jobs: { path: string; file: () => Promise<File> }[] = [];
+  // readEntries hands back a directory a batch at a time: call it until it returns nothing
+  const list = (dir: FileSystemDirectoryEntry) => new Promise<FileSystemEntry[]>((res, rej) => {
+    const reader = dir.createReader(), out: FileSystemEntry[] = [];
+    const next = () => reader.readEntries((batch) => { if (!batch.length) res(out); else { out.push(...batch); next(); } }, rej);
+    next();
+  });
+  const walk = async (dir: FileSystemDirectoryEntry, parents: string[], depth: number) => {
+    if (depth > 6) return;
+    for (const e of await list(dir)) {
+      const path = [...parents, e.name].join('/');
+      if (e.isDirectory) {
+        if (enterPresetDir(e.name, depth + 1, parents)) await walk(e as FileSystemDirectoryEntry, [...parents, e.name], depth + 1);
+      } else if (isPresetPath(path) || /system\/BBL\.json$/.test(path)) {
+        jobs.push({ path, file: () => new Promise<File>((res, rej) => (e as FileSystemFileEntry).file(res, rej)) });
+      }
+    }
+  };
+  await walk(root, [root.name], 0);
+  return readAll(jobs, root.name, onProgress);
 }
 
 /** Same, from an <input type=file webkitdirectory> selection. */

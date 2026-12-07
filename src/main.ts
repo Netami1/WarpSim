@@ -3,7 +3,7 @@ import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFi
 import { printerLimits, type LocalLibrary } from './io/profiles';
 import { brimWidthFor, firstLayer, partBrims, type BrimType } from './sim/autobrim';
 import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
-import { buildLibrary, forget, permission, recall, remember, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
+import { buildLibrary, forget, permission, recall, remember, scanEntry, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
 import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type OrientResult } from './io/orient';
 import { centreOnPlate, orientObject, placement, plateMesh, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
@@ -58,6 +58,8 @@ interface State {
   local: { lib: LocalLibrary; folderName: string; version?: string; when: number; live: boolean; via: 'server' | 'folder' } | null;
   localHandle: FileSystemDirectoryHandle | null;
   localMsg: string;
+  /** the note about the browser's "upload" prompt is showing, before the folder picker opens */
+  pickExplain: boolean;
 }
 
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
@@ -75,7 +77,7 @@ const st: State = {
   paramsOn: new Set(),
   tab: 'summary',
   busy: false,
-  slicer: '', server: null, local: null, localHandle: null, localMsg: '',
+  slicer: '', server: null, local: null, localHandle: null, localMsg: '', pickExplain: false,
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
@@ -747,12 +749,35 @@ async function scanFolder(h: FileSystemDirectoryHandle) {
     await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', h, true);
   });
 }
-/** A folder <input>, not showDirectoryPicker: Chromium refuses that for app data folders (see localProfiles.ts). */
+/**
+ * The folder picker: a folder <input>, not showDirectoryPicker, which Chromium refuses for app data
+ * folders (see localProfiles.ts). Its "Upload N files to this site?" prompt reads as if the files
+ * were leaving the computer, so the first click explains that and offers dragging the folder instead.
+ */
 function connectFolder() {
   if (!st.slicer) return;
+  if (!st.pickExplain) { st.pickExplain = true; renderSidebar(); return; }
+  openFolderPicker();
+}
+function openFolderPicker() {
   const dir = $('dir-slicer') as HTMLInputElement;
   dir.value = ''; // so picking the same folder again still fires change
   dir.click();
+}
+/** A folder dragged onto the page: no browser prompt, and only its preset files are opened. */
+async function dropFolder(dt: DataTransfer | null) {
+  if (!st.slicer) return;
+  const entry = dt?.items?.[0]?.webkitGetAsEntry?.();
+  if (!entry?.isDirectory) {
+    st.localMsg = `Drop the ${slicerInfo(st.slicer).folder} folder itself, not files from it.`;
+    renderSidebar();
+    return;
+  }
+  st.pickExplain = false;
+  await withProgress(async (p) => {
+    const scan = await scanEntry(entry as FileSystemDirectoryEntry, p);
+    await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', null, true);
+  });
 }
 async function rescan() {
   if (serverHas(st.slicer)) return loadFromServer();
@@ -823,9 +848,14 @@ function localPresetsHtml() {
     ? `<button id="btn-slicer-rescan">Reload</button>${L ? '<button id="btn-slicer-forget" class="link">Stop using</button>' : ''}`
     : L
       ? `${st.localHandle ? '<button id="btn-slicer-rescan">Rescan</button>' : ''}<button id="btn-slicer-connect">Change folder…</button><button id="btn-slicer-forget" class="link">Stop using</button>`
-      : `<button id="btn-slicer-connect">Choose ${info.name} folder…</button>`;
-  const how = auto || L ? '' : `<div class="note">${st.server ? `${info.name} was not found in its usual place. ` : 'A web page cannot search your disk, so point it at the folder once (what it reads is remembered): '}paste <code>${esc(folderHint(info))}</code> into the folder picker’s address bar. <button id="btn-copy-path" class="link">Copy path</button> If the browser asks to “upload” the files, that only lets this page read them: nothing leaves your computer.${st.server ? '' : '<br>Running WarpSim locally (<code>npm run dev</code>) finds it automatically.'}</div>`;
-  return `<div class="local-presets">${select}${status}<div class="file-row">${buttons}</div>${how}${st.localMsg ? `<div class="note warn">${esc(st.localMsg)}</div>` : ''}<input id="dir-slicer" type="file" webkitdirectory hidden></div>`;
+      : `<button id="btn-slicer-connect">Or choose the folder…</button>`;
+  // dragging the folder in asks nothing of the browser, so it comes first; the picker is the fallback
+  const drop = auto ? '' : `<div class="preset-drop" id="preset-drop"><div>Drag your <b>${info.folder}</b> folder here${L ? ' to read it again' : ''}</div>`
+    + `<span class="muted">Open <code>${esc(folderHint(info))}</code> in your file manager <button id="btn-copy-path" class="link">Copy path</button> and drag the folder itself onto this box. Only its preset files are read, in this page.</span></div>`;
+  const how = auto || L ? '' : `<div class="note">${st.server ? `${info.name} was not found in its usual place. ` : 'A web page cannot search your disk, so show it the folder once (what it reads is remembered in this browser). '}${st.server ? '' : 'Running WarpSim locally (<code>npm run dev</code>) finds it automatically.'}</div>`;
+  const explain = auto || !st.pickExplain ? '' : `<div class="note pick-explain"><b>Your browser will ask “Upload … files to this site?”</b> That is its standard wording for letting a page read a folder, and it counts every file in it. Nothing is uploaded: WarpSim runs entirely in your browser and has no server to send files to. It reads only the printer, filament and process presets (.json) and keeps them in this browser. To skip the prompt, drag the folder onto the box above instead.`
+    + `<div class="file-row" style="margin-top:6px"><button id="btn-pick-go">Open the folder picker</button><button id="btn-pick-cancel" class="link">Cancel</button></div></div>`;
+  return `<div class="local-presets">${select}${status}${drop}<div class="file-row">${buttons}</div>${explain}${how}${st.localMsg ? `<div class="note warn">${esc(st.localMsg)}</div>` : ''}<input id="dir-slicer" type="file" webkitdirectory hidden></div>`;
 }
 function wireLocalPresets() {
   const on = (id: string, fn: () => void) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
@@ -834,6 +864,14 @@ function wireLocalPresets() {
   on('btn-slicer-rescan', rescan);
   on('btn-slicer-forget', disconnect);
   on('btn-copy-path', () => { if (st.slicer) navigator.clipboard?.writeText(folderHint(slicerInfo(st.slicer))); $('btn-copy-path').textContent = 'Copied'; });
+  on('btn-pick-go', () => { st.pickExplain = false; renderSidebar(); openFolderPicker(); });
+  on('btn-pick-cancel', () => { st.pickExplain = false; renderSidebar(); });
+  const drop = document.getElementById('preset-drop');
+  if (drop) {
+    drop.ondragover = (e) => { e.preventDefault(); e.stopPropagation(); drop.classList.add('dragover'); };
+    drop.ondragleave = () => drop.classList.remove('dragover');
+    drop.ondrop = (e) => { e.preventDefault(); e.stopPropagation(); drop.classList.remove('dragover'); void dropFolder(e.dataTransfer); };
+  }
   const dir = document.getElementById('dir-slicer') as HTMLInputElement | null;
   if (dir) dir.onchange = async () => {
     const list = dir.files;
@@ -882,6 +920,8 @@ vp.addEventListener('dragleave', () => vp.classList.remove('dragover'));
 vp.addEventListener('drop', (e) => {
   e.preventDefault();
   vp.classList.remove('dragover');
+  // a folder dropped on the view: the slicer folder, when one is chosen (models are single files)
+  if (e.dataTransfer?.items?.[0]?.webkitGetAsEntry?.()?.isDirectory) { if (st.slicer) void dropFolder(e.dataTransfer); return; }
   const f = e.dataTransfer?.files[0];
   if (!f) return;
   if (f.name.toLowerCase().endsWith('.json')) importConfigFile(f); else loadFile(f);
