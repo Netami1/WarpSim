@@ -23,6 +23,11 @@ export interface ThermalResult {
   /** s on the plate after the print before removal */
   coolTime: number;
   relaxedRemoval: Float32Array;
+  /**
+   * With a removal sweep: the bed temperatures it reached (within 4 h), warmest first, each with when
+   * (s after the print), the last cool-down snapshot by then (-1: as the print ended) and the relaxed strain.
+   */
+  removals?: { bedC: number; t: number; cool: number; relaxed: Float32Array }[];
 }
 
 /** Air temperature inside the printer while printing. */
@@ -103,6 +108,8 @@ export function layerFan(s: SimSettings, layerIndex: number, layerTime: number):
 export function runThermal(
   vm: VoxelModel, fill: Float32Array, s: SimSettings,
   onProgress?: (f: number) => void,
+  /** bed temperatures to note the part at on the plate as it cools (a removal sweep); the cool-down runs to the coldest */
+  removalAt?: number[],
 ): ThermalResult {
   const { grid, nbr, slabs, vi, vj, vk } = vm;
   const n = vm.voxels.length;
@@ -320,11 +327,20 @@ export function runThermal(
   const room = s.temps.room;
   const tAirC = new Float64Array(nz);
   let tc = 0, nextSnap = COOL_SNAP_S;
+  // A removal sweep runs the cool-down on to the coldest of its bed temperatures and notes the part
+  // as it is when the bed passes each one (one passed straight away is taken off as the print ends).
+  const sweep = removalAt?.length ? [...removalAt].sort((a, b) => b - a) : null;
+  const removals: NonNullable<ThermalResult['removals']> = [];
   // taken off after a set time, or once the bed has cooled to a set temperature (within 4 h)
-  const byBed = s.calib.removeBedC > 0 ? s.calib.removeBedC : 0;
+  const byBed = sweep ? sweep[sweep.length - 1] : s.calib.removeBedC > 0 ? s.calib.removeBedC : 0;
   const coolS = byBed ? 4 * 3600 : s.calib.removeMin > 0 ? 60 * s.calib.removeMin : COOL_S;
   const tauAir = s.calib.chamberCoolMin > 0 ? 60 * s.calib.chamberCoolMin : COOL_TAU_AIR;
   let bedNow = tBed;
+  const passed = () => !!sweep && removals.length < sweep.length && bedNow <= sweep[removals.length];
+  const notePassed = () => {
+    while (passed()) removals.push({ bedC: sweep![removals.length], t: tc, cool: cool.length - 1, relaxed: Float32Array.from(eps) });
+  };
+  notePassed();
   while (tc < coolS && !(byBed && bedNow <= byBed)) {
     const ch = room + (tCh - room) * Math.exp(-tc / tauAir);
     const bed = ch + (tBed - tCh) * Math.exp(-tc / (60 * (s.calib.bedCoolMin > 0 ? s.calib.bedCoolMin : COOL_TAU_BED / 60)));
@@ -353,11 +369,22 @@ export function runThermal(
       eps[v] += (target - eps[v]) * (1 - Math.exp(-dt / tau));
     }
     tc += dt;
-    if (tc >= nextSnap || tc >= coolS || (byBed && bedNow <= byBed)) { cool.push({ t: tc, temp: Float32Array.from(T) }); nextSnap += COOL_SNAP_S; }
+    const due = tc >= nextSnap;
+    if (due || tc >= coolS || (byBed && bedNow <= byBed) || passed()) { cool.push({ t: tc, temp: Float32Array.from(T) }); if (due) nextSnap += COOL_SNAP_S; }
+    notePassed();
   }
   const tempRemoval = Float32Array.from(T);
   const relaxedRemoval = Float32Array.from(eps);
-  return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh, cool, tempRemoval, relaxedRemoval, coolTime: tc };
+  return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh, cool, tempRemoval, relaxedRemoval, coolTime: tc, ...(sweep ? { removals } : {}) };
+}
+
+/** The bed's surface temperature t s after the print ends, as it and the air cool towards the room (as in runThermal's cool-down). */
+export function coolDownBed(s: SimSettings, t: number): number {
+  const room = s.temps.room, tCh = chamberTemperature(s), tBed = bedSurfaceTemp(s);
+  const tauAir = s.calib.chamberCoolMin > 0 ? 60 * s.calib.chamberCoolMin : COOL_TAU_AIR;
+  const tauBed = s.calib.bedCoolMin > 0 ? 60 * s.calib.bedCoolMin : COOL_TAU_BED;
+  const ch = room + (tCh - room) * Math.exp(-t / tauAir);
+  return ch + (tBed - tCh) * Math.exp(-t / tauBed);
 }
 
 /** The cool-down on the plate before removal: how long, and how fast the bed (unless the calibration sets it) and the air cool, s. */

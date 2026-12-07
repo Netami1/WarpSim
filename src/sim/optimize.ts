@@ -1,4 +1,5 @@
-import type { Metrics, OptimizeResult, ParamKey, ParamSpec, SensitivityEntry, SimSettings } from './types';
+import { bedSurfaceTemp, coolDownBed } from './thermal';
+import type { Metrics, OptimizeResult, ParamKey, ParamSpec, RemovalAdvice, RemovalPoint, SensitivityEntry, SimSettings } from './types';
 import type { WarpSession } from './warp';
 
 // Settings the optimizer / sensitivity sweep may change.
@@ -71,10 +72,15 @@ function currentValue(session: WarpSession, s: SimSettings, key: ParamKey) {
   return getParam(s, key);
 }
 
-function evaluate(session: WarpSession, base: SimSettings, values: Partial<Record<ParamKey, number>>): Metrics {
+function settingsWith(session: WarpSession, base: SimSettings, values: Partial<Record<ParamKey, number>>): SimSettings {
   const s: SimSettings = structuredClone(base);
   // only what differs from the base: an unchanged auto brim stays auto (per part), not one width for all
   for (const [k, v] of Object.entries(values)) if (v !== currentValue(session, base, k as ParamKey)) setParam(s, k as ParamKey, v!);
+  return s;
+}
+
+function evaluate(session: WarpSession, base: SimSettings, values: Partial<Record<ParamKey, number>>): Metrics {
+  const s = settingsWith(session, base, values);
   const r = session.run(s, undefined, false);
   // keep the material within its comfort zone
   let penalty = 0;
@@ -134,7 +140,7 @@ export function optimize(session: WarpSession, base: SimSettings, params: ParamS
         const vals = { ...bestV, [p.key]: c };
         const m = evaluate(session, base, vals);
         evals++;
-        onProgress?.(0.85 * Math.min(1, evals / maxEvals));
+        onProgress?.(0.7 * Math.min(1, evals / maxEvals));
         if (m.score < best.score - 1e-4) {
           best = m; bestV = vals; improved = true;
           history.push({ score: m.score, values: { ...vals } });
@@ -159,7 +165,51 @@ export function optimize(session: WarpSession, base: SimSettings, params: ParamS
   changed.forEach((p, i) => {
     impact[p.key] = evaluate(session, base, { ...bestV, [p.key]: baseValues[p.key]! }).score - best.score;
     evals++;
-    onProgress?.(0.85 + 0.15 * ((i + 1) / changed.length));
+    onProgress?.(0.7 + 0.1 * ((i + 1) / changed.length));
   });
-  return { baseline, best, values: bestV, baseValues, evaluations: evals, history, impact };
+  // and with those settings, when to take the part off the plate
+  const sBest = settingsWith(session, base, bestV);
+  const sweep = session.run(sBest, (_stage, f) => onProgress?.(0.8 + 0.2 * f), false, removalTemps(sBest)).removal;
+  evals++;
+  const removal = sweep?.length ? removalAdvice(sweep, sBest) : undefined;
+  return { baseline, best, values: bestV, baseValues, evaluations: evals, history, impact, removal };
+}
+
+/** The longest the advice will have you wait after the print for the bed to cool, s. */
+export const REMOVAL_MAX_WAIT = 2 * 3600;
+
+/**
+ * Bed temperatures to try taking the part off at: as the print ends, then every 5 °C (10 °C over a
+ * wide span) down to as cold as the bed gets within REMOVAL_MAX_WAIT, and the calibration's own.
+ */
+export function removalTemps(s: SimSettings): number[] {
+  const hot = bedSurfaceTemp(s);
+  const cold = Math.ceil(coolDownBed(s, REMOVAL_MAX_WAIT) + 0.2);
+  if (!(hot > cold + 1)) return [hot];
+  const step = hot - cold > 35 ? 10 : 5;
+  const out = [hot];
+  for (let t = Math.floor((hot - 1) / step) * step; t > cold + 1; t -= step) out.push(t);
+  out.push(cold);
+  const usual = s.calib.removeBedC;
+  if (usual > cold && usual < hot && out.every((t) => Math.abs(t - usual) > 1)) out.push(usual);
+  return out.sort((a, b) => b - a);
+}
+
+/**
+ * Pick when to take the part off from a removal sweep (warmest first). "Good enough" is within
+ * max(0.03 mm, 15%) of the least warp the sweep found: waiting on for less than that isn't worth it,
+ * so the advice names the warmest temperature from which every colder one is good enough.
+ */
+export function removalAdvice(points: RemovalPoint[], s: SimSettings): RemovalAdvice {
+  const pts = [...points].sort((a, b) => a.coolTime - b.coolTime);
+  let best = 0;
+  pts.forEach((p, i) => { if (p.flatnessAfter < pts[best].flatnessAfter - 1e-9) best = i; });
+  const tolerance = Math.max(0.03, 0.15 * pts[best].flatnessAfter);
+  const good = (i: number) => pts[i].flatnessAfter <= pts[best].flatnessAfter + tolerance;
+  let from = best, to = best;
+  while (from > 0 && good(from - 1)) from--;
+  while (to < pts.length - 1 && good(to + 1)) to++;
+  const last = pts.length - 1;
+  const kind = from === 0 && to === last ? 'any' : to === last ? 'wait' : from === 0 ? 'early' : 'window';
+  return { points: pts, kind, from, to, best, tolerance, nowToo: from > 0 && good(0), printBedC: s.temps.bed, usualBedC: s.calib.removeBedC };
 }

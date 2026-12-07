@@ -241,6 +241,37 @@ export interface SimResult {
   metrics: Metrics;
   warnings: string[];
   timings: Record<string, number>;
+  /** with a removal sweep: the warp after removal if the part is taken off as the bed passes each temperature, warmest first */
+  removal?: RemovalPoint[];
+}
+
+/** How flat the part comes out if taken off once the bed has cooled to bedC, coolTime s after the print ends. */
+export interface RemovalPoint {
+  bedC: number;
+  coolTime: number;
+  flatnessAfter: number;
+  rockAfter: number;
+}
+
+/**
+ * When to take the part off the plate. The points are the sweep, warmest (soonest) first; `good` are
+ * those whose warp is within `tolerance` of the least (`best`): the stretch of them around the best,
+ * from `from` (warmest) to `to` (coldest), is what the advice names:
+ * wait = at points[from] or colder; early = before the bed drops below points[to]; window = in between;
+ * any = it hardly matters. `nowToo`: taking it off straight away is good as well (outside that stretch).
+ */
+export interface RemovalAdvice {
+  points: RemovalPoint[];
+  kind: 'wait' | 'early' | 'window' | 'any';
+  from: number;
+  to: number;
+  best: number;
+  tolerance: number;
+  nowToo: boolean;
+  /** the bed temperature set for the print (points[0] is taken off as it ends) */
+  printBedC: number;
+  /** the calibration's own removal temperature, for comparison (0: by time) */
+  usualBedC: number;
 }
 
 export type ParamKey =
@@ -274,6 +305,8 @@ export interface OptimizeResult {
   history: { score: number; values: Partial<Record<ParamKey, number>> }[];
   /** per changed setting: how much the warp score rises if just that change is left out (bigger = matters more) */
   impact: Partial<Record<ParamKey, number>>;
+  /** with the suggested settings: when to take the part off the plate */
+  removal?: RemovalAdvice;
 }
 
 export type WorkerRequest =

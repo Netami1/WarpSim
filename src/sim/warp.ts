@@ -60,7 +60,8 @@ export class WarpSession {
     return this.fe;
   }
 
-  run(s: SimSettings, progress?: Progress, full = true): SimResult {
+  /** With `removalAt` (bed temperatures), also how flat the part comes out if taken off at each (SimResult.removal); the main result is then at the coldest. */
+  run(s: SimSettings, progress?: Progress, full = true, removalAt?: number[]): SimResult {
     const timings: Record<string, number> = {};
     let t0 = performance.now();
     const lap = (name: string) => { const t = performance.now(); timings[name] = Math.round(t - t0); t0 = t; };
@@ -72,7 +73,7 @@ export class WarpSession {
     const fill = computeFill(vm, s.process);
     lap('voxelise');
 
-    const th = runThermal(vm, fill, s, (f) => progress?.('Thermal history', at(SPAN.thermal, f)));
+    const th = runThermal(vm, fill, s, (f) => progress?.('Thermal history', at(SPAN.thermal, f)), removalAt);
     lap('thermal');
 
     const mat = s.material, cal = s.calib;
@@ -242,13 +243,40 @@ export class WarpSession {
     // what crept is part of each voxel's stress-free in-plane state from here on, like its birth strain
     const birthEnd = birth.slice();
     for (let i = 0; i < 3 * n0; i++) birthEnd[i] += creep[i];
+    // The cool-down on the plate before removal: the part still slides on the bed and creeps, walked
+    // through in the same slices. A slice with `end` finishes where the part comes off: the last one,
+    // or, in a removal sweep, each bed temperature the sweep reached (every stretch between two of them
+    // cut finer the nearer it is to the end of the print, as one run to that point would cut it).
+    type CoolSlice = { upto: number; end?: { temp: Float32Array; relaxed: Float32Array; bedC: number; t: number } };
+    const slices: CoolSlice[] = [];
+    if (th.removals) {
+      let tPrev = 0;
+      for (const r of th.removals) {
+        const m = subs === 1 || r.t <= tPrev ? 1 : Math.max(1, Math.round((subs * (r.t - tPrev)) / r.t));
+        for (let j = 1; j < m; j++) slices.push({ upto: tPrev + ((r.t - tPrev) * j) / m });
+        slices.push({ upto: r.t, end: { temp: r.cool >= 0 ? th.cool[r.cool].temp : th.tempEnd, relaxed: r.relaxed, bedC: r.bedC, t: r.t } });
+        tPrev = r.t;
+      }
+    } else {
+      const coolEnd = th.cool.length ? th.cool[th.cool.length - 1].t : 0;
+      for (let j = 1; j < subs; j++) slices.push({ upto: coolEnd * (j / subs) });
+      slices.push({ upto: Infinity, end: { temp: th.tempRemoval, relaxed: th.relaxedRemoval, bedC: NaN, t: th.coolTime } });
+    }
+    /** the stress-free in-plane state and relaxed strain at each removal point of a sweep */
+    const removedAt: { bedC: number; t: number; birth: Float64Array; relaxed: Float32Array }[] = [];
+    const noteRemoval = (e: NonNullable<CoolSlice['end']>) => {
+      if (!th.removals) return;
+      const b = birth.slice();
+      for (let i = 0; i < 3 * n0; i++) b[i] += creep[i];
+      removedAt.push({ bedC: e.bedC, t: e.t, birth: b, relaxed: e.relaxed });
+    };
+    if (!creepOn) for (const sl of slices) if (sl.end) noteRemoval(sl.end);
     if (creepOn) {
-      // the cool-down on the plate before removal: the part still slides on the bed and creeps, walked
-      // through in the same slices
       let tLast = 0, ci = 0, sliceStart = 0;
-      for (let j = 1; j <= subs; j++) {
-        const last = j === subs;
-        const upto = last ? Infinity : (th.cool.length ? th.cool[th.cool.length - 1].t : 0) * (j / subs);
+      for (let j = 1; j <= slices.length; j++) {
+        const sl = slices[j - 1];
+        const last = !!sl.end;
+        const upto = sl.upto;
         dose.fill(0);
         let lastTemp: Float32Array | null = null;
         for (; ci < th.cool.length && th.cool[ci].t <= upto + 1e-9; ci++) {
@@ -263,13 +291,14 @@ export class WarpSession {
         // at the temperatures in the middle of the slice: the bed cools fastest at its start, and judging a
         // slice by its end would miss the gradient the part sat in first
         const k = Math.floor((sliceStart + ci - 1) / 2);
-        if (subs === 1) setState(bornTo, th.tempRemoval, th.relaxedRemoval);
-        else setState(bornTo, k >= 0 && k < th.cool.length ? th.cool[k].temp : lastTemp ?? th.tempRemoval, last ? th.relaxedRemoval : th.relaxedStrain);
+        if (subs === 1 && sl.end) setState(bornTo, sl.end.temp, sl.end.relaxed);
+        else setState(bornTo, k >= 0 && k < th.cool.length ? th.cool[k].temp : lastTemp ?? sl.end?.temp ?? th.tempRemoval, sl.end ? sl.end.relaxed : th.relaxedStrain);
         sliceStart = ci;
         creepPrep();
         // once the print is done the first layer cools and may grip the plate, holding the bottom where it was
         const grip = cal.coolGrip > cal.bondShear && uEnd;
         creepCommit(grip ? solveAt(uEnd, cal.coolGrip, uEnd!) : solveAt(uPrev));
+        if (sl.end) noteRemoval(sl.end);
       }
     }
     // birth: the stress-free in-plane state when the part comes off; birthEnd: at the end of the print
@@ -278,26 +307,47 @@ export class WarpSession {
 
     // --- eigenstrains and stiffness at the end of the print, and after removal at room temperature
     const Eon = new Float64Array(n), Eoff = new Float64Array(n);
-    const eigOn = new Float64Array(n), eigOff = new Float64Array(n);
+    const eigOn = new Float64Array(n);
     const strainOnBed = new Float32Array(n), relaxed = new Float32Array(n);
-    let wsum = 0, meanOff = 0, meanXX = 0, meanYY = 0;
     for (let v = 0; v < n; v++) {
       const T = th.tempEnd[v];
       Eon[v] = mat.E * fill[v] * soften(T);
       Eoff[v] = mat.E * fill[v];
       const thermal = mat.cte * (Math.min(T, Ts) - Ts);
       eigOn[v] = cal.shrinkScale * (thermal - th.relaxedStrain[v]);
-      eigOff[v] = cal.shrinkScale * (mat.cte * (s.temps.room - Ts) - th.relaxedRemoval[v]);
       strainOnBed[v] = eigOn[v] + 0.5 * (birthEnd[3 * v] + birthEnd[3 * v + 1]);
       const full = mat.cte * (s.temps.room - Ts);
       relaxed[v] = full < 0 ? Math.min(1, Math.max(0, th.relaxedRemoval[v] / full)) : 0;
-      wsum += Eoff[v]; meanOff += Eoff[v] * eigOff[v];
-      meanXX += Eoff[v] * birth[3 * v]; meanYY += Eoff[v] * birth[3 * v + 1];
     }
-    // uniform shrinkage is compensated by the slicer's shrink factor; keep only the distortion
-    meanOff /= wsum || 1; meanXX /= wsum || 1; meanYY /= wsum || 1;
-    const birthOff = birth.slice();
-    for (let v = 0; v < n; v++) { eigOff[v] -= meanOff; birthOff[3 * v] -= meanXX; birthOff[3 * v + 1] -= meanYY; }
+    /** The part's shape once off the plate and at room temperature, from its stress-free in-plane state and relaxed strain when it came off. */
+    const freeShape = (birthR: Float64Array, relaxedR: Float32Array, curl: Float64Array | null) => {
+      const eigOff = new Float64Array(n);
+      let wsum = 0, meanOff = 0, meanXX = 0, meanYY = 0;
+      for (let v = 0; v < n; v++) {
+        eigOff[v] = cal.shrinkScale * (mat.cte * (s.temps.room - Ts) - relaxedR[v]);
+        wsum += Eoff[v]; meanOff += Eoff[v] * eigOff[v];
+        meanXX += Eoff[v] * birthR[3 * v]; meanYY += Eoff[v] * birthR[3 * v + 1];
+      }
+      // uniform shrinkage is compensated by the slicer's shrink factor; keep only the distortion
+      meanOff /= wsum || 1; meanXX /= wsum || 1; meanYY /= wsum || 1;
+      const birthOff = birthR.slice();
+      for (let v = 0; v < n; v++) { eigOff[v] -= meanOff; birthOff[3 * v] -= meanXX; birthOff[3 * v + 1] -= meanYY; }
+      const off = assemble(fe, dx, dz, mat.poisson, Eoff, eigOff, birthOff);
+      const u = solveFree(fe, off.A, off.load);
+      // Curl from edges that let go stays in the part: later layers were laid onto the lifted shape.
+      // (Held parts only distort by what creep relaxed; the bonded-only quick mode adds nothing here.)
+      if (curl) for (let i = 0; i < u.length; i++) u[i] += curl[i];
+      // each part comes off on its own: fit each one's bottom separately and report the worst
+      const flat = { pv: 0, edgeRise: 0 };
+      const shift = new Float64Array(2 * fe.nComp);
+      for (let c = 0; c < fe.nComp; c++) {
+        const f = flatness(fe, u, c);
+        if (f.pv > flat.pv) flat.pv = f.pv;
+        if (f.edgeRise > flat.edgeRise) flat.edgeRise = f.edgeRise;
+        shift[2 * c] = f.shift[0]; shift[2 * c + 1] = f.shift[1];
+      }
+      return { u, flat, shift };
+    };
 
     progress?.('Warp on the bed', at(SPAN.onBed, 0.5));
     const on = assemble(fe, dx, dz, mat.poisson, Eon, eigOn, birthEnd);
@@ -307,12 +357,16 @@ export class WarpSession {
     lap('solveOnBed');
 
     progress?.('Warp after removal', at(SPAN.free, 0));
-    const off = assemble(fe, dx, dz, mat.poisson, Eoff, eigOff, birthOff);
-    const uFree = solveFree(fe, off.A, off.load);
-    // Curl from edges that let go stays in the part: later layers were laid onto the lifted shape.
-    // (Held parts only distort by what creep relaxed; the bonded-only quick mode adds nothing here.)
-    for (let i = 0; i < uFree.length; i++) uFree[i] += bed.u[i] - bed.uBonded[i];
+    const curl = new Float64Array(bed.u.length);
+    for (let i = 0; i < curl.length; i++) curl[i] = bed.u[i] - bed.uBonded[i];
+    const { u: uFree, flat, shift } = freeShape(birth, th.relaxedRemoval, curl);
     lap('solveFree');
+    // a removal sweep: the shape after removal at each bed temperature it reached
+    const removal = th.removals ? removedAt.map((r) => {
+      const f = freeShape(r.birth, r.relaxed, curl).flat;
+      return { bedC: r.bedC, coolTime: r.t, flatnessAfter: f.pv, rockAfter: f.edgeRise };
+    }) : undefined;
+    if (removal) lap('removalSweep');
 
     // --- metrics
     let maxLift = 0, aTot = 0, aDet = 0, peakUse = 0;
@@ -322,15 +376,6 @@ export class WarpSession {
       aTot += fe.bottomArea[b];
       if (bed.state[b] === 2) aDet += fe.bottomArea[b];
       else if (bed.use[b] > peakUse) peakUse = bed.use[b];
-    }
-    // each part comes off on its own: fit each one's bottom separately and report the worst
-    const flat = { pv: 0, edgeRise: 0 };
-    const shift = new Float64Array(2 * fe.nComp);
-    for (let c = 0; c < fe.nComp; c++) {
-      const f = flatness(fe, uFree, c);
-      if (f.pv > flat.pv) flat.pv = f.pv;
-      if (f.edgeRise > flat.edgeRise) flat.edgeRise = f.edgeRise;
-      shift[2 * c] = f.shift[0]; shift[2 * c + 1] = f.shift[1];
     }
     let maxDispAfter = 0;
     for (let i = 0; i < fe.nNodes; i++) {
@@ -386,6 +431,7 @@ export class WarpSession {
       metrics,
       warnings,
       timings,
+      ...(removal ? { removal } : {}),
     };
   }
 }

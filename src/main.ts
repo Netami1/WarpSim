@@ -9,7 +9,7 @@ import { centreOnPlate, placement, plateMesh, relayout, toObject, type PlateLayo
 import { SAMPLES } from './io/samples';
 import { defaultParams, setParam } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
-import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
+import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, RemovalAdvice, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
 import { initSplitters, LAYOUT_KEY } from './ui/splitters';
 import { DEVIATION, deviationGradient, fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
@@ -1128,7 +1128,7 @@ function renderOptBanner() {
   el.hidden = false;
   el.classList.toggle('better', sum.better);
   el.innerHTML = `
-    <div class="opt-banner-text"><div class="k">Optimizer</div><b>${sum.headline}</b> <span class="muted">${sum.detail}</span></div>
+    <div class="opt-banner-text"><div class="k">Optimizer</div><b>${sum.headline}</b> <span class="muted">${sum.detail}</span>${o.removal ? `<div class="muted">${removalShort(o.removal)}</div>` : ''}</div>
     <div class="opt-banner-actions">
       ${sum.better ? '<button class="primary" data-act="apply">Apply and simulate</button>' : ''}
       <button data-act="details">${sum.better ? 'See changes' : 'Details'}</button>
@@ -1181,9 +1181,70 @@ function renderOpt(host: HTMLElement, o: OptimizeResult) {
         ${mrow('Warp score', o.baseline.score, o.best.score, '')}
       </table>
     </div>
+    ${o.removal ? removalHtml(o.removal, sum.better) : ''}
     <p class="note">${o.evaluations} simulations. Score effect is how much worse the suggestion gets without that one change; changes help each other, so the effects don't add up to the total. Suggested settings respect the material’s chamber limit; part-fan max is kept at ≥30% for overhangs and bridges; still check quality if fan speeds dropped a lot.</p>`;
   const apply = host.querySelector<HTMLButtonElement>('#btn-apply');
   if (apply) apply.onclick = () => applyOpt(o);
+}
+
+const degC = (t: number) => `${+t.toFixed(1)} °C`;
+/** When the part comes off: as the print ends, or so long after it. */
+function removalWhen(a: RemovalAdvice, i: number) {
+  const p = a.points[i];
+  return p.coolTime <= 0 ? `as the print ends (bed set to ${degC(a.printBedC)})` : `about ${Math.max(1, Math.round(p.coolTime / 60))} min after the print ends`;
+}
+/** The point the advice names: the warmest good one when waiting helps, else the last good one before it cools too far. */
+function removalPick(a: RemovalAdvice) {
+  return a.kind === 'early' ? a.to : a.kind === 'any' ? 0 : a.from;
+}
+
+/** One line for the optimizer banner. */
+function removalShort(a: RemovalAdvice) {
+  const P = a.points;
+  switch (a.kind) {
+    case 'wait': return `Take it off once the bed is at ${degC(P[a.from].bedC)} or lower`;
+    case 'early': return a.to === 0 ? 'Take it off as soon as the print ends' : `Take it off before the bed cools below ${degC(P[a.to].bedC)}`;
+    case 'window': return `Take it off when the bed is between ${degC(P[a.to].bedC)} and ${degC(P[a.from].bedC)}`;
+    default: return 'Take it off whenever suits: the bed temperature hardly matters';
+  }
+}
+
+/** The optimizer's advice on when to take the part off the plate, with the sweep behind it. */
+function removalHtml(a: RemovalAdvice, suggested: boolean) {
+  const P = a.points, last = P.length - 1, pick = removalPick(a);
+  const mm = (i: number) => `${P[i].flatnessAfter.toFixed(2)} mm`;
+  const tol = `${a.tolerance.toFixed(2)} mm`;
+  const usual = a.usualBedC > 0 ? P.findIndex((p) => Math.abs(p.bedC - a.usualBedC) < 0.05) : -1;
+  const lines: string[] = [];
+  let head: string;
+  if (a.kind === 'wait') {
+    head = `Wait until the bed is at ${degC(P[a.from].bedC)} or lower before taking the part off (${removalWhen(a, a.from)}) for the best results.`;
+    if (a.from < last) lines.push(`Waiting on to ${degC(P[last].bedC)} (${removalWhen(a, last)}) gains under ${tol}: not worth the wait.`);
+    else lines.push(`The part keeps flattening as the bed cools, so this is the coldest the bed gets within 2 h: ${mm(a.from)} here, against ${mm(0)} if taken off as the print ends.`);
+    if (a.nowToo) lines.push(`Taking it off straight away, as the print ends, comes out about as flat (${mm(0)}); it is the time in between that is worse.`);
+  } else if (a.kind === 'early') {
+    head = a.to === 0
+      ? `Take the part off as soon as the print ends, while the bed is still hot, for the best results.`
+      : `Take the part off before the bed cools below ${degC(P[a.to].bedC)} (${removalWhen(a, a.to)}) for the best results: the sooner the better.`;
+    lines.push(`The model has this part warping more the longer it cools on the plate (${mm(a.best)} at best, ${mm(last)} by ${degC(P[last].bedC)}). That runs against the usual advice to let parts cool on the plate, so treat it with care.`);
+  } else if (a.kind === 'window') {
+    head = `Take the part off when the bed is between ${degC(P[a.to].bedC)} and ${degC(P[a.from].bedC)} (about ${Math.round(P[a.from].coolTime / 60)}–${Math.round(P[a.to].coolTime / 60)} min after the print ends) for the best results.`;
+  } else {
+    head = `The bed temperature at removal hardly matters for this part (all within ${tol} of each other): take it off whenever suits.`;
+  }
+  if (usual >= 0 && usual !== pick) lines.push(`At your usual ${degC(a.usualBedC)} it comes out at ${mm(usual)}, against ${mm(pick)} as advised.`);
+  const rows = P.map((p, i) => {
+    const good = i >= a.from && i <= a.to;
+    const cls = i === pick ? ' class="changed"' : '';
+    const label = i === 0 ? `${degC(a.printBedC)} (as it ends)` : degC(p.bedC);
+    return `<tr><td${cls}>${label}${i === pick ? ' ←' : ''}</td><td${cls}>${p.coolTime <= 0 ? '0' : Math.round(p.coolTime / 60)} min</td><td${cls}>${p.flatnessAfter.toFixed(2)} mm${good ? ' ✓' : ''}</td></tr>`;
+  }).join('');
+  return `
+    <h4 style="margin:14px 0 4px">When to take it off</h4>
+    <p><b>${head}</b></p>
+    ${lines.map((l) => `<p class="muted" style="margin:2px 0">${l}</p>`).join('')}
+    <table class="data opt-table" style="margin-top:6px"><tr><th>Bed at removal</th><th>After the print</th><th title="Bottom flatness once off the plate and cooled, with the ${suggested ? 'suggested' : 'current'} settings">Distortion after removal</th></tr>${rows}</table>
+    <p class="note">✓ = good enough: within ${tol} (0.03 mm or 15%, whichever is more) of the least distortion found while the bed cools for up to 2 h. With the ${suggested ? 'suggested' : 'current'} settings. This is the model only: all the scanned calibration pieces came off at a 35–40 °C bed, so how the distortion changes with the removal temperature hasn't been checked against real prints yet.</p>`;
 }
 
 function advice(r: SimResult): string[] {
