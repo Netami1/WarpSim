@@ -105,14 +105,19 @@ async function evaluateAll(ctx: OptContext, base: SimSettings, list: Partial<Rec
   });
 }
 
-export async function sensitivity(ctx: OptContext, base: SimSettings, params: ParamSpec[], onProgress?: (f: number) => void) {
+/** Progress: the fraction done, and a line saying what is running ("12 of 21 simulations done"). */
+export type OptProgress = (f: number, status: string) => void;
+
+export async function sensitivity(ctx: OptContext, base: SimSettings, params: ParamSpec[], onProgress?: OptProgress) {
   // every run is independent: the baseline plus each setting at its two ends, all in one batch
   const ends = params.map((p) => ({ p, cur: currentValue(ctx, base, p.key), lowV: p.boolean ? 0 : p.min, highV: p.boolean ? 1 : p.max }));
   const list: Partial<Record<ParamKey, number>>[] = [{}];
   const at = (v: number, cur: number, key: ParamKey) => (v === cur ? 0 : list.push({ [key]: v }) - 1);
   const idx = ends.map((e) => ({ lo: at(e.lowV, e.cur, e.p.key), hi: at(e.highV, e.cur, e.p.key) }));
   let done = 0;
-  const ms = await evaluateAll(ctx, base, list, () => onProgress?.(++done / list.length));
+  const status = () => `${done} / ${list.length} simulations done`;
+  onProgress?.(0, status());
+  const ms = await evaluateAll(ctx, base, list, () => { done++; onProgress?.(done / list.length, status()); });
   const baseline = ms[0];
   const entries: SensitivityEntry[] = ends.map((e, i) => {
     const lo = ms[idx[i].lo], hi = ms[idx[i].hi];
@@ -131,12 +136,14 @@ export async function sensitivity(ctx: OptContext, base: SimSettings, params: Pa
  * setting one step either way at once, then, if several helped, those moves together. The best of
  * all of them is the next start; when nothing helps, the steps halve until they can't.
  */
-export async function optimize(ctx: OptContext, base: SimSettings, params: ParamSpec[], maxEvals: number, onProgress?: (f: number) => void): Promise<OptimizeResult> {
+export async function optimize(ctx: OptContext, base: SimSettings, params: ParamSpec[], maxEvals: number, onProgress?: OptProgress): Promise<OptimizeResult> {
   type Vals = Partial<Record<ParamKey, number>>;
   const baseValues: Vals = {};
   for (const p of params) baseValues[p.key] = currentValue(ctx, base, p.key);
   let evals = 0;
-  const report = () => onProgress?.(0.75 * Math.min(1, evals / maxEvals));
+  let round = 1;
+  const report = () => onProgress?.(0.75 * Math.min(1, evals / maxEvals), `${evals} / up to ${maxEvals} simulations done · search round ${round}`);
+  report();
   const run = (list: Vals[]) => evaluateAll(ctx, base, list, () => { evals++; report(); });
   let bestV: Vals = { ...baseValues };
   // the current settings are scored in the first round's batch, alongside the first moves
@@ -156,7 +163,8 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   // settings that changed nothing at all in the first round (an aux fan the part never sees, a chamber
   // auto-cooling point it never reaches): not worth a run in every round after
   const inert = new Set<ParamKey>();
-  while (evals < maxEvals) {
+  for (; evals < maxEvals; round++) {
+    report();
     // one step either way for every setting, from the best so far
     const moves: { p: ParamSpec; v: Vals }[] = [];
     for (const p of params) {
@@ -217,17 +225,20 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     if (!any) break;
   }
   if (!baseline) baseline = best = (await run([{}]))[0];
-  onProgress?.(0.75);
   // Rank the changes: from the suggestion, put each changed setting back on its own and see how much worse it gets.
   const changed = params.filter((p) => bestV[p.key] !== baseValues[p.key]);
   const impact: Vals = {};
   let k = 0;
-  const back = changed.length ? await evaluateAll(ctx, base, changed.map((p) => ({ ...bestV, [p.key]: baseValues[p.key]! })), () => onProgress?.(0.75 + 0.05 * (++k / changed.length))) : [];
+  const ranking = () => onProgress?.(0.75 + 0.05 * (k / Math.max(1, changed.length)), `Ranking the suggested changes: ${k} / ${changed.length} simulations done`);
+  if (changed.length) ranking();
+  const back = changed.length ? await evaluateAll(ctx, base, changed.map((p) => ({ ...bestV, [p.key]: baseValues[p.key]! })), () => { k++; ranking(); }) : [];
   changed.forEach((p, i) => { impact[p.key] = back[i].score - best.score; });
   evals += changed.length;
   // and with those settings, when to take the part off the plate
   const sBest = settingsWith(ctx, base, bestV);
-  const sweep = await ctx.sweep(sBest, removalTemps(sBest), (f) => onProgress?.(0.8 + 0.2 * f));
+  const sweepStatus = 'Last step: when to take it off (one full simulation)';
+  onProgress?.(0.8, sweepStatus);
+  const sweep = await ctx.sweep(sBest, removalTemps(sBest), (f) => onProgress?.(0.8 + 0.2 * f, sweepStatus));
   evals++;
   const removal = sweep?.length ? removalAdvice(sweep, sBest) : undefined;
   return { baseline, best, values: bestV, baseValues, evaluations: evals, history, impact, removal };

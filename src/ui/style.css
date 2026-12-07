@@ -77,6 +77,8 @@ input[type='range'] { padding: 0; }
 @keyframes busy-spin { to { transform: rotate(360deg); } }
 .busy-pct { position: absolute; top: 0; height: 132px; display: flex; align-items: center; font-size: 28px; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .busy-label { color: var(--text-secondary); font-size: 14px; max-width: 320px; text-align: center; }
+.busy-detail { color: var(--text-primary); font-size: 13px; max-width: 420px; text-align: center; font-variant-numeric: tabular-nums; }
+.busy-note { color: var(--text-secondary); font-size: 12px; max-width: 340px; text-align: center; line-height: 1.45; }
 @media (prefers-reduced-motion: reduce) { .busy.indeterminate .busy-arc { animation-duration: 3s; } }
 
 .layout {

@@ -357,12 +357,18 @@ function optContext(mesh: MeshData, creepSubsteps: number): OptContext {
  * as at 16 slices, scores within 1.5%, in 40% of the time. (Their removal sweep keeps the full count.)
  */
 const OPT_CREEP_SUBSTEPS = 4;
+/** The most simulations one optimisation runs (most stop sooner, when no step helps any more). */
+const OPT_MAX_EVALS = 90;
 const optSettings = (s: SimSettings): SimSettings => ({ ...s, resolution: 'fast', calib: { ...s.calib, creepSubsteps: Math.min(s.calib.creepSubsteps || 1, OPT_CREEP_SUBSTEPS) } });
 /** The busy overlay in the middle of the viewport: a ring filling up, the percentage and the stage. */
 let shownFraction = 0;
-function showProgress(stage: string, f: number | null, cancellable = true) {
+/**
+ * For the long jobs (Optimize, Sensitivity), `long` adds a line saying what is running, with the time
+ * so far, and a note under it saying how long the whole thing takes.
+ */
+function showProgress(stage: string, f: number | null, cancellable = true, long?: { detail: string; note: string }) {
   const el = $('progress');
-  if (el.hidden) shownFraction = 0;
+  if (el.hidden) { shownFraction = 0; progressStart = performance.now(); }
   if (f !== null) f = shownFraction = Math.max(shownFraction, f); // one overall figure, only ever forward
   el.hidden = false;
   el.classList.toggle('indeterminate', f === null);
@@ -370,8 +376,24 @@ function showProgress(stage: string, f: number | null, cancellable = true) {
   $('progress-pct').textContent = f === null ? '' : `${Math.round(f * 100)}%`;
   $('progress-arc').style.strokeDashoffset = f === null ? '' : String(326.73 * (1 - Math.max(0, Math.min(1, f))));
   $('btn-cancel').hidden = !cancellable;
+  progressDetail = long?.detail ?? '';
+  renderProgressDetail();
+  $('progress-note').hidden = !long;
+  $('progress-note').textContent = long?.note ?? '';
+  if (long && !progressTimer) progressTimer = window.setInterval(renderProgressDetail, 1000);
 }
-function hideProgress() { $('progress').hidden = true; }
+let progressStart = 0, progressDetail = '', progressTimer = 0;
+function renderProgressDetail() {
+  const d = $('progress-detail');
+  d.hidden = !progressDetail;
+  if (!progressDetail) return;
+  const sec = Math.floor((performance.now() - progressStart) / 1000);
+  d.textContent = `${progressDetail} · ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+}
+function hideProgress() {
+  $('progress').hidden = true;
+  if (progressTimer) { clearInterval(progressTimer); progressTimer = 0; }
+}
 function setBusy(b: boolean) {
   st.busy = b;
   for (const id of ['btn-sim', 'btn-sens', 'btn-opt']) ($(id) as HTMLButtonElement).disabled = b || !st.mesh;
@@ -409,9 +431,11 @@ function activeParams(): ParamSpec[] {
 async function runSensitivity() {
   if (!st.mesh || st.busy) return;
   setBusy(true);
-  showProgress('Sensitivity sweep', 0);
+  const params = activeParams();
+  const sensNote = `Tries each setting at both ends of its range, ${POOL_SIZE > 1 ? `${POOL_SIZE} simulations at a time` : 'one simulation at a time'}: up to a minute or two for a large part.`;
+  showProgress('Sensitivity sweep', 0, true, { detail: 'Starting', note: sensNote });
   try {
-    const m = await sensitivity(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), activeParams(), (f) => showProgress('Sensitivity sweep', f));
+    const m = await sensitivity(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), params, (f, detail) => showProgress('Sensitivity sweep', f, true, { detail, note: sensNote }));
     st.sens = { baseline: m.baseline, entries: m.entries };
     st.tab = 'sens';
     renderTabs();
@@ -423,9 +447,10 @@ async function runSensitivity() {
 async function runOptimize() {
   if (!st.mesh || st.busy) return;
   setBusy(true);
-  showProgress('Optimising', 0);
+  const optNote = `This takes a few minutes: it tries up to ${OPT_MAX_EVALS} combinations of settings, ${POOL_SIZE > 1 ? `${POOL_SIZE} at a time, using about half your CPU` : 'one at a time'}. Large or tall parts take longest; you can keep using your computer meanwhile.`;
+  showProgress('Optimising', 0, true, { detail: 'Starting', note: optNote });
   try {
-    st.opt = await optimize(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), activeParams(), 90, (f) => showProgress('Optimising', f));
+    st.opt = await optimize(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), activeParams(), OPT_MAX_EVALS, (f, detail) => showProgress('Optimising', f, true, { detail, note: optNote }));
     st.optState = 'new';
     showTab('opt');
     renderOptBanner();
