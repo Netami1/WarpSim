@@ -53,7 +53,8 @@ build-step mismatch, it expects both to stay nearly flat. The ASA blocks, for co
 ## Doing the run
 
 1. Note the room temperature. Start the temperature log (Bambu cloud, read-only):
-   `node calibration/cloudlog.mjs log --out calibration/templogs/<date>-petg-wall-cloud --interval 30 --minutes 150`
+   `node calibration/cloudlog.mjs log --out calibration/templogs/2026-12-07-petg-wall-cloud --interval 30 --minutes 150`
+   (put the day you print in the folder name).
 2. Clean the textured PEI plate (dish soap and water, or IPA), no glue. Load the 3MF, check it shows two objects,
    no brim, and send it as it is.
 3. Every 15-20 minutes, look at the wall's two ends: lift starts there if it starts at all. Note when (time or
