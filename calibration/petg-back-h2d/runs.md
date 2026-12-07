@@ -33,14 +33,15 @@ Same part, settings as printed (10% gyroid, 5 bottom layers, room 26 °C), each 
 | Normal | 2.9 | 1.56 | 60% | 0.18 mm | 0.21 mm |
 | Fine | 2.1 | 1.74 | 59% | 0.11 mm | 0.14 mm |
 | 64k voxels | 1.8 | 1.82 | 59% | 0.14 mm | 0.15 mm |
+| 120k voxels | 1.3 | 1.83 | 59% | 0.10 mm | 0.12 mm |
 | Normal, creep off | 2.9 | 1.52 | 58% | 0.17 mm | 0.23 mm |
 | Normal, build step 25 mm (12.5 calibrated) | 2.9 | 1.21 | 47% | 0.15 mm | 0.16 mm |
 | Normal, no build steps | 2.9 | 1.02 | 26% | 0.07 mm | **0.067 mm** |
 | **Scan** | | | | under a sheet of paper | **0.067 mm** |
 
 - **Resolution.** The shell wall is about 5 mm (volume over half the area), so Fast and Normal have one or two
-  voxels through it. Rim flatness falls from 0.25 to about 0.15 mm by 2 mm voxels and then holds there: part of
-  the gap, not most of it.
+  voxels through it. Rim flatness falls from 0.25 to 0.14-0.15 mm by 2 mm voxels, then only slowly (0.12 mm at
+  1.3 mm voxels, 17 minutes a run): part of the gap, not most of it.
 - **Build steps.** The layer-on-layer mismatch (each 12.5 mm step laid stress-free onto a body that has
   already shrunk) is what makes nearly all of it. Without it the rim comes out at 0.067 mm, the scan's figure,
   and the peel risk falls to 1.0 with 0.07 mm of lift. `buildStep` was fitted to the twelve calibration
