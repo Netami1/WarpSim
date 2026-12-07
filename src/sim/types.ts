@@ -278,8 +278,6 @@ export interface RemovalAdvice {
   nowToo: boolean;
   /** the bed temperature set for the print (points[0] is taken off as it ends) */
   printBedC: number;
-  /** the calibration's own removal temperature, for comparison (0: by time) */
-  usualBedC: number;
 }
 
 export type ParamKey =

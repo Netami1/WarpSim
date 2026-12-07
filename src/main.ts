@@ -1466,7 +1466,6 @@ function removalHtml(a: RemovalAdvice, suggested: boolean) {
   const P = a.points, last = P.length - 1, pick = removalPick(a);
   const mm = (i: number) => `${P[i].flatnessAfter.toFixed(2)} mm`;
   const tol = `${a.tolerance.toFixed(2)} mm`;
-  const usual = a.usualBedC > 0 ? P.findIndex((p) => Math.abs(p.bedC - a.usualBedC) < 0.05) : -1;
   const lines: string[] = [];
   let head: string;
   if (a.kind === 'wait') {
@@ -1480,11 +1479,12 @@ function removalHtml(a: RemovalAdvice, suggested: boolean) {
       : `Take the part off before the bed cools below ${degC(P[a.to].bedC)} (${removalWhen(a, a.to)}) for the best results: the sooner the better.`;
     lines.push(`The model has this part warping more the longer it cools on the plate (${mm(a.best)} at best, ${mm(last)} by ${degC(P[last].bedC)}). That runs against the usual advice to let parts cool on the plate, so treat it with care.`);
   } else if (a.kind === 'window') {
-    head = `Take the part off when the bed is between ${degC(P[a.to].bedC)} and ${degC(P[a.from].bedC)} (about ${Math.round(P[a.from].coolTime / 60)}–${Math.round(P[a.to].coolTime / 60)} min after the print ends) for the best results.`;
+    head = a.from === a.to
+      ? `Take the part off when the bed is at about ${degC(P[a.from].bedC)} (about ${Math.round(P[a.from].coolTime / 60)} min after the print ends) for the best results.`
+      : `Take the part off when the bed is between ${degC(P[a.to].bedC)} and ${degC(P[a.from].bedC)} (about ${Math.round(P[a.from].coolTime / 60)}–${Math.round(P[a.to].coolTime / 60)} min after the print ends) for the best results.`;
   } else {
     head = `The bed temperature at removal hardly matters for this part (all within ${tol} of each other): take it off whenever suits.`;
   }
-  if (usual >= 0 && usual !== pick) lines.push(`At your usual ${degC(a.usualBedC)} it comes out at ${mm(usual)}, against ${mm(pick)} as advised.`);
   const rows = P.map((p, i) => {
     const good = i >= a.from && i <= a.to;
     const cls = i === pick ? ' class="changed"' : '';

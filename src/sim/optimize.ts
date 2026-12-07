@@ -249,7 +249,7 @@ export const REMOVAL_MAX_WAIT = 2 * 3600;
 
 /**
  * Bed temperatures to try taking the part off at: as the print ends, then every 5 °C (10 °C over a
- * wide span) down to as cold as the bed gets within REMOVAL_MAX_WAIT, and the calibration's own.
+ * wide span) down to as cold as the bed gets within REMOVAL_MAX_WAIT.
  */
 export function removalTemps(s: SimSettings): number[] {
   const hot = bedSurfaceTemp(s);
@@ -259,8 +259,6 @@ export function removalTemps(s: SimSettings): number[] {
   const out = [hot];
   for (let t = Math.floor((hot - 1) / step) * step; t > cold + 1; t -= step) out.push(t);
   out.push(cold);
-  const usual = s.calib.removeBedC;
-  if (usual > cold && usual < hot && out.every((t) => Math.abs(t - usual) > 1)) out.push(usual);
   return out.sort((a, b) => b - a);
 }
 
@@ -280,5 +278,5 @@ export function removalAdvice(points: RemovalPoint[], s: SimSettings): RemovalAd
   while (to < pts.length - 1 && good(to + 1)) to++;
   const last = pts.length - 1;
   const kind = from === 0 && to === last ? 'any' : to === last ? 'wait' : from === 0 ? 'early' : 'window';
-  return { points: pts, kind, from, to, best, tolerance, nowToo: from > 0 && good(0), printBedC: s.temps.bed, usualBedC: s.calib.removeBedC };
+  return { points: pts, kind, from, to, best, tolerance, nowToo: from > 0 && good(0), printBedC: s.temps.bed };
 }
