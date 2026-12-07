@@ -1,0 +1,5 @@
+_work/
+__pycache__/
+# third-party model: the STL and the project built from it stay out of the repo
+*.stl
+*.3mf

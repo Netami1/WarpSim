@@ -1,0 +1,49 @@
+# PETG helmet back on the H2D
+
+A real part instead of a test shape: the back piece of a helmet, a curved shell about 188 x 90 mm across
+and 97 mm tall that stands on its rim. It tests two things the calibration pieces could not:
+
+- **The peel prediction.** None of the twelve scanned calibration pieces ever lifted, so WarpSim's call on
+  whether a first layer lets go has not been checked against a print. Here it predicts the rim peels.
+- **A curved part's shape after removal**, after the calibration's flat bars, blocks and plates.
+
+The model is third-party, so neither it nor the project built from it is in the repo (`.gitignore`).
+`python build.py <path to Back.stl>` rebuilds the project here: the part turned the way WarpSim's
+auto-orient turns it (rim down: 1,295 mm² on the plate, almost no overhang), centred on the plate,
+with Bambu's own presets and nothing else changed except the brim:
+
+| File | Filament | Process | Plate | Bed | Print time |
+|---|---|---|---|---|---|
+| PETG_H2D_back_textured-pei_nobrim.3mf | Bambu PETG Basic @BBL H2D 0.4 nozzle | 0.20mm Standard @BBL H2D, no brim (15% grid, no supports) | Textured PEI | 70 °C | 2 h 2 min (slicer) |
+
+No scan markers: it is a part to use.
+
+## Prediction
+
+`npx vite-node calibration/petg-back-h2d/predict.ts <path to Back.stl>` (RES=fast for the app's default),
+25 °C room, the code at the commit that adds this folder:
+
+| | Normal | Fast (the app's default) |
+|---|---|---|
+| Peel risk (above 1: the rim lifts) | 1.67 | 1.50 |
+| First layer let go by the end of the print | 62% | 48% |
+| Peel front still advancing at the end ("runaway") | yes | no |
+| Comes off the plate during the print | no | no |
+| Lift on the plate at the end of the print | 0.19 mm | 0.26 mm |
+| Rim flatness after removal (peak to valley from its best-fit plane) | 0.21 mm | 0.30 mm |
+| Rocks on a flat table | 0.015 mm | 0.026 mm |
+| Most any point moves after removal | 0.68 mm | 0.68 mm |
+| Chamber at the end | 36 °C | 36 °C |
+| Taken off after (bed cooling) | 41 min | 41 min |
+
+For comparison, at Normal the same part in PLA has peel risk 2.0 (68% let go) and in ASA 2.9, coming almost
+entirely off the plate.
+
+So WarpSim expects the rim to lift partway along while it prints but the part to finish on the plate, and
+to come off with its rim out of flat by 0.2-0.3 mm. The things to check, in order of how much they say:
+
+1. **During the print:** whether the rim lifts at all, roughly when, and where. A rim that stays down all
+   the way means the peel model is too pessimistic for PETG on textured PEI.
+2. **After removal:** the rim's flatness, from a scan (best-fit plane through the rim face, peak to
+   valley) or feeler gauges with the part rim-down on a flat surface. Normal says 0.21 mm, Fast 0.30 mm.
+3. **The whole shape** against the model, if it is scanned: WarpSim's most movement is 0.68 mm.
