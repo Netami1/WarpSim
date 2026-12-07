@@ -112,6 +112,7 @@ export function buildWarpMesh(mesh: MeshData, r: SimResult, nodeMap: Int32Array,
     triVoxel: new Int32Array(idx.length / 3),
   };
   for (let v = 0; v < pos.length / 3; v++) interpWeights(r, nodeMap, pos[3 * v], pos[3 * v + 1], pos[3 * v + 2], out.nodes, out.weights, 8 * v);
+  followNearestNode(r, pos, out);
   for (let t = 0; t < idx.length / 3; t++) {
     let x = 0, y = 0, z = 0;
     for (let k = 0; k < 3; k++) { const v = idx[3 * t + k]; x += pos[3 * v] / 3; y += pos[3 * v + 1] / 3; z += pos[3 * v + 2] / 3; }
@@ -159,6 +160,45 @@ function interpWeights(r: SimResult, nodeMap: Int32Array, x: number, y: number, 
     nodes[o + c] = node; w[o + c] = wt; sum += wt;
   }
   for (let c = 0; c < 8; c++) w[o + c] /= sum;
+}
+
+/**
+ * Vertices with no simulated node near them (bits of the part that were not simulated, such as a
+ * thin edge that voxelised into pieces cut off from the rest) move with the nearest node, so they
+ * stay with the part instead of being left where they were printed.
+ */
+function followNearestNode(r: SimResult, pos: number[], out: WarpMesh) {
+  const { nx, ny, dx, dz, origin } = r.grid;
+  const NX = nx + 1, NY = ny + 1;
+  const nn = r.nodes.length;
+  const np = new Float64Array(3 * nn);
+  for (let i = 0; i < nn; i++) {
+    const g = r.nodes[i];
+    np[3 * i] = origin[0] + (g % NX) * dx;
+    np[3 * i + 1] = origin[1] + (Math.floor(g / NX) % NY) * dx;
+    np[3 * i + 2] = origin[2] + Math.floor(g / (NX * NY)) * dz;
+  }
+  // vertices this far out are few and cluster, so the answer is kept per grid cell
+  const byCell = new Map<string, number>();
+  for (let v = 0; v < pos.length / 3; v++) {
+    const o = 8 * v;
+    let any = false;
+    for (let c = 0; c < 8; c++) if (out.nodes[o + c] >= 0) { any = true; break; }
+    if (any || !nn) continue;
+    const x = pos[3 * v], y = pos[3 * v + 1], z = pos[3 * v + 2];
+    const key = `${Math.floor((x - origin[0]) / dx)},${Math.floor((y - origin[1]) / dx)},${Math.floor((z - origin[2]) / dz)}`;
+    let best = byCell.get(key);
+    if (best === undefined) {
+      let bestD = Infinity;
+      for (let i = 0; i < nn; i++) {
+        const d = (np[3 * i] - x) ** 2 + (np[3 * i + 1] - y) ** 2 + (np[3 * i + 2] - z) ** 2;
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      byCell.set(key, best!);
+    }
+    out.nodes[o] = best!; out.weights[o] = 1;
+    for (let c = 1; c < 8; c++) { out.nodes[o + c] = -1; out.weights[o + c] = 0; }
+  }
 }
 
 function nearestVoxel(r: SimResult, voxMap: Int32Array, x: number, y: number, z: number) {

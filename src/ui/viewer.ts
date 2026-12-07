@@ -169,7 +169,8 @@ export class Viewer {
   private simMesh: MeshData | null = null;
   private warpMesh: WarpMesh | null = null;
   mode: ViewMode = 'model';
-  exaggeration = 10;
+  /** how much the drawn shape is scaled up from the computed warp: true size unless the user turns it up */
+  exaggeration = 1;
   /** ± mm the deviation colours span; null fits it to the largest deviation */
   devRange: number | null = null;
   devStepped = false;
