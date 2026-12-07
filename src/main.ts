@@ -447,7 +447,7 @@ async function runSensitivity() {
 async function runOptimize() {
   if (!st.mesh || st.busy) return;
   setBusy(true);
-  const optNote = `This takes a few minutes: it tries up to ${OPT_MAX_EVALS} combinations of settings, ${POOL_SIZE > 1 ? `${POOL_SIZE} at a time, using about half your CPU` : 'one at a time'}. Large or tall parts take longest; you can keep using your computer meanwhile.`;
+  const optNote = 'This takes a few minutes. Large or tall parts take longest; you can keep using your computer meanwhile.';
   showProgress('Optimising', 0, true, { detail: 'Starting', note: optNote });
   try {
     st.opt = await optimize(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), activeParams(), OPT_MAX_EVALS, (f, detail) => showProgress('Optimising', f, true, { detail, note: optNote }));
