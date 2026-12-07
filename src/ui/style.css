@@ -126,6 +126,16 @@ details.section:not([open]) > summary::after { content: '▸'; }
 .note.warn { color: var(--text-primary); }
 .muted { color: var(--text-secondary); }
 
+/* Orient: turning the selected part */
+.orient { display: grid; gap: 6px; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }
+.orient-title { font-size: 13px; }
+.orient-row { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
+.orient-row.tight { gap: 4px; }
+.orient-grp { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.orient-axis { color: var(--text-secondary); min-width: 10px; }
+button.sm { padding: 3px 7px; font-size: 12px; }
+button.active { border-color: var(--accent); color: var(--accent); }
+
 .viewport { position: relative; background: var(--viewport-bg); min-height: 0; overflow: hidden; }
 .viewport canvas { display: block; }
 .viewport.dragover { outline: 3px dashed var(--accent); outline-offset: -8px; }

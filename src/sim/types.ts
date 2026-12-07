@@ -1,6 +1,8 @@
 // Shared types between the UI thread and the simulation worker.
 // Units: mm, s, °C, MPa (N/mm²), W.
 
+import type { OrientResult } from '../io/orient';
+
 export type PlateType = 'textured_pei' | 'smooth_pei' | 'cool' | 'engineering' | 'supertack';
 export type FanDirection = 'left' | 'right' | 'both' | 'undefine';
 export type Resolution = 'fast' | 'normal' | 'fine';
@@ -318,11 +320,13 @@ export interface OptimizeResult {
 export type WorkerRequest =
   | { id: number; type: 'simulate'; mesh: MeshData; settings: SimSettings }
   | { id: number; type: 'sensitivity'; mesh: MeshData; settings: SimSettings; params: ParamSpec[] }
-  | { id: number; type: 'optimize'; mesh: MeshData; settings: SimSettings; params: ParamSpec[]; maxEvals: number };
+  | { id: number; type: 'optimize'; mesh: MeshData; settings: SimSettings; params: ParamSpec[]; maxEvals: number }
+  | { id: number; type: 'orient'; mesh: MeshData };
 
 export type WorkerResponse =
   | { id: number; type: 'progress'; stage: string; fraction: number }
   | { id: number; type: 'simulate'; result: SimResult }
   | { id: number; type: 'sensitivity'; baseline: Metrics; entries: SensitivityEntry[] }
   | { id: number; type: 'optimize'; result: OptimizeResult }
+  | { id: number; type: 'orient'; result: OrientResult }
   | { id: number; type: 'error'; message: string };

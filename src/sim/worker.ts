@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { autoOrient } from '../io/orient';
 import { optimize, sensitivity } from './optimize';
 import type { MeshData, WorkerRequest, WorkerResponse } from './types';
 import { WarpSession } from './warp';
@@ -23,6 +24,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
   const req = ev.data;
   const progress = (stage: string, fraction: number) => post({ id: req.id, type: 'progress', stage, fraction });
   try {
+    if (req.type === 'orient') { post({ id: req.id, type: 'orient', result: autoOrient(req.mesh) }); return; }
     const s = sessionFor(req.mesh);
     if (req.type === 'simulate') {
       const result = s.run(req.settings, progress, true);

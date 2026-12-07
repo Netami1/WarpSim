@@ -5,7 +5,8 @@ import { brimWidthFor, firstLayer, type BrimType } from './sim/autobrim';
 import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
 import { buildLibrary, canPickFolder, forget, permission, pickFolder, recall, remember, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
-import { centreOnPlate, placement, plateMesh, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
+import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type OrientResult } from './io/orient';
+import { centreOnPlate, orientObject, placement, plateMesh, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
 import { SAMPLES } from './io/samples';
 import { defaultParams, setParam } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
@@ -32,6 +33,12 @@ interface State {
   plates: number;
   /** the selected plate (0-based) */
   plateSel: number;
+  /** the part the Orient controls turn */
+  selId: number | null;
+  /** lay on face: waiting for a click on a face in the view */
+  faceMode: boolean;
+  /** what the last turn or auto-orient did */
+  orientMsg: string;
   modelName: string;
   notes: string[];
   result: SimResult | null;
@@ -63,7 +70,7 @@ const st: State = {
   processName: defPrinter.defaultProcess,
   plate: 'textured_pei',
   settings: null as unknown as SimSettings,
-  mesh: null, objects: [], plates: 1, plateSel: 0, modelName: '', notes: [],
+  mesh: null, objects: [], plates: 1, plateSel: 0, selId: null, faceMode: false, orientMsg: '', modelName: '', notes: [],
   result: null, stale: false, sens: null, opt: null, optState: 'new',
   paramsOn: new Set(),
   tab: 'summary',
@@ -141,7 +148,15 @@ viewer.onHover = (h) => {
   t.style.left = `${h.x + 14}px`;
   t.style.top = `${h.y + 14}px`;
 };
-viewer.onPlateSelect = (i) => { st.plateSel = i; updateBed(); sceneChanged(); };
+viewer.onPlateSelect = (i) => { st.plateSel = i; selectOnPlate(); updateBed(); sceneChanged(); };
+viewer.onObjectSelect = (id) => { st.selId = id; st.orientMsg = ''; renderSidebar(); };
+viewer.onFacePicked = (id, n) => {
+  const o = st.objects.find((q) => q.id === id);
+  setFaceMode(false);
+  if (!o || st.busy) return;
+  st.selId = id;
+  turnPart(o, downRotation(n), 'Laid on the face you clicked.');
+};
 viewer.onObjectMoved = (id, x, y) => {
   const o = st.objects.find((q) => q.id === id);
   if (o) { o.x = x; o.y = y; }
@@ -225,7 +240,7 @@ function renderViewControls() {
     <button id="vc-below" class="link" title="Look at the underside through the plate">View from below</button>`;
   $('vc-below').onclick = () => viewer.viewFromBelow();
   const ps = document.getElementById('vc-plate') as HTMLSelectElement | null;
-  if (ps) ps.onchange = () => { if (st.busy) { ps.value = String(st.plateSel); return; } st.plateSel = +ps.value; updateBed(); sceneChanged(true); };
+  if (ps) ps.onchange = () => { if (st.busy) { ps.value = String(st.plateSel); return; } st.plateSel = +ps.value; selectOnPlate(); updateBed(); sceneChanged(true); };
   const ap = document.getElementById('vc-addplate');
   if (ap) ap.onclick = () => {
     if (st.busy) return;
@@ -411,12 +426,17 @@ function setScene(lm: Pick<LoadedModel, 'name' | 'parts' | 'plates' | 'layoutBed
   st.objects = objs;
   st.plateSel = Math.max(0, lm.parts.length ? Math.min(...objs.map((o) => placement(o, L).plate).filter((x) => x >= 0), st.plates - 1) : 0);
   if (!Number.isFinite(st.plateSel)) st.plateSel = 0;
+  st.selId = null; st.orientMsg = '';
+  setFaceMode(false);
+  selectOnPlate();
   $('drop-hint').hidden = true;
   updateBed();
   sceneChanged(true);
 }
 /** After parts moved or another plate was selected: rebuild what gets simulated; old results no longer apply. */
 function sceneChanged(reframe = false) {
+  if (!st.objects.some((o) => o.id === st.selId)) { st.selId = null; selectOnPlate(); }
+  viewer.select(st.selId);
   st.mesh = plateMesh(st.objects, st.plateSel, layout());
   st.result = null; st.sens = null; st.opt = null; st.stale = false;
   renderOptBanner();
@@ -430,6 +450,115 @@ function sceneChanged(reframe = false) {
   renderTabs();
   setBusy(false);
 }
+
+// ------------------------------------------------------------------ orientation
+
+/** When the selected part is not on the selected plate, selects the first part that is. */
+function selectOnPlate() {
+  const L = layout();
+  const sel = st.objects.find((o) => o.id === st.selId);
+  if (sel && placement(sel, L).plate === st.plateSel) return;
+  const on = st.objects.find((o) => placement(o, L).plate === st.plateSel);
+  if (on || !sel) { st.selId = (on ?? st.objects[0])?.id ?? null; st.orientMsg = ''; }
+}
+const selectedPart = () => st.objects.find((o) => o.id === st.selId) ?? null;
+function setFaceMode(on: boolean) {
+  if (st.faceMode === on) return;
+  st.faceMode = on;
+  if (on) st.orientMsg = '';
+  viewer.setFaceMode(on);
+  if (on && viewer.mode !== 'model') { viewer.mode = 'model'; viewer.refresh(); renderViewControls(); }
+  renderSidebar();
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && st.faceMode) setFaceMode(false); });
+/** Turns a part by R (about the bed axes, from how it stands now); it drops onto the bed and stays on its plate. Old results no longer apply. */
+function turnPart(o: SceneObject, R: Mat3, msg = '') {
+  orientObject(o, mul3(R, o.rot), layout());
+  st.orientMsg = msg;
+  sceneChanged();
+}
+function resetOrientation(o: SceneObject) {
+  orientObject(o, IDENTITY, layout());
+  st.orientMsg = 'Back as in the file.';
+  sceneChanged();
+}
+const mm2 = (a: number) => (a < 10 ? a.toFixed(1) : Math.round(a).toLocaleString());
+function describeOrient(r: OrientResult, turned: boolean) {
+  const b = r.best;
+  const how = `rests on ${mm2(b.contact)} mm², ${b.overhang < 1 ? 'next to no overhang to support' : `${mm2(b.overhang)} mm² of overhang to support`}, ${b.height.toFixed(1)} mm tall`;
+  return `${turned ? 'Auto-oriented' : 'Already in the best orientation found'}: ${how}.${b.stable ? '' : ' No steady way to stand it was found.'}`;
+}
+/** Auto-orient, in the worker (a big mesh takes a second or so). */
+async function autoOrientParts(objs: SceneObject[]) {
+  if (st.busy || !objs.length) return;
+  setFaceMode(false);
+  st.busy = true;
+  showProgress('Auto-orienting', objs.length > 1 ? 0 : null, false);
+  try {
+    let turnedN = 0, last: { r: OrientResult; turned: boolean } | null = null;
+    for (let i = 0; i < objs.length; i++) {
+      const o = objs[i];
+      const m = await call({ type: 'orient', mesh: o.mesh });
+      if (m.type !== 'orient') continue;
+      const turned = !isIdentity(m.result.rot);
+      if (turned) { orientObject(o, mul3(m.result.rot, o.rot), layout()); turnedN++; }
+      last = { r: m.result, turned };
+      if (objs.length > 1) showProgress('Auto-orienting', (i + 1) / objs.length, false);
+    }
+    st.orientMsg = objs.length === 1 && last ? describeOrient(last.r, last.turned) : `Auto-oriented the plate: ${turnedN} of ${objs.length} parts turned.`;
+  } catch (e) {
+    if ((e as Error).message !== 'Cancelled') alert(`Auto-orient failed: ${(e as Error).message}`);
+  } finally {
+    st.busy = false;
+    sceneChanged();
+  }
+}
+let freeAngle = 45;
+function orientHtml() {
+  const o = selectedPart();
+  if (!o) return '';
+  const turned = !isIdentity(o.rot);
+  const L = layout();
+  const onPlate = st.objects.filter((q) => placement(q, L).plate === st.plateSel);
+  const axis = (a: string) => `<span class="orient-grp"><span class="orient-axis">${a.toUpperCase()}</span><button class="sm" data-turn="${a},-90" title="Turn −90° about ${a.toUpperCase()}">−90°</button><button class="sm" data-turn="${a},90" title="Turn +90° about ${a.toUpperCase()}">+90°</button></span>`;
+  return `<div class="orient">
+    <div class="orient-title"><b>Orient</b> <span class="muted">${st.objects.length > 1 ? esc(o.name) : ''}${turned ? '' : `${st.objects.length > 1 ? ' · ' : ''}as in the file`}</span></div>
+    <div class="orient-row">${axis('x')}${axis('y')}${axis('z')}</div>
+    <div class="orient-row tight"><span class="muted">Turn</span><input id="or-angle" type="number" step="any" value="${freeAngle}" style="width:64px"><span class="muted">° about</span>${['x', 'y', 'z'].map((a) => `<button class="sm" data-free="${a}">${a.toUpperCase()}</button>`).join('')}</div>
+    <div class="file-row">
+      <button id="or-face" class="${st.faceMode ? 'active' : ''}" title="Click a face of the part in the view to put it down on the bed">${st.faceMode ? 'Click a face…' : 'Lay on face'}</button>
+      <button id="or-auto" title="Pick the orientation that prints best: a large flat bottom, little overhang to support, low and steady">Auto-orient</button>
+      ${onPlate.length > 1 ? '<button id="or-auto-all" title="Auto-orient every part on this plate">Whole plate</button>' : ''}
+      <button id="or-reset" class="link" ${turned ? '' : 'disabled'} title="Back to the file's orientation">Reset</button>
+    </div>
+    ${st.faceMode ? '<div class="note">Click a flat face of a part in the view to put it face down on the bed. Esc cancels.</div>' : ''}
+    ${st.orientMsg ? `<div class="note">${st.orientMsg}</div>` : ''}
+  </div>`;
+}
+function wireOrient(host: HTMLElement) {
+  const o = selectedPart();
+  if (!o) return;
+  host.querySelectorAll<HTMLButtonElement>('[data-turn]').forEach((b) => {
+    b.onclick = () => { if (st.busy) return; const [a, d] = b.dataset.turn!.split(','); turnPart(o, axisRotation(a as 'x', +d)); };
+  });
+  const ang = host.querySelector<HTMLInputElement>('#or-angle')!;
+  ang.onchange = () => { const v = parseFloat(ang.value); if (Number.isFinite(v)) freeAngle = v; else ang.value = String(freeAngle); };
+  host.querySelectorAll<HTMLButtonElement>('[data-free]').forEach((b) => {
+    b.onclick = () => {
+      if (st.busy) return;
+      const v = parseFloat(ang.value);
+      if (!Number.isFinite(v) || v === 0) return;
+      freeAngle = v;
+      turnPart(o, axisRotation(b.dataset.free as 'x', v));
+    };
+  });
+  host.querySelector<HTMLButtonElement>('#or-face')!.onclick = () => { if (!st.busy) setFaceMode(!st.faceMode); };
+  host.querySelector<HTMLButtonElement>('#or-auto')!.onclick = () => autoOrientParts([o]);
+  const all = host.querySelector<HTMLButtonElement>('#or-auto-all');
+  if (all) all.onclick = () => { const L = layout(); autoOrientParts(st.objects.filter((q) => placement(q, L).plate === st.plateSel)); };
+  host.querySelector<HTMLButtonElement>('#or-reset')!.onclick = () => { if (!st.busy) resetOrientation(o); };
+}
+
 function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
   const imp = parseBambuConfig(cfg);
   if (imp.printerId) st.printerId = imp.printerId;
@@ -796,8 +925,10 @@ function renderSidebar() {
     </div>
     ${st.modelName ? `<div class="note"><b>${st.modelName}</b>${modelSize()}</div>` : '<div class="note">STL, 3MF (Bambu projects bring their settings), OBJ or PLY, in millimetres.</div>'}
     ${plateNotes()}
-    ${st.notes.map((n) => `<div class="note">${n}</div>`).join('')}`);
+    ${st.notes.map((n) => `<div class="note">${n}</div>`).join('')}
+    ${orientHtml()}`);
   sb.appendChild(model);
+  wireOrient(model);
   ($('btn-open') as HTMLButtonElement).onclick = () => $('file-model').click();
   ($('btn-import') as HTMLButtonElement).onclick = () => $('file-cfg').click();
   ($('file-model') as HTMLInputElement).onchange = (e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) loadFile(f); };
@@ -997,7 +1128,7 @@ function plateNotes() {
   if (edge.length) out.push(`<div class="note warn">⚠ ${edge.map((p) => p.o.name).slice(0, 3).join(', ')}${edge.length > 3 ? '…' : ''} ${edge.length === 1 ? 'sticks' : 'stick'} out past the plate edge (shown in amber). Bambu Studio would not slice this plate.</div>`);
   const off = pl.filter((p) => p.plate < 0).length;
   if (off) out.push(`<div class="note">${parts(off)} off the plates, not simulated.</div>`);
-  out.push(`<div class="note">Drag a part to move it${st.plates > 1 ? '; click a plate to select it' : ''}.</div>`);
+  out.push(`<div class="note">Drag a part to move it${pl.length > 1 ? ' (and pick it to orient)' : ''}${st.plates > 1 ? '; click a plate to select it' : ''}.</div>`);
   return out.join('');
 }
 function modelSize() {

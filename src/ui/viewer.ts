@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { flatRegion } from '../io/orient';
 import { placement, plateOrigin, type PlateLayout, type SceneObject } from '../io/plates';
 import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { brimMesh } from './brim';
@@ -160,6 +161,15 @@ export class Viewer {
   private busy = false;
   onPlateSelect: (i: number) => void = () => {};
   onObjectMoved: (id: number, x: number, y: number) => void = () => {};
+  /** a part was clicked or grabbed */
+  onObjectSelect: (id: number) => void = () => {};
+  /** lay-on-face mode: the flat face clicked, as its outward normal in the part's coordinates */
+  onFacePicked: (id: number, normal: [number, number, number]) => void = () => {};
+  /** the part the Orient controls act on: drawn highlighted */
+  selectedId: number | null = null;
+  /** lay on face: the next click on a part picks the face to put down */
+  private faceMode = false;
+  private faceHi: { id: number; tris: Set<number>; mesh: THREE.Mesh } | null = null;
   private surface: THREE.Mesh | null = null;
   private surfaceInfo: { triVoxel: Int32Array; vertVal: Float32Array; triVal: Float32Array; label: string; unit: string; digits: number } | null = null;
   private result: SimResult | null = null;
@@ -211,7 +221,7 @@ export class Viewer {
     cv.addEventListener('pointerdown', (e) => this.pointerDown(e), { capture: true });
     cv.addEventListener('pointermove', (e) => { if (this.drag) this.dragMove(e); else this.hover(e); });
     cv.addEventListener('pointerup', (e) => this.pointerUp(e));
-    cv.addEventListener('pointerleave', () => this.onHover(null));
+    cv.addEventListener('pointerleave', () => { this.onHover(null); if (this.faceMode) this.clearFaceHi(); });
   }
 
   private ray(e: PointerEvent) {
@@ -222,17 +232,61 @@ export class Viewer {
   private bedPoint(e: PointerEvent) {
     return this.ray(e).ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
   }
-  private pickObject(e: PointerEvent): number | null {
+  private pickHit(e: PointerEvent) {
     if (this.mode !== 'model' || this.busy) return null;
-    const hit = this.ray(e).intersectObjects([...this.objMeshes.values()], false)[0];
+    return this.ray(e).intersectObjects([...this.objMeshes.values()], false)[0] ?? null;
+  }
+  private pickObject(e: PointerEvent): number | null {
+    const hit = this.pickHit(e);
     return hit ? (hit.object.userData.id as number) : null;
+  }
+  /** Lay on face: highlights the flat face under the pointer; a click puts it down. Esc or calling it with false ends it. */
+  setFaceMode(on: boolean) {
+    this.faceMode = on;
+    this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
+    if (!on) this.clearFaceHi();
+  }
+  private clearFaceHi() {
+    const h = this.faceHi;
+    if (!h) return;
+    h.mesh.parent?.remove(h.mesh);
+    h.mesh.geometry.dispose();
+    (h.mesh.material as THREE.Material).dispose();
+    this.faceHi = null;
+  }
+  /** The flat face under the pointer, if any. */
+  private faceAt(e: PointerEvent) {
+    const hit = this.pickHit(e);
+    if (!hit || hit.faceIndex == null) return null;
+    const id = hit.object.userData.id as number;
+    if (this.faceHi?.id === id && this.faceHi.tris.has(hit.faceIndex)) return { id, region: null };
+    return { id, region: flatRegion(hit.object.userData.mesh as MeshData, hit.faceIndex) };
+  }
+  private showFaceHi(e: PointerEvent) {
+    const f = this.faceAt(e);
+    if (!f) { this.clearFaceHi(); return; }
+    if (!f.region) return; // still over the face shown
+    this.clearFaceHi();
+    const m = this.objMeshes.get(f.id)!, src = (m.userData.mesh as MeshData);
+    const P = src.positions, I = src.indices, n = f.region.normal;
+    const pos = new Float32Array(9 * f.region.tris.length);
+    let k = 0;
+    for (const t of f.region.tris) for (let c = 0; c < 3; c++) { const v = 3 * I[3 * t + c]; for (let a = 0; a < 3; a++) pos[k++] = P[v + a] + n[a] * 0.05; }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const hi = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x6aabf1, transparent: true, opacity: 0.7, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    hi.name = 'face';
+    m.add(hi);
+    this.faceHi = { id: f.id, tris: new Set(f.region.tris), mesh: hi };
   }
   private pointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
     this.down = { x: e.clientX, y: e.clientY };
+    if (this.faceMode) return; // a click picks a face; a drag still turns the view
     const id = this.pickObject(e);
     const p = id !== null ? this.bedPoint(e) : null;
     if (id === null || !p) return;
+    if (id !== this.selectedId) { this.selectedId = id; this.tintObjects(); this.onObjectSelect(id); }
     const m = this.objMeshes.get(id)!;
     this.drag = { id, off: new THREE.Vector2(m.position.x - p.x, m.position.y - p.y), moved: false };
     this.controls.enabled = false;
@@ -253,6 +307,16 @@ export class Viewer {
     const d = this.drag;
     const click = this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 5;
     this.down = null;
+    if (this.faceMode) {
+      if (!click || this.busy) return;
+      const hit = this.pickHit(e);
+      if (!hit || hit.faceIndex == null) return;
+      const id = hit.object.userData.id as number;
+      const r = flatRegion(hit.object.userData.mesh as MeshData, hit.faceIndex);
+      this.selectedId = id;
+      this.onFacePicked(id, r.normal);
+      return;
+    }
     if (d) {
       this.drag = null;
       this.controls.enabled = true;
@@ -360,6 +424,12 @@ export class Viewer {
     if (side === 'right' || side === 'both') mk(sx + L.w + 50, -1);
   }
 
+  /** Highlights the part the Orient controls act on. */
+  select(id: number | null) {
+    this.selectedId = id;
+    this.tintObjects();
+  }
+
   /** The parts, each its own mesh so it can be dragged. */
   setObjects(objs: SceneObject[]) {
     this.objects = objs;
@@ -368,7 +438,7 @@ export class Viewer {
     for (const o of objs) {
       let m = this.objMeshes.get(o.id);
       if (!m || m.userData.mesh !== o.mesh) {
-        if (m) { this.objGroup.remove(m); this.disposeObj(m); }
+        if (m) { if (this.faceHi?.id === o.id) this.clearFaceHi(); this.objGroup.remove(m); this.disposeObj(m); }
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(o.mesh.positions, 3));
         g.setIndex(new THREE.BufferAttribute(o.mesh.indices, 1));
@@ -421,7 +491,10 @@ export class Viewer {
       const m = this.objMeshes.get(o.id);
       if (!m) continue;
       const p = placement(o, this.layout);
-      (m.material as THREE.MeshStandardMaterial).color.set(!p.inside ? STATUS.warning : p.plate === this.selectedPlate ? PART : PART_OTHER);
+      const mat = m.material as THREE.MeshStandardMaterial;
+      mat.color.set(!p.inside ? STATUS.warning : p.plate === this.selectedPlate ? PART : PART_OTHER);
+      // the selected part glows a little blue, as in a slicer (only worth showing among several)
+      mat.emissive.set(o.id === this.selectedId && this.objects.length > 1 ? 0x1d4f8a : 0x000000);
     }
   }
 
@@ -664,6 +737,7 @@ export class Viewer {
   }
 
   private hover(e: PointerEvent) {
+    if (this.faceMode) { if (!this.busy && this.mode === 'model' && e.buttons === 0) this.showFaceHi(e); return; }
     if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.pickObject(e) !== null ? 'grab' : '';
     if (!this.surface || !this.surfaceInfo || !this.result || this.busy) { this.onHover(null); return; }
     const hit = this.ray(e).intersectObject(this.surface, false)[0];

@@ -4,6 +4,7 @@
 // Only the selected plate is simulated; parts belong to the plate their centre is over.
 
 import type { MeshData } from '../sim/types';
+import { cleanRotation, IDENTITY, rotateMesh, type Mat3 } from './orient';
 
 export const PLATE_GAP = 0.2; // Bambu Studio LOGICAL_PART_PLATE_GAP
 
@@ -17,6 +18,10 @@ export interface SceneObject {
   height: number;
   x: number;
   y: number;
+  /** the part as loaded (file or project coordinates): what turning it starts from */
+  base: MeshData;
+  /** how the part is turned from `base` */
+  rot: Mat3;
 }
 
 export interface PlateLayout { n: number; w: number; d: number }
@@ -55,7 +60,28 @@ export function toObject(m: MeshData, id: number, name: string): SceneObject {
   for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { min[c] = Math.min(min[c], p[i + c]); max[c] = Math.max(max[c], p[i + c]); }
   const cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
   for (let i = 0; i < p.length; i += 3) { p[i] -= cx; p[i + 1] -= cy; p[i + 2] -= min[2]; }
-  return { id, name, mesh: { positions: p, indices: m.indices }, half: [(max[0] - min[0]) / 2, (max[1] - min[1]) / 2], height: max[2] - min[2], x: cx, y: cy };
+  return { id, name, mesh: { positions: p, indices: m.indices }, half: [(max[0] - min[0]) / 2, (max[1] - min[1]) / 2], height: max[2] - min[2], x: cx, y: cy, base: m, rot: IDENTITY.slice() };
+}
+
+/**
+ * Turns a part to `rot` (from how it was loaded). It turns about its own centre, drops onto the
+ * bed (lowest point at z = 0) and stays on its plate: moved back inside the plate when it now
+ * sticks out, if it fits.
+ */
+export function orientObject(o: SceneObject, rot: Mat3, L: PlateLayout) {
+  const before = placement(o, L).plate;
+  const t = toObject(rotateMesh(o.base, cleanRotation(rot)), o.id, o.name);
+  o.rot = cleanRotation(rot);
+  o.mesh = t.mesh; o.half = t.half; o.height = t.height;
+  if (before >= 0) keepOnPlate(o, before, L);
+}
+
+/** Moves a part just far enough to lie inside plate `plate`; one wider than the plate is centred on it. */
+export function keepOnPlate(o: SceneObject, plate: number, L: PlateLayout) {
+  const [ox, oy] = plateOrigin(plate, L);
+  const fit = (c: number, h: number, lo: number, w: number) => (2 * h >= w ? lo + w / 2 : Math.min(Math.max(c, lo + h), lo + w - h));
+  o.x = fit(o.x, o.half[0], ox, L.w);
+  o.y = fit(o.y, o.half[1], oy, L.d);
 }
 
 /** The parts on one plate as one mesh, in that plate's own coordinates (what gets simulated). */

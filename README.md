@@ -58,6 +58,18 @@ half a voxel across. Each vertex moves by the displacement interpolated from the
 nodes, so the shape is smooth but the colours vary only over a voxel or so. The other views show the
 voxels themselves.
 
+## Orienting parts
+
+Pick a part (click it) and turn it under *Orient* in the Model panel: ±90° about X, Y or Z, any angle
+about one of them, *Lay on face* (click a flat face in the view to put it down on the bed) or *Reset*
+to the file's orientation (a project's parts start as the project placed them). A turned part drops onto
+the bed and stays on its plate; turning clears the results, as moving does. *Auto-orient*, like Bambu
+Studio's, tries every side the part can rest on (the faces of its convex hull, plus the six axis
+directions) and scores each: overhang steeper than 45° and the support under it count most, then a
+large flat bottom, then a low height; a side it would topple from (its centre of mass not over what it
+rests on) is a last resort. It only tips the part, so it keeps facing the way it did. *Whole plate*
+does every part on the plate. It runs in the worker (`src/io/orient.ts`).
+
 ## Using your own slicer presets (Bambu Studio or OrcaSlicer)
 
 Under *Printer & profile*, set **Presets from** to Bambu Studio or OrcaSlicer.
