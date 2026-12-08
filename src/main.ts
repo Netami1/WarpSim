@@ -1166,7 +1166,7 @@ function renderSidebar() {
     {
       label: 'Plate max (°C, 0 = no limit)', kind: 'number', min: 0, max: s.printer.bedMax ?? 130, step: 5, rebuild: true,
       get: () => st.plateMax, set: (v) => { st.plateMax = Math.max(0, v); s.bed.maxTemp = st.plateMax; saveSelection(); },
-      hint: 'The hottest bed your plate takes, when that is below the filament’s range (BIQU CryoGrip Frostbite lists 50-70 °C for PETG). Optimize never goes past it.',
+      hint: 'The hottest bed your plate takes, when that is below the filament’s range. Optimize never goes past it.',
     },
   ], true, localPresetsHtml()));
   wireLocalPresets();
