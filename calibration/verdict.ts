@@ -7,7 +7,8 @@
 // MAT='{"PETG":{"adhesion":2}}' (by material family).
 //
 // With PETG's grip at 3.5 (it was 1.1), WarpSim's verdict for the whole plate, the one the app shows, is right
-// on all seven (ASA 1-4 and the PETG block on a cold bed lift; the PETG wall plate and helmet back stay down). Piece by piece it is 7 of 11: the
+// on all eight (ASA 1-4 and the PETG block on a cold bed lift; the PETG wall plate, the PLA bar and plate and the
+// helmet back stay down). Piece by piece it is 10 of 14: the
 // ASA bars (8 mm tall) lifted in all four runs, but WarpSim lifts them only in run 4 and puts run 1's lift
 // on the block instead. Parts lower than one build step (12.5 mm) don't get the layer-on-layer pull that
 // lifts the taller ones.
@@ -58,6 +59,10 @@ export const CASES: Case[] = [
   { id: 'PETGblock2', mat: 'PETG', split: 0, mesh: () => boxes([[-75, 35, 0, 75, 55, 30]]),
     pieces: [{ name: 'block', front: false, seen: 'lift' }],
     set: (s) => { s.temps.room = 26; s.temps.bed = 50; Object.assign(s.cooling, { fanMin: 100, fanMax: 100, auxFan: 100, doorOpen: true }); } },
+  // the PLA bar and 150 x 150 x 3 plate (pla-petg-h2d), room 25.6 °C: no lift seen during the print
+  { id: 'PLA1', mat: 'PLA', split: -22.5, mesh: () => boxes([...bar(-90), [-75, -30, 0, 75, 120, 3]]),
+    pieces: [{ name: 'bar', front: true, seen: 'down' }, { name: 'plate 3 mm', front: false, seen: 'down' }],
+    set: (s) => { s.temps.room = 25.6; } },
   { id: 'PETGback', mat: 'PETG', split: Infinity, mesh: () => existsSync(BACK) ? placedBack() : null,
     pieces: [{ name: 'helmet back', front: true, seen: 'down' }], set: (s) => { s.temps.room = 26; } },
 ];
