@@ -11,8 +11,11 @@ that minimise warping.
 Everything runs client-side (a Web Worker does the simulation): models and presets never leave your
 computer, and it can be hosted as a static site.
 
-> **Beta.** The physics gives the right trends, but its constants are not yet fitted to measured prints
-> (see *Calibration status* below). Use it to compare settings, not to trust absolute millimetres.
+> **Beta.** The model is fitted to test prints from one printer (a Bambu Lab H2D) on a Textured PEI
+> plate. See *Calibration status* below for how well it does and where it is still a guess.
+> When it is unsure whether a part stays down, it leans to "lifts". Tried it on a print? Please
+> [report how it came out](https://github.com/Netami1/WarpSim/issues/new/choose): results from other
+> printers and plates are what the model needs most.
 
 ```
 npm install
@@ -165,10 +168,37 @@ per mm (it takes cleaning off and can mark the edge), so it suggests one only as
 
 ## Calibration status: read this
 
-The physics is real, but several constants have **not been fitted to measured prints yet**:
-heat-transfer coefficients, per-plate adhesion strengths, relaxation rates and the enclosure heat gain.
-All of them are exposed under *Material model & calibration*. The current values give qualitatively
-correct trends, checked in `test/sim.test.ts` and `scripts/calibrate.ts`:
+WarpSim has been checked against 17 test pieces from nine prints on a Bambu Lab H2D, all on the
+Textured PEI plate: watched during the print (a slip of paper slid under an end counts as lifting,
+about 0.1 mm), and most of them scanned after removal. Each set is in `calibration/`, with its print
+files, WarpSim's prediction, the scans and what was changed afterwards:
+
+| Set | Plastic | What it tests |
+|---|---|---|
+| `asa-bar-h2d` | ASA | a thin bar and a tall block, four bed / chamber settings |
+| `asa-thin-h2d` | ASA | thin bars on their own, with the chamber heated |
+| `pla-petg-h2d` | PLA, PETG | a thin bar and a 150 mm square plate per plastic |
+| `petg-wall-h2d` | PETG | a block and a thin wall, then the same with the door open and fans up |
+| `petg-back-h2d` | PETG | a real part: a curved helmet shell standing on its rim |
+
+What has been fitted to them: how fast the plastic creeps (relaxes its stress) below its glass
+transition, how much a layer laid onto a cooler part locks in (the *Build step*), and how hard PETG
+grips Textured PEI. `calibration/joint-fit.ts` scores the shape after removal against 12 scanned pieces
+at once; the ASA bars' bow is matched to about 0.14 mm rms. `calibration/verdict.mjs` scores the yes/no
+question, piece by piece: every piece that lifted (8 of 8) is called lifting. Of the 9 that stayed down,
+4 are called holding, 4 close to lifting and 1 lifting: on purpose, the verdict errs to "lifts".
+
+Still guesses, so trust them less:
+
+- **Other printers.** Every print so far was on the H2D. Open frames, other enclosures, other fans and
+  chamber heaters follow the same physics, but none of it is checked yet.
+- **Other plates.** The grip of every plate but Textured PEI, and of glue stick, is a judgement, not a
+  measurement.
+- **Brims.** No calibration piece had one.
+- **ABS, PC, nylon and other plastics** have not been test-printed yet.
+
+All the constants are exposed under *Material model & calibration*. The trends are also checked in
+`test/sim.test.ts` and `scripts/calibrate.ts`:
 
 - ABS warps more than PLA.
 - Closing the door or heating the chamber reduces warping.
@@ -176,26 +206,30 @@ correct trends, checked in `test/sim.test.ts` and `scripts/calibrate.ts`:
 - A brim, glue and a hotter bed help.
 - PC is very hard without a heated chamber.
 
-Absolute millimetres should not be trusted until calibrated against real parts.
-`scripts/calibrate.ts` lists the expected peel risks. They are judgement, not measurements: an open
-P1P lifts a 150 mm ABS plate (≈ 1.2), an enclosed X1C just holds it (≈ 0.95), and a 200 mm ASA bar
-lifts on an open frame (≈ 1.7) but holds in a 65 °C chamber (≈ 0.5). Before the 2026-12 recalibration,
+`scripts/calibrate.ts` lists the expected peel risks for printers not yet tested. They are judgement,
+not measurements: an open P1P lifts a 150 mm ABS plate (≈ 1.2), an enclosed X1C just holds it (≈ 0.95),
+and a 200 mm ASA bar lifts on an open frame (≈ 1.7) but holds in a 65 °C chamber (≈ 0.5). Before the 2026-12 recalibration,
 ABS and ASA were treated as stress-free at about 100 °C. With their 100 °C beds, that made the bottom
 layers soft and stress-free, so open frames came out *better* than enclosed printers.
 
 ## Known limitations / roadmap
 
 - The build is solved in steps of *Build step* mm, not layer by layer, and the step length sets how
-  much layer-on-layer mismatch is locked in. It needs fitting against scanned tall parts.
+  much layer-on-layer mismatch is locked in. It is fitted to the ASA blocks (30 mm tall); how well it
+  carries over to thin walls and tall shells is still open.
 - Peel uses a stress criterion averaged over a fixed length, not a fracture-energy model.
-- No supports. Parts can be moved but not rotated or scaled.
+- No supports. Parts can be moved and turned but not scaled.
 - Fan airflow is a direction-weighted heat-transfer coefficient, not CFD.
 - Bambu profile values in `src/data/bambu-presets.json` are extracted from the local Bambu Studio
   install (settings only, inheritance resolved, `src/io/profiles.ts`). Per-extruder / nozzle-variant
   arrays use their first entry.
-- Calibration loop: print the sample parts, scan them, fit adhesion / relaxation / h values.
-  The first set, ASA on the H2D (a thin bar and a tall block per plate, four bed / chamber settings),
-  is in `calibration/asa-bar-h2d/` with WarpSim's predictions.
+- A curved outline is drawn in voxels, so its edge is a staircase, and a single step can read as a
+  small lift on its own. Look at where a lift is before trusting a tiny one.
+- *Optimize* and *Sensitivity* run fast, bonded-only solves to rank settings. They put peel a little
+  lower than a full run, so simulate their suggestion before printing it.
+- *Optimize* does not try infill, or switching the chamber fan off on Bambu printers that run it
+  automatically. Try those by hand.
+- Calibration: more printers, plates, plastics and brims (see *Calibration status*).
 
 ## License
 

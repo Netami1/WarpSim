@@ -1,0 +1,31 @@
+name: Something doesn't work
+description: An error, a wrong-looking result, a file that won't load, a setting that does nothing.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what you expected instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      placeholder: |
+        1. Pick the "Open tray" sample
+        2. Set the printer to ...
+        3. Press Simulate
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and system
+      placeholder: Chrome 140 on Windows 11
+  - type: textarea
+    id: files
+    attributes:
+      label: The model or project (optional)
+      description: |
+        Drag in the STL, or the 3MF zipped, if the problem needs it. A Bambu Studio project 3MF can carry your Bambu
+        account's user ID (`DesignerUserId` in `3D/3dmodel.model`), so attach one only if you're happy to share that.

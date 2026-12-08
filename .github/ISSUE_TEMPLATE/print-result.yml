@@ -1,0 +1,68 @@
+name: My print vs WarpSim
+description: You simulated a part, then printed it. Tell us how it really came out.
+title: "Print result: "
+labels: ["print result"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! Every print from a printer, plate or plastic WarpSim hasn't seen yet helps fit the model.
+        A part that **stayed down** is just as useful as one that lifted.
+  - type: input
+    id: printer
+    attributes:
+      label: Printer
+      description: Make and model, and whether the door / lid was open, or it has no enclosure.
+      placeholder: Bambu Lab P1S, door closed, top glass on
+    validations:
+      required: true
+  - type: input
+    id: plate
+    attributes:
+      label: Build plate and adhesive
+      placeholder: Textured PEI, no glue
+    validations:
+      required: true
+  - type: input
+    id: filament
+    attributes:
+      label: Filament
+      description: Brand, type and the profile you used.
+      placeholder: Bambu ABS, "Bambu ABS @BBL P1S"
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Anything you changed from the profile
+      description: Bed and chamber temperature, fans, brim, infill, room temperature if you know it.
+  - type: textarea
+    id: predicted
+    attributes:
+      label: What WarpSim said
+      description: The tiles under the view (peel risk, corner lift, distortion after removal), or a screenshot of them.
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: What happened on the bed
+      options:
+        - It stayed down everywhere
+        - An edge or corner lifted a little (a sheet of paper slides under it)
+        - It lifted clearly (more than about 0.5 mm)
+        - It came off the bed or the print failed
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Where it lifted and when (which layer, or after how long), and how flat the bottom was after removal if you measured it. Photos help.
+  - type: textarea
+    id: files
+    attributes:
+      label: The model or project (optional)
+      description: |
+        Drag in the STL, or the 3MF zipped. A Bambu Studio project 3MF can carry your Bambu account's user ID
+        (`DesignerUserId` in `3D/3dmodel.model`) and the model's file name, so attach one only if you're happy to share those.
