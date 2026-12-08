@@ -51,13 +51,13 @@ export const CASES: Case[] = [
   asa(2, 26.1, 100, false, 'lift', 'lift'),
   asa(3, 25.6, 90, false, 'lift', 'lift'),
   asa(4, 25.6, 85, false, 'lift', 'lift'),
-  // run 5 (asa-thin-h2d): three 200 x 20 mm bars alone at run 1's settings, chamber 65 °C throughout; none lifted.
-  // Room not logged: run 1's 24.2 °C.
+  // run 5 (asa-thin-h2d): three 200 x 20 mm bars alone at run 1's settings, chamber 65 °C throughout; none lifted;
+  // room about 27 °C.
   { id: 'ASA5', mat: 'ASA', split: 0,
     mesh: () => boxes([[-100, -90, 0, 100, -70, 4], ...bar(0), [-100, 70, 0, 100, 90, 8]]),
     pieces: [{ name: 'flat4', front: true, seen: 'down', ys: [-95, -65] }, { name: 'ribbed8', front: true, seen: 'down', ys: [-15, 15] },
       { name: 'flat8', front: false, seen: 'down', ys: [65, 95] }],
-    set: (s) => { s.temps.room = 24.2; s.temps.bed = 100; } },
+    set: (s) => { s.temps.room = 27; s.temps.bed = 100; } },
   { id: 'PETGwall', mat: 'PETG', split: 0, mesh: () => boxes([[-75, 35, 0, 75, 55, 30], [-75, -47.5, 0, 75, -42.5, 30]]),
     pieces: [{ name: 'wall 5 mm', front: true, seen: 'down' }, { name: 'block', front: false, seen: 'down' }],
     set: (s) => { s.temps.room = 27; } },
