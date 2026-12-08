@@ -39,6 +39,9 @@ export function setParam(s: SimSettings, key: ParamKey, v: number) {
   }
 }
 
+/** Plates the maker says not to use glue stick on. */
+export const glueNotForPlate = (plate: SimSettings['bed']['plate']) => plate === 'supertack';
+
 /** Parameters that make sense for this printer/material, with bounds. */
 export function defaultParams(s: SimSettings): ParamSpec[] {
   const m = s.material, p = s.printer;
@@ -52,8 +55,9 @@ export function defaultParams(s: SimSettings): ParamSpec[] {
     { key: 'fanMax', label: 'Part fan max (%)', min: Math.min(30, s.cooling.fanMax), max: 100, step: 10 },
     { key: 'closeFanFirstLayers', label: 'No fan first layers', min: 0, max: 10, step: 1, integer: true },
     { key: 'brimWidth', label: 'Brim width (mm)', min: 0, max: 15, step: 1 },
-    { key: 'glue', label: 'Glue stick', min: 0, max: 1, step: 1, boolean: true },
   ];
+  // Bambu Lab: no glue stick on the Cool Plate SuperTack, so the search never suggests it there
+  if (!glueNotForPlate(s.bed.plate)) out.push({ key: 'glue', label: 'Glue stick', min: 0, max: 1, step: 1, boolean: true });
   if (p.auxFan) out.push({ key: 'auxFan', label: 'Aux fan (%)', min: 0, max: 100, step: 10 });
   if (p.enclosed) {
     if (s.cooling.chamberFan === 'auto') out.push({ key: 'chamberAutoTemp', label: 'Chamber auto-cooling at (°C)', min: 30, max: 60, step: 5 });

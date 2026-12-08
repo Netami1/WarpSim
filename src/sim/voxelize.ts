@@ -1,3 +1,4 @@
+import { PEEL_LENGTH } from './mechanics';
 import type { GridInfo, MeshData, ProcessSettings, Resolution } from './types';
 
 export interface VoxelModel {
@@ -44,7 +45,15 @@ export function meshVolume(m: MeshData): number {
   return Math.abs(v / 6);
 }
 
-/** Pick voxel size: dz a multiple of the layer height, dx ≈ aspect·dz, aiming at the element budget. */
+/**
+ * The widest a voxel may be (mm). The peel check averages the bed's pull over PEEL_LENGTH, and a voxel
+ * wider than that smears an edge's pull over the whole voxel: on goose plate 2 (a 260 × 226 mm PETG
+ * footprint) 17.5 mm voxels put the peel risk at 70%, against 116-135% for any width from 10 mm down to
+ * 6 mm. So a large part gets more voxels than its resolution's budget, as many as keep them this narrow.
+ */
+export const MAX_DX = PEEL_LENGTH / 1.01;
+
+/** Pick voxel size: dz a multiple of the layer height, dx ≈ aspect·dz, aiming at the element budget (but no wider than MAX_DX). */
 export function chooseResolution(m: MeshData, layerHeight: number, res: Resolution) {
   const { min, max } = meshBounds(m);
   const H = max[2] - min[2];
@@ -62,6 +71,10 @@ export function chooseResolution(m: MeshData, layerHeight: number, res: Resoluti
   if (dx / dz > 8) {
     dz = Math.max(layerHeight, Math.round(dx / 8 / layerHeight) * layerHeight);
     dx = Math.max(Math.sqrt(V / (N * dz)), dz);
+  }
+  if (dx > MAX_DX) {
+    dx = MAX_DX;
+    dz = Math.min(dz, Math.max(layerHeight, Math.round(dx / aspect / layerHeight) * layerHeight));
   }
   return { dx, dz };
 }

@@ -9,7 +9,8 @@ import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type
 import { centreOnPlate, orientObject, placement, plateMesh, plateOrigin, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
 import { HOLDS_BELOW, liftKind, pieceKind, type LiftKind } from './sim/lift';
 import { SAMPLES } from './io/samples';
-import { defaultParams, optimize, removalAdvice, removalTemps, sensitivity, setParam, type OptContext } from './sim/optimize';
+import { MAX_DX } from './sim/voxelize';
+import { defaultParams, glueNotForPlate, optimize, removalAdvice, removalTemps, sensitivity, setParam, type OptContext } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, RemovalAdvice, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
@@ -1162,7 +1163,10 @@ function renderSidebar() {
       set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = findFilament(st.filamentName); if (f) followPrinterFan(() => { s.temps.bed = Math.min(plateTemp(f, v), s.printer.bedMax ?? Infinity); }); saveSelection(); },
       hint: plateHint(), warn: true,
     },
-    { label: 'Glue stick', kind: 'check', get: () => s.bed.glue, set: (v: boolean) => { s.bed.glue = v; } },
+    {
+      label: 'Glue stick', kind: 'check', rebuild: true, get: () => s.bed.glue, set: (v: boolean) => { s.bed.glue = v; },
+      hint: glueNotForPlate(s.bed.plate) ? 'Bambu Lab doesn’t recommend glue stick on the Cool Plate SuperTack, so Optimize never suggests it there.' : undefined, warn: s.bed.glue,
+    },
     {
       label: 'Plate max (°C, 0 = no limit)', kind: 'number', min: 0, max: s.printer.bedMax ?? 130, step: 5, rebuild: true,
       get: () => st.plateMax, set: (v) => { st.plateMax = Math.max(0, v); s.bed.maxTemp = st.plateMax; saveSelection(); },
@@ -1238,7 +1242,7 @@ function renderSidebar() {
     { label: 'Take the part off when the bed is at (°C)', kind: 'number', min: 0, max: 120, step: 0.5, get: () => c.removeBedC, set: (v) => { c.removeBedC = v; }, hint: 'The part sits on the plate after the print until the bed has cooled to this, then comes off (0 = after a fixed 30 min). The scanned test pieces were taken off at a 35-40 °C bed, so 37.5 is what the calibration is fitted to.' },
     { label: 'Chamber cool-down to the room (min)', kind: 'number', min: 1, max: 600, step: 5, get: () => c.chamberCoolMin, set: (v) => { c.chamberCoolMin = v; }, hint: 'Time constant of the enclosure air falling to the room after the print. A closed H2D measured about 135 min.' },
     { label: 'Bed cool-down after the print (min)', kind: 'number', min: 1, max: 120, step: 1, get: () => c.bedCoolMin, set: (v) => { c.bedCoolMin = v; }, hint: 'Time constant of the bed falling toward the chamber once the heater is off at the end of the print. A bed that stays hot longer lets the finished part creep more while it is still held down: thin, long parts come off more arched. An H2D cooling from a 60 °C bed into a 36 °C chamber measured 18-20 min.' },
-    { label: 'Resolution', kind: 'select', options: [{ value: 'fast', label: 'Fast (~4k voxels)' }, { value: 'normal', label: 'Normal (~12k voxels, ~3× slower)' }, { value: 'fine', label: 'Fine (~32k voxels, slowest)' }], get: () => s.resolution, set: (v) => { s.resolution = v; } },
+    { label: 'Resolution', kind: 'select', options: [{ value: 'fast', label: 'Fast (~4k voxels)' }, { value: 'normal', label: 'Normal (~12k voxels, ~3× slower)' }, { value: 'fine', label: 'Fine (~32k voxels, slowest)' }], hint: `Voxels are never wider than ${MAX_DX.toFixed(1)} mm, so the pull at a part’s edge is not smeared out: a large part gets more voxels than this, and takes longer.`, get: () => s.resolution, set: (v) => { s.resolution = v; } },
     { label: 'Creep accuracy', kind: 'select', options: [{ value: '8', label: 'Quick (8 slices per step)' }, { value: '16', label: 'Standard (16 slices per step)' }, { value: '32', label: 'Accurate (32 slices per step, slower)' }], get: () => String(c.creepSubsteps), set: (v: string) => { c.creepSubsteps = Number(v); }, hint: 'How finely the time a part spends warm, on the bed during the print and the cool-down after it, is cut up to work out how it creeps. The calibration was fitted at Standard. With its steep creep slow-down, Accurate (32) leaves the ASA test bars up to 0.1 mm less arched (rms against the scans 0.117 mm, against 0.106 at Standard) in about 1.6 times as long; Quick takes about 40% of the time and is coarser still.' },
 
   ], false, `<div class="file-row"><button id="btn-cal-reset" class="link">Reset calibration</button></div>`));
@@ -1634,7 +1638,7 @@ function advice(r: SimResult): string[] {
     if (s.printer.enclosed && s.cooling.chamberFan === 'fixed' && s.cooling.exhaustFan > 30) ideas.push('turn the chamber fan down');
     if (s.printer.enclosed && s.cooling.chamberFan === 'auto' && s.temps.chamberTarget === 0) ideas.push('raise the auto-cooling temperature');
     if (Math.max(0, ...platePartBrims().map((x) => x.width)) < 5) ideas.push('add a brim');
-    if (!s.bed.glue) ideas.push('use glue stick');
+    if (!s.bed.glue && !glueNotForPlate(s.bed.plate)) ideas.push('use glue stick');
     if (ideas.length) out.push(`Things that usually help here: ${ideas.join(', ')}. Run <b>Sensitivity</b> to see which matters most for this part.`);
   }
   return out;
