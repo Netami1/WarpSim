@@ -7,8 +7,8 @@
 // MAT='{"PETG":{"adhesion":2}}' (by material family).
 //
 // With PETG's grip at 3.5 (it was 1.1), WarpSim's verdict for the whole plate, the one the app shows, is right
-// on all eight (ASA 1-4 and the PETG block on a cold bed lift; the PETG wall plate, the PLA bar and plate and the
-// helmet back stay down). Piece by piece it is 10 of 14: the
+// on all nine (ASA 1-4 and the PETG block on a cold bed lift; ASA run 5's three thin bars, the PETG wall plate,
+// the PLA bar and plate and the helmet back stay down). Piece by piece it is 13 of 17: the
 // ASA bars (8 mm tall) lifted in all four runs, but WarpSim lifts them only in run 4 and puts run 1's lift
 // on the block instead. Parts lower than one build step (12.5 mm) don't get the layer-on-layer pull that
 // lifts the taller ones.
@@ -35,7 +35,7 @@ const FIL: Record<string, string> = { ASA: 'Bambu ASA @BBL H2D 0.4 nozzle', PLA:
 
 /** What was seen during the print: 'lift' = paper went under an end, 'down' = it didn't. */
 type Seen = 'lift' | 'down';
-interface Piece { name: string; front: boolean; seen: Seen; note?: string }
+interface Piece { name: string; front: boolean; seen: Seen; note?: string; ys?: [number, number] }
 interface Case { id: string; mat: string; mesh: () => MeshData | null; split: number; pieces: Piece[]; set?: (s: SimSettings) => void }
 
 const asa = (n: number, room: number, bed: number, heater: boolean, barSeen: Seen, blockSeen: Seen, note = ''): Case => ({
@@ -51,6 +51,13 @@ export const CASES: Case[] = [
   asa(2, 26.1, 100, false, 'lift', 'lift'),
   asa(3, 25.6, 90, false, 'lift', 'lift'),
   asa(4, 25.6, 85, false, 'lift', 'lift'),
+  // run 5 (asa-thin-h2d): three 200 x 20 mm bars alone at run 1's settings, chamber 65 °C throughout; none lifted.
+  // Room not logged: run 1's 24.2 °C.
+  { id: 'ASA5', mat: 'ASA', split: 0,
+    mesh: () => boxes([[-100, -90, 0, 100, -70, 4], ...bar(0), [-100, 70, 0, 100, 90, 8]]),
+    pieces: [{ name: 'flat4', front: true, seen: 'down', ys: [-95, -65] }, { name: 'ribbed8', front: true, seen: 'down', ys: [-15, 15] },
+      { name: 'flat8', front: false, seen: 'down', ys: [65, 95] }],
+    set: (s) => { s.temps.room = 24.2; s.temps.bed = 100; } },
   { id: 'PETGwall', mat: 'PETG', split: 0, mesh: () => boxes([[-75, 35, 0, 75, 55, 30], [-75, -47.5, 0, 75, -42.5, 30]]),
     pieces: [{ name: 'wall 5 mm', front: true, seen: 'down' }, { name: 'block', front: false, seen: 'down' }],
     set: (s) => { s.temps.room = 27; } },
@@ -69,14 +76,14 @@ export const CASES: Case[] = [
 let placedBack: () => MeshData = () => { throw new Error('not loaded'); };
 
 /** Per piece: the most any bottom node rose on the bed, and the share of its bottom that let go. */
-function pieceLift(r: SimResult, front: boolean, split: number) {
+function pieceLift(r: SimResult, p: Piece, split: number) {
   const { nx, ny, dx, origin } = r.grid;
   const NX = nx + 1, NY = ny + 1;
   let lift = 0, n = 0, off = 0, use: number[] = [];
   r.nodes.forEach((g, i) => {
     if (!r.bedState[i]) return;
     const y = origin[1] + (Math.floor(g / NX) % NY) * dx;
-    if ((y < split) !== front) return;
+    if (p.ys ? y < p.ys[0] || y > p.ys[1] : (y < split) !== p.front) return;
     n++;
     if (r.bedState[i] === 2) off++;
     else use.push(r.adhesionUse[i]);
@@ -112,7 +119,7 @@ async function main(id: string) {
   const m = r.metrics, f = (v: number) => +v.toFixed(3);
   console.log(JSON.stringify({
     id, mat: c.mat, peelRisk: f(m.peelRisk), runaway: m.runaway, lift: f(m.maxLiftOnBed), letGo: f(m.detachedFraction), offBed: m.offBed, chamber: f(m.chamberTemp), flat: f(m.flatnessAfter),
-    pieces: c.pieces.map((p) => { const l = pieceLift(r, p.front, c.split); return { name: p.name, seen: p.seen, note: p.note, lift: f(l.lift), letGo: f(l.letGo), use: f(l.use) }; }),
+    pieces: c.pieces.map((p) => { const l = pieceLift(r, p, c.split); return { name: p.name, seen: p.seen, note: p.note, lift: f(l.lift), letGo: f(l.letGo), use: f(l.use) }; }),
   }));
 }
 main(process.argv[2]);
