@@ -10,7 +10,7 @@ import { centreOnPlate, orientObject, placement, plateMesh, plateOrigin, relayou
 import { HOLDS_BELOW, liftKind, pieceKind, type LiftKind } from './sim/lift';
 import { SAMPLES } from './io/samples';
 import { MAX_DX } from './sim/voxelize';
-import { defaultParams, glueNotForPlate, optimize, removalAdvice, removalTemps, sensitivity, setParam, type OptContext } from './sim/optimize';
+import { defaultOn, defaultParams, glueNotForPlate, optimize, removalAdvice, removalTemps, sensitivity, setParam, type OptContext } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, RemovalAdvice, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
@@ -126,7 +126,7 @@ function rebuildSettings() {
   if (keepRes) st.settings.resolution = keepRes;
   if (keepRoom !== undefined) st.settings.temps.room = keepRoom;
   if (keepCal) st.settings.calib = keepCal;
-  st.paramsOn = new Set(defaultParams(st.settings).map((p) => p.key));
+  st.paramsOn = defaultOn(st.settings);
   markStale();
 }
 function markStale() {
@@ -705,7 +705,7 @@ function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
   if (imp.plate) st.plate = imp.plate;
   rebuildSettings();
   imp.apply(st.settings);
-  st.paramsOn = new Set(defaultParams(st.settings).map((p) => p.key));
+  st.paramsOn = defaultOn(st.settings);
   st.notes.push(`Imported from Bambu Studio: ${imp.summary.slice(0, 14).join(', ')}${imp.summary.length > 14 ? '…' : ''}`);
   updateBed();
   if (announce) { renderSidebar(); markStale(); }
@@ -1450,9 +1450,10 @@ function renderTabs() {
 
 const UNITS: Record<string, string> = { bedTemp: ' °C', chamberTarget: ' °C', fanMin: '%', fanMax: '%', auxFan: '%', exhaustFan: '%', chamberAutoTemp: ' °C', closeFanFirstLayers: '', brimWidth: ' mm', infill: '%', doorOpen: 'bool', glue: 'bool' };
 
+const PART_FAN_TIP = 'Off unless you tick it: less part fan can leave overhangs, bridges and small features drooping or rough. Tick it for a part without them.';
 function paramPicker(title: string) {
   const d = document.createElement('div');
-  d.innerHTML = `<div class="note" style="margin-bottom:4px">${title}</div><div class="file-row" style="gap:12px;margin-bottom:8px">${defaultParams(st.settings).map((p) => `<label class="muted"><input type="checkbox" data-k="${p.key}" ${st.paramsOn.has(p.key) ? 'checked' : ''}> ${p.label}</label>`).join('')}</div>`;
+  d.innerHTML = `<div class="note" style="margin-bottom:4px">${title}</div><div class="file-row" style="gap:12px;margin-bottom:8px">${defaultParams(st.settings).map((p) => `<label class="muted"><input type="checkbox" data-k="${p.key}" ${st.paramsOn.has(p.key) ? 'checked' : ''}> ${p.offByDefault ? `<span title="${PART_FAN_TIP}">${p.label}</span>` : p.label}</label>`).join('')}</div>`;
   d.querySelectorAll('input').forEach((i) => { (i as HTMLInputElement).onchange = () => { const k = (i as HTMLInputElement).dataset.k as ParamKey; if ((i as HTMLInputElement).checked) st.paramsOn.add(k); else st.paramsOn.delete(k); }; });
   return d;
 }

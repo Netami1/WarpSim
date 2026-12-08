@@ -42,6 +42,9 @@ export function setParam(s: SimSettings, key: ParamKey, v: number) {
 /** Plates the maker says not to use glue stick on. */
 export const glueNotForPlate = (plate: SimSettings['bed']['plate']) => plate === 'supertack';
 
+/** The keys Sensitivity and Optimize start with ticked. */
+export const defaultOn = (s: SimSettings) => new Set(defaultParams(s).filter((p) => !p.offByDefault).map((p) => p.key));
+
 /** Parameters that make sense for this printer/material, with bounds. */
 export function defaultParams(s: SimSettings): ParamSpec[] {
   const m = s.material, p = s.printer;
@@ -50,9 +53,11 @@ export function defaultParams(s: SimSettings): ParamSpec[] {
   const out: ParamSpec[] = [
     // the material's range, but never past what this printer's bed can reach or the plate takes
     { key: 'bedTemp', label: 'Bed temperature (°C)', min: Math.min(m.bedRange[0], bedMax), max: bedMax, step: 5 },
-    { key: 'fanMin', label: 'Part fan min (%)', min: 0, max: 100, step: 10 },
+    // The part fan is what prints overhangs, bridges and small features cleanly, so less of it trades print
+    // quality for warp: Sensitivity and Optimize leave it alone unless the user ticks it.
+    { key: 'fanMin', label: 'Part fan min (%)', min: 0, max: 100, step: 10, offByDefault: true },
     // keep some part cooling for overhangs and bridges: never below 30% (or the profile's own max if lower)
-    { key: 'fanMax', label: 'Part fan max (%)', min: Math.min(30, s.cooling.fanMax), max: 100, step: 10 },
+    { key: 'fanMax', label: 'Part fan max (%)', min: Math.min(30, s.cooling.fanMax), max: 100, step: 10, offByDefault: true },
     { key: 'closeFanFirstLayers', label: 'No fan first layers', min: 0, max: 10, step: 1, integer: true },
     { key: 'brimWidth', label: 'Brim width (mm)', min: 0, max: 15, step: 1 },
   ];

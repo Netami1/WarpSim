@@ -165,6 +165,8 @@ helmet shell and an open tray ranked the same as at 16 slices, scores within 1.5
 pool of workers, one per CPU core up to 8, a search round at a time; a 97 mm helmet shell optimises in
 about 3½ minutes on an 8-core desktop, a 3DBenchy in about 2. A brim costs the search 0.05 of score
 per mm (it takes cleaning off and can mark the edge), so it suggests one only as wide as it pays for.
+The part fan's min and max speeds are listed but start unticked: less part fan can leave overhangs,
+bridges and small features drooping or rough, so the search only trades them for warp if you tick them.
 
 ## Calibration status: read this
 

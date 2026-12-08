@@ -312,6 +312,8 @@ export interface ParamSpec {
   step: number;
   integer?: boolean;
   boolean?: boolean;
+  /** listed for Sensitivity and Optimize, but left unticked until the user ticks it */
+  offByDefault?: boolean;
 }
 
 export interface SensitivityEntry {
