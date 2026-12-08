@@ -64,3 +64,24 @@ centre 20 mm. Negative: the ends sit below the middle (an arch).
 All three arch ends down, as WarpSim said. flat4 is exact and ribbed8 within 0.07 mm, but the solid 8 mm
 bar bows almost twice what WarpSim gives: it has the thick bar too stiff, or too little bend locked in over
 its extra layers. The bars sat on the plate overnight before coming off, which if anything eases the bow.
+
+### Why flat8 comes out flatter in WarpSim
+
+The arch is creep: the bottom sits near 100 °C for the whole print and gives way under the cooler layers
+above it, so it comes off shorter than the top. With creep off all three bars come out nearly flat (+0.08
+to +0.18 mm). WarpSim's arch falls off with thickness faster than the real one does: flat8 / flat4 is 0.39 in
+WarpSim and 0.71 scanned, and the shape along the bar is the same, only smaller. None of the settings moves
+that ratio without breaking the earlier prints (scored with `calibration/joint-fit.ts`, which now includes
+run 5):
+
+| Change (all prints) | flat4 / ribbed8 / flat8 | rms, all 15 scanned pieces |
+|---|---|---|
+| none | -0.49 / -0.39 / -0.19 | 0.105 mm |
+| creep falls off faster with temperature (`creepDecadeK` 14, `creepScale` 0.1) | -0.46 / -0.46 / -0.33 | 0.136 mm (ASA 2-4 bars over by up to 0.20) |
+| softer infill core (2.5 %) | -0.54 / -0.41 / -0.20 | 0.105 mm |
+| more heat lost from the top (`hNatural` 18) | -0.59 / -0.44 / -0.25 | 0.121 mm |
+| bed grips through the cool-down (`coolGrip` 0.3) | -0.35 / -0.22 / +0.02 | |
+| finer grid, build steps of 6 or 3 mm, slower or faster relaxation | flat8 -0.14 to -0.19 | |
+
+So the model stays as it is. flat8 is the one piece it misses by more than 0.15 mm, and the miss is in how
+flat a part comes out, not whether it stays down.

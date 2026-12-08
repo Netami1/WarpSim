@@ -1,5 +1,5 @@
-// Scores WarpSim against every scanned calibration piece at once: the eight ASA pieces
-// (asa-bar-h2d/runs.md) and the four PLA/PETG pieces (pla-petg-h2d/runs.md), each modelled with the
+// Scores WarpSim against every scanned calibration piece at once: the eleven ASA pieces
+// (asa-bar-h2d/runs.md, and run 5's three bars in asa-thin-h2d/runs.md) and the four PLA/PETG pieces (pla-petg-h2d/runs.md), each modelled with the
 // layout and settings it printed with and measured the way its scan was: bottom face after removal,
 // levelled on its best-fit plane; a bar or block's outer 10 mm at each end minus its middle 20 mm; the
 // plate's four 10 mm corner squares minus a 20 mm circle in its middle. Run from the repo root:
@@ -38,12 +38,14 @@ const ASA = new WarpSession(boxes([...bar(-45), [-75, 35, 0, 75, 55, 30]]));
 // TOWER=30 adds a 10 x 10 mm tower that tall, well away from both pieces (a diagnostic: it makes the
 // print taller and longer without touching the pieces)
 const TOWER = process.env.TOWER ? Number(process.env.TOWER) : 0;
+// ASA run 5 (asa-thin-h2d): three 200 x 20 mm bars alone, flat 4 mm (y -80), ribbed 8 mm (y 0), flat 8 mm (y +80)
+const THIN = new WarpSession(boxes([[-100, -90, 0, 100, -70, 4], ...bar(0), [-100, 70, 0, 100, 90, 8]]));
 const PP = new WarpSession(boxes([...bar(-90), [-75, -30, 0, 75, 120, 3], ...(TOWER ? [[130, 100, 0, 140, 110, TOWER]] : [])]));
 
 type Kind = 'bar' | 'block' | 'plate';
 interface Run {
   id: string; mat: string; filament: string; sess: WarpSession; split: number;
-  pieces: { kind: Kind; front: boolean; scan: number }[];
+  pieces: { kind: Kind; front: boolean; scan: number; name?: string; ys?: [number, number] }[];
   set: (s: SimSettings) => void;
 }
 const asaRun = (n: number, room: number, bed: number, heater: boolean, barScan: number, blockScan: number): Run => ({
@@ -57,6 +59,10 @@ export const RUNS: Run[] = [
   asaRun(2, 26.1, 100, false, -0.83, 0.11),
   asaRun(3, 25.6, 90, false, -0.73, 0.37),
   asaRun(4, 25.6, 85, false, -0.52, 0.70),
+  { id: 'ASA5', mat: 'ASA', filament: 'Bambu ASA @BBL H2D 0.4 nozzle', sess: THIN, split: 0,
+    pieces: [{ kind: 'bar', name: 'flat4', front: true, ys: [-95, -65], scan: -0.49 }, { kind: 'bar', name: 'ribbed8', front: true, ys: [-15, 15], scan: -0.32 },
+      { kind: 'bar', name: 'flat8', front: false, ys: [65, 95], scan: -0.35 }],
+    set: (s) => { s.temps.room = 27; s.temps.bed = 100; } },
   { id: 'PLA1', mat: 'PLA', filament: 'Bambu PLA Basic @BBL H2D', sess: PP, split: -22.5,
     pieces: [{ kind: 'bar', front: true, scan: -0.33 }, { kind: 'plate', front: false, scan: -0.15 }],
     set: (s) => { s.temps.room = 25.6; } },
@@ -87,14 +93,14 @@ function settings(run: Run): SimSettings {
 }
 
 /** One piece's bottom after removal, levelled; ends (or corners) minus middle. */
-function measure(r: SimResult, front: boolean, split: number, kind: Kind) {
+function measure(r: SimResult, front: boolean, split: number, kind: Kind, ys?: [number, number]) {
   const { nx, ny, dx, origin } = r.grid;
   const NX = nx + 1, NY = ny + 1;
   const pts: { x: number; y: number; after: number }[] = [];
   r.nodes.forEach((g, i) => {
     if (Math.floor(g / (NX * NY)) !== 0) return;
     const x = origin[0] + (g % NX) * dx, y = origin[1] + (Math.floor(g / NX) % NY) * dx;
-    if ((y < split) !== front) return;
+    if (ys ? y < ys[0] || y > ys[1] : (y < split) !== front) return;
     pts.push({ x, y, after: r.dispAfter[3 * i + 2] });
   });
   const n = pts.length;
@@ -119,11 +125,11 @@ function measure(r: SimResult, front: boolean, split: number, kind: Kind) {
   return mean(end) - mean(mid);
 }
 
-const rows: { id: string; mat: string; kind: Kind; model: number; scan: number; chamber: number; minutes: number; coolMin: number }[] = [];
+const rows: { id: string; mat: string; kind: string; model: number; scan: number; chamber: number; minutes: number; coolMin: number }[] = [];
 for (const run of RUNS) {
   if (ONLY && !ONLY.includes(run.id)) continue;
   const r = run.sess.run(settings(run), undefined, true);
-  for (const p of run.pieces) rows.push({ id: SWAP[run.id] ? `${run.id} as ${SWAP[run.id]}` : run.id, mat: run.mat, kind: p.kind, model: measure(r, p.front, run.split, p.kind), scan: p.scan, chamber: r.metrics.chamberTemp, minutes: r.metrics.printTime / 60, coolMin: r.metrics.coolTime / 60 });
+  for (const p of run.pieces) rows.push({ id: SWAP[run.id] ? `${run.id} as ${SWAP[run.id]}` : run.id, mat: run.mat, kind: p.name ?? p.kind, model: measure(r, p.front, run.split, p.kind, p.ys), scan: p.scan, chamber: r.metrics.chamberTemp, minutes: r.metrics.printTime / 60, coolMin: r.metrics.coolTime / 60 });
 }
 const rms = (f: (r: (typeof rows)[number]) => boolean) => {
   const sel = rows.filter(f);
