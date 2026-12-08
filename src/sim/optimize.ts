@@ -42,9 +42,10 @@ export function setParam(s: SimSettings, key: ParamKey, v: number) {
 /** Parameters that make sense for this printer/material, with bounds. */
 export function defaultParams(s: SimSettings): ParamSpec[] {
   const m = s.material, p = s.printer;
-  const bedMax = Math.min(m.bedRange[1], p.bedMax ?? Infinity);
+  const plateMax = s.bed.maxTemp && s.bed.maxTemp > 0 ? s.bed.maxTemp : Infinity;
+  const bedMax = Math.min(m.bedRange[1], p.bedMax ?? Infinity, plateMax);
   const out: ParamSpec[] = [
-    // the material's range, but never past what this printer's bed can reach
+    // the material's range, but never past what this printer's bed can reach or the plate takes
     { key: 'bedTemp', label: 'Bed temperature (°C)', min: Math.min(m.bedRange[0], bedMax), max: bedMax, step: 5 },
     { key: 'fanMin', label: 'Part fan min (%)', min: 0, max: 100, step: 10 },
     // keep some part cooling for overhangs and bridges: never below 30% (or the profile's own max if lower)
@@ -112,6 +113,15 @@ async function evaluateAll(ctx: OptContext, base: SimSettings, list: Partial<Rec
  */
 export const BRIM_COST_PER_MM = 0.05;
 
+/**
+ * Nor is a hotter bed: the bottom runs closer to the plastic's softening point (elephant's foot, PETG
+ * fusing to a coated plate), and the part comes off more arched (goose plate 2 in PETG: 0.13 mm flat at
+ * 60 °C, 0.36 mm at 85 °C). The search adds this much to the score per °C it raises the bed above the
+ * current setting, so it raises it only while each degree takes at least 1% off the peel risk (the score
+ * counts peel risk twice). Lowering the bed costs nothing.
+ */
+export const BED_COST_PER_C = 0.02;
+
 /** Progress: the fraction done, and a line saying what is running ("12 of 21 simulations done"). */
 export type OptProgress = (f: number, status: string) => void;
 
@@ -153,8 +163,9 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   report();
   const run = (list: Vals[]) => evaluateAll(ctx, base, list, () => { evals++; report(); });
   let bestV: Vals = { ...baseValues };
-  // what the search minimises: the score plus what the brim costs
-  const cost = (m: Metrics, v: Vals) => m.score + BRIM_COST_PER_MM * (v.brimWidth ?? 0);
+  // what the search minimises: the score plus what the brim and a hotter bed cost
+  const bed0 = baseValues.bedTemp ?? base.temps.bed;
+  const cost = (m: Metrics, v: Vals) => m.score + BRIM_COST_PER_MM * (v.brimWidth ?? 0) + BED_COST_PER_C * Math.max(0, (v.bedTemp ?? bed0) - bed0);
   // the current settings are scored in the first round's batch, alongside the first moves
   let baseline: Metrics | null = null;
   let best = { score: Infinity } as Metrics;

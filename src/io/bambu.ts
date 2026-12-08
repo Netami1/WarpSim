@@ -175,7 +175,7 @@ export function buildSettings(printerId: string, filamentName: string, processNa
       chamberTarget,
       room: 25,
     },
-    bed: { plate, glue: false },
+    bed: { plate, glue: false, maxTemp: 0 },
     calib: { ...DEFAULT_CALIBRATION },
     // fast fits the scanned test prints as well as normal does (rms 0.107 vs 0.106 mm) in a third of the time
     resolution: 'fast',

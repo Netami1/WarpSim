@@ -25,6 +25,8 @@ interface State {
   filamentName: string;
   processName: string;
   plate: PlateType;
+  /** the hottest bed the user's plate takes, °C (0 = no limit of its own); kept with the plate choice */
+  plateMax: number;
   settings: SimSettings;
   /** what gets simulated: the selected plate's parts, in plate coordinates */
   mesh: MeshData | null;
@@ -67,13 +69,14 @@ interface State {
 
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
 const SEL_KEY = 'warpsim.selection';
-type Selection = Pick<State, 'printerId' | 'filamentName' | 'processName' | 'plate'>;
+type Selection = Pick<State, 'printerId' | 'filamentName' | 'processName' | 'plate'> & { plateMax?: number };
 const savedSel = (() => { try { return JSON.parse(localStorage.getItem(SEL_KEY) ?? 'null') as Selection | null; } catch { return null; } })();
 const st: State = {
   printerId: defPrinter.id,
   filamentName: 'Bambu ABS @BBL X1C',
   processName: defPrinter.defaultProcess,
   plate: 'textured_pei',
+  plateMax: 0,
   settings: null as unknown as SimSettings,
   mesh: null, objects: [], plates: 1, plateSel: 0, selId: null, faceMode: false, orientMsg: '', modelName: '', notes: [],
   result: null, simRemoval: null, stale: false, sens: null, opt: null, optState: 'new',
@@ -97,6 +100,7 @@ function restoreSelection(sel: Selection) {
   st.filamentName = sel.filamentName;
   st.processName = sel.processName;
   if (PLATES.some((p) => p.id === sel.plate)) st.plate = sel.plate;
+  if (typeof sel.plateMax === 'number' && sel.plateMax >= 0) st.plateMax = sel.plateMax;
 }
 /** Makes sure the printer / filament / process exist and fit together. */
 function validateSelection() {
@@ -107,7 +111,7 @@ function validateSelection() {
   if (!procs.some((x) => x.name === st.processName)) st.processName = (procs.find((x) => x.name === p.defaultProcess) ?? procs[0]).name;
 }
 function saveSelection() {
-  try { localStorage.setItem(SEL_KEY, JSON.stringify({ printerId: st.printerId, filamentName: st.filamentName, processName: st.processName, plate: st.plate })); } catch { /* private mode */ }
+  try { localStorage.setItem(SEL_KEY, JSON.stringify({ printerId: st.printerId, filamentName: st.filamentName, processName: st.processName, plate: st.plate, plateMax: st.plateMax })); } catch { /* private mode */ }
 }
 
 function rebuildSettings() {
@@ -115,6 +119,7 @@ function rebuildSettings() {
   const keepRoom = st.settings?.temps.room;
   const keepCal = st.settings?.calib;
   st.settings = buildSettings(st.printerId, st.filamentName, st.processName, st.plate);
+  st.settings.bed.maxTemp = st.plateMax;
   chamberBeforeOpen = null;
   saveSelection();
   if (keepRes) st.settings.resolution = keepRes;
@@ -1052,6 +1057,7 @@ function bedLimitNote() {
   const want = f ? plateTemp(f, st.plate) : undefined;
   const note = printerLimits(findPrinter(st.printerId)?.model).note;
   if (want !== undefined && want > max) return ` The filament profile asks for ${want} °C on this plate; this printer's bed tops out at ${max} °C${note ? ` (${note})` : ''}.`;
+  if (s.bed.maxTemp && s.temps.bed > s.bed.maxTemp) return ` That's above the plate's maximum (${s.bed.maxTemp} °C).`;
   if (s.temps.bed >= max) return ` That's this printer's maximum${note ? ` (${note})` : ''}.`;
   return '';
 }
@@ -1120,6 +1126,11 @@ function renderSidebar() {
       hint: plateHint(),
     },
     { label: 'Glue stick', kind: 'check', get: () => s.bed.glue, set: (v: boolean) => { s.bed.glue = v; } },
+    {
+      label: 'Plate max (°C, 0 = no limit)', kind: 'number', min: 0, max: s.printer.bedMax ?? 130, step: 5, rebuild: true,
+      get: () => st.plateMax, set: (v) => { st.plateMax = Math.max(0, v); s.bed.maxTemp = st.plateMax; saveSelection(); },
+      hint: 'The hottest bed your plate takes, if it is lower than the filament’s range (a third-party plate, say: BIQU CryoGrip Frostbite lists 50-70 °C for PETG). Optimize never goes past it, and it raises the bed only while each degree takes at least 1% off the peel risk.',
+    },
   ], true, localPresetsHtml()));
   wireLocalPresets();
 

@@ -108,6 +108,8 @@ export interface TempSettings {
 export interface BedSettings {
   plate: PlateType;
   glue: boolean;
+  /** the hottest bed this plate takes, °C, when lower than the filament's range (0 = no limit of its own): the optimizer never goes past it */
+  maxTemp?: number;
 }
 
 /** Tunable model constants; exposed in the UI so the model can be calibrated against real prints. */
