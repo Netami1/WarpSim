@@ -88,6 +88,14 @@ const st: State = {
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
+/**
+ * What each run last ran on (the part on the plate and its settings), so a button rests while nothing has
+ * changed since: running it again would give the same answer. `applied` is the optimizer's suggestion once
+ * applied, so Optimize rests on it too. (Up here: settings are built, and the buttons asked, before the rest loads.)
+ */
+const lastRun = { sim: '', sens: '', opt: '', applied: '' };
+const meshIds = new WeakMap<object, number>();
+let meshSeq = 0, runButtonsReady = false;
 /** set once the viewer exists: settings change before it does, at start-up */
 let viewerReady = false;
 if (savedSel) restoreSelection(savedSel);
@@ -134,6 +142,7 @@ function markStale() {
   st.stale = !!st.result;
   st.sens = st.sens ? st.sens : null;
   renderMetrics();
+  updateRunButtons();
 }
 
 // ------------------------------------------------------------------ viewer
@@ -405,9 +414,48 @@ function hideProgress() {
   $('progress').hidden = true;
   if (progressTimer) { clearInterval(progressTimer); progressTimer = 0; }
 }
+// ------------------------------------------------------------------ run buttons
+
+const meshId = () => {
+  if (!st.mesh) return 0;
+  let i = meshIds.get(st.mesh);
+  if (!i) meshIds.set(st.mesh, (i = ++meshSeq));
+  return i;
+};
+const simKey = () => `${meshId()}|${JSON.stringify(st.settings)}`;
+/** Sensitivity and Optimize run at their own resolution, over the ticked settings. */
+const searchKey = () => `${meshId()}|${JSON.stringify(optSettings(st.settings))}|${[...st.paramsOn].sort().join()}`;
+
+/**
+ * Simulate is the filled button until its result is up to date; then Optimize is, as the next step.
+ * A button whose last run still holds is disabled and says so.
+ */
+function updateRunButtons() {
+  if (!runButtonsReady) return;
+  const sim = $('btn-sim') as HTMLButtonElement, sens = $('btn-sens') as HTMLButtonElement, opt = $('btn-opt') as HTMLButtonElement;
+  const sk = searchKey();
+  const simDone = !!st.result && lastRun.sim === simKey();
+  const sensDone = !!st.sens && lastRun.sens === sk;
+  const optApplied = lastRun.applied === sk;
+  const optDone = (!!st.opt && lastRun.opt === sk) || optApplied;
+  const off = st.busy || !st.mesh;
+  sim.disabled = off || simDone;
+  sens.disabled = off || sensDone;
+  opt.disabled = off || optDone;
+  sim.classList.toggle('primary', !simDone);
+  opt.classList.toggle('primary', simDone && !optDone);
+  sim.classList.toggle('done', simDone);
+  sens.classList.toggle('done', sensDone);
+  opt.classList.toggle('done', optDone);
+  const noModel = 'Load a model or pick a sample part first';
+  sim.title = !st.mesh ? noModel : simDone ? 'Up to date: nothing has changed since the last simulation' : 'Simulate the print with these settings: where it lifts on the bed, and how it distorts after removal';
+  sens.title = !st.mesh ? noModel : sensDone ? 'Up to date: the Sensitivity tab has the sweep for these settings' : 'Try each ticked setting at both ends of its range, to see which ones change warping the most for this part';
+  opt.title = !st.mesh ? noModel : optApplied ? 'These are the optimizer’s suggested settings' : optDone ? 'Up to date: the Optimizer tab has the search for these settings' : 'Search the ticked settings for the least warping';
+}
+
 function setBusy(b: boolean) {
   st.busy = b;
-  for (const id of ['btn-sim', 'btn-sens', 'btn-opt']) ($(id) as HTMLButtonElement).disabled = b || !st.mesh;
+  updateRunButtons();
   viewer.setBusy(b);
   if (!b) hideProgress();
 }
@@ -420,6 +468,7 @@ async function simulate() {
   setBusy(true);
   showProgress('Starting', 0);
   st.simRemoval = null;
+  const key = simKey();
   // When to take it off: a second run beside the main one, in the pool, trying each bed temperature
   // at removal. The main result keeps the calibration's removal temperature.
   const settings = st.settings, temps = removalTemps(settings);
@@ -434,6 +483,7 @@ async function simulate() {
     if (m.type !== 'simulate') return;
     st.result = m.result;
     st.stale = false;
+    lastRun.sim = key;
     viewer.setResult(m.result, st.mesh);
     if (viewer.mode === 'model') viewer.mode = 'onbed';
     viewer.refresh();
@@ -456,12 +506,13 @@ function activeParams(): ParamSpec[] {
 async function runSensitivity() {
   if (!st.mesh || st.busy) return;
   setBusy(true);
-  const params = activeParams();
+  const params = activeParams(), key = searchKey();
   const sensNote = `Tries each setting at both ends of its range, ${POOL_SIZE > 1 ? `${POOL_SIZE} simulations at a time` : 'one simulation at a time'}: up to a minute or two for a large part.`;
   showProgress('Sensitivity sweep', 0, true, { detail: 'Starting', note: sensNote });
   try {
     const m = await sensitivity(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), params, (f, detail) => showProgress('Sensitivity sweep', f, true, { detail, note: sensNote }));
     st.sens = { baseline: m.baseline, entries: m.entries };
+    lastRun.sens = key;
     st.tab = 'sens';
     renderTabs();
   } catch (e) {
@@ -472,11 +523,13 @@ async function runSensitivity() {
 async function runOptimize() {
   if (!st.mesh || st.busy) return;
   setBusy(true);
+  const key = searchKey();
   const optNote = 'This takes a few minutes. Large or tall parts take longest; you can keep using your computer meanwhile.';
   showProgress('Optimising', 0, true, { detail: 'Starting', note: optNote });
   try {
     st.opt = await optimize(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), activeParams(), OPT_MAX_EVALS, (f, detail) => showProgress('Optimising', f, true, { detail, note: optNote }));
     st.optState = 'new';
+    lastRun.opt = key;
     showTab('opt');
     renderOptBanner();
   } catch (e) {
@@ -486,6 +539,7 @@ async function runOptimize() {
 $('btn-sim').onclick = simulate;
 $('btn-sens').onclick = runSensitivity;
 $('btn-opt').onclick = runOptimize;
+runButtonsReady = true;
 // Start over as if just opened: forget the saved printer / filament / process / plate and preset
 // source, then reload. (The copy of the slicer's presets stays cached; it is data, not a setting.)
 $('btn-reset').onclick = () => {
@@ -559,6 +613,7 @@ function sceneChanged(reframe = false) {
   viewer.select(st.selId);
   st.mesh = plateMesh(st.objects, st.plateSel, layout());
   st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
+  updateRunButtons();
   renderOptBanner();
   viewer.mode = 'model';
   viewer.setResult(null);
@@ -1454,7 +1509,7 @@ const PART_FAN_TIP = 'Off unless you tick it: less part fan can leave overhangs,
 function paramPicker(title: string) {
   const d = document.createElement('div');
   d.innerHTML = `<div class="note" style="margin-bottom:4px">${title}</div><div class="file-row" style="gap:12px;margin-bottom:8px">${defaultParams(st.settings).map((p) => `<label class="muted"><input type="checkbox" data-k="${p.key}" ${st.paramsOn.has(p.key) ? 'checked' : ''}> ${p.offByDefault ? `<span title="${PART_FAN_TIP}">${p.label}</span>` : p.label}</label>`).join('')}</div>`;
-  d.querySelectorAll('input').forEach((i) => { (i as HTMLInputElement).onchange = () => { const k = (i as HTMLInputElement).dataset.k as ParamKey; if ((i as HTMLInputElement).checked) st.paramsOn.add(k); else st.paramsOn.delete(k); }; });
+  d.querySelectorAll('input').forEach((i) => { (i as HTMLInputElement).onchange = () => { const k = (i as HTMLInputElement).dataset.k as ParamKey; if ((i as HTMLInputElement).checked) st.paramsOn.add(k); else st.paramsOn.delete(k); updateRunButtons(); }; });
   return d;
 }
 
@@ -1476,6 +1531,7 @@ function applyOpt(o: OptimizeResult) {
   // only what the suggestion changes: an unchanged auto brim stays auto
   for (const [k, v] of Object.entries(o.values)) if (v !== o.baseValues[k as ParamKey]) setParam(st.settings, k as ParamKey, v!);
   st.optState = 'applied';
+  lastRun.applied = searchKey();
   renderOptBanner();
   renderSidebar();
   markStale();

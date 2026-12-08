@@ -62,7 +62,19 @@ input[type='range'] { padding: 0; }
 .brand .tag { font-weight: 400; color: var(--text-secondary); font-size: 12px; margin-left: 6px; }
 .brand .tag a { color: inherit; }
 .brand .tag a:hover { color: var(--text-primary); }
-.actions { display: flex; gap: 8px; }
+.actions { display: flex; gap: 8px; align-items: center; }
+/* Simulate, then Optimize: the next step is the filled button (updateRunButtons in main.ts) */
+.actions button { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
+.actions .ico { width: 14px; height: 14px; fill: currentColor; }
+.actions .run-opt:not(.primary) { color: var(--accent); border-color: var(--accent); }
+.actions .run-opt.primary .ico { animation: opt-glint 2.4s ease-in-out infinite; }
+@keyframes opt-glint { 0%, 70%, 100% { transform: scale(1) rotate(0); } 85% { transform: scale(1.25) rotate(45deg); } }
+@media (prefers-reduced-motion: reduce) { .actions .run-opt.primary .ico { animation: none; } }
+.actions .run-sens { background: none; border-color: transparent; color: var(--text-secondary); font-weight: 400; }
+.actions .run-sens:hover:not(:disabled) { color: var(--text-primary); }
+/* up to date: rests, with a tick, until something changes */
+.actions button.done { opacity: 0.55; }
+.actions button.done::after { content: '✓'; font-size: 0.85em; }
 .topbar .reset { margin-left: auto; }
 /* busy overlay: centred in the viewport while simulating or reading files */
 .busy { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 5;
