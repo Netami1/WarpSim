@@ -75,6 +75,12 @@ def bar_piece(run):
     return tris + bars.bar_markers()
 
 
+def differs(kind: str, name: str, changes: dict):
+    """The changed keys whose values differ from the system preset, as Bambu Studio lists them."""
+    base = asa.resolve(name, asa.load_presets(kind))
+    return ";".join(sorted(k for k, v in changes.items() if base.get(k) != v))
+
+
 def nozzle_temps(work: Path):
     """The nozzle temperatures the sliced G-code sets (slice_check reads the bed and chamber)."""
     with zipfile.ZipFile(work / "sliced.3mf") as z:
@@ -119,8 +125,14 @@ def main():
         if info.get("return_code") != 0 or not produced.exists():
             sys.exit(f"{tag}: Bambu Studio CLI failed: {info}")
         produced.replace(target)
-        # Without the nozzle count per extruder the H2D project loads but will not slice.
-        asa.patch_project(target, {"extruder_nozzle_stats": ["Standard#1", "Standard#1"]})
+        # Without the nozzle count per extruder the H2D project loads but will not slice. And list what differs
+        # from the system presets, as Bambu Studio does when it saves a project: the CLI leaves the list empty,
+        # and then Bambu Studio, opening the file, loads the system presets of the same names over these values.
+        asa.patch_project(target, {
+            "extruder_nozzle_stats": ["Standard#1", "Standard#1"],
+            "different_settings_to_system": [differs("process", PROCESS, PROCESS_CHANGES), differs("filament", filament, changes), ""],
+            "inherits_group": ["", "", ""],
+        })
         asa.name_objects(target)  # also blanks DesignerUserId
         sl = work / (tag + "_slice")
         checked = asa.slice_check(target, sl)
