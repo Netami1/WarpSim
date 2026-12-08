@@ -44,3 +44,23 @@ Do it the way the ASA set was done (`../asa-bar-h2d/README.md`, "Doing each run 
 3. Let the bed cool to below 40 °C with the door closed, then flex the plate to take the bars off. Note any
    that came off by itself.
 4. Scan each bar, bed face included.
+
+## What happened
+
+Room about 27 °C, chamber 65 °C the whole print. No bar was seen to lift, and all three
+took medium-light force to take off the plate the next morning (ribbed8 the easiest). WarpSim's "holds" was
+right for all three, so ASA run 1's bar lifted because of the block beside it, not because thin parts lift.
+
+Each bar was scanned bed face up only (bed face and sides, no top), levelled on its bed face and turned
+square to one side; heights on a 5 mm grid 2.5 mm in from the edges. Ends are the outer 10 mm, middle the
+centre 20 mm. Negative: the ends sit below the middle (an arch).
+
+| Bar | Ends minus middle (scan) | The two ends | Flatness | WarpSim (on the plate, room 27 °C) |
+|---|---|---|---|---|
+| flat4 | -0.49 mm | -0.50 / -0.47 | 0.57 mm | -0.49 mm |
+| ribbed8 | -0.32 mm | -0.30 / -0.35 | 0.44 mm | -0.39 mm |
+| flat8 | -0.35 mm | -0.34 / -0.35 | 0.40 mm | -0.19 mm |
+
+All three arch ends down, as WarpSim said. flat4 is exact and ribbed8 within 0.07 mm, but the solid 8 mm
+bar bows almost twice what WarpSim gives: it has the thick bar too stiff, or too little bend locked in over
+its extra layers. The bars sat on the plate overnight before coming off, which if anything eases the bow.
