@@ -1,0 +1,46 @@
+# ASA thin bars (H2D), run 5
+
+Does WarpSim's "stays down" hold for thin ASA parts? In ASA run 1 (`../asa-bar-h2d`, chamber heater 65 °C, bed
+100 °C) the 8 mm ribbed bar lifted at its ends, paper under them, while WarpSim had it holding (peel load 0.57).
+It sat beside a 30 mm block, which kept it on the plate for another hour. Every thin ASA part printed so far
+lifted, so nothing has tested whether WarpSim's "holds" can be trusted for thin parts, and finer build steps
+or a finer grid don't make the run 1 bar lift in the model either.
+
+This plate repeats run 1's settings with three low bars and nothing tall, and WarpSim has every bar holding:
+
+| Bar (front to back) | Size | On the plate: lift / let go / peel load | Ends minus middle after removal | On its own: the app says |
+|---|---|---|---|---|
+| flat4 | 200 x 20 x 4 mm | 0.00 mm / 0% / 0.56 | -0.51 mm (arched, ends down) | holds (peel 0.34) |
+| ribbed8 | 200 x 20 x 8 mm, run 1's bar | 0.00 mm / 0% / 0.56 | -0.40 mm | holds (0.60) |
+| flat8 | 200 x 20 x 8 mm | 0.00 mm / 0% / 0.45 | -0.19 mm | holds (0.27) |
+
+The whole plate: **holds** (peel risk 0.55), 69 min modelled (the slicer says 1 h 22 min), chamber 65 °C, a
+24.2 °C room. `node calibration/asa-thin-h2d/predict.mjs` reproduces this table (`ROOM=26` for another room).
+
+What it tells:
+- **A bar lifts on the bed:** WarpSim's "stays down" misses thin ASA parts, the error that matters most (a
+  part it calls fine that isn't). Which bar lifts, and how much, says what to fix.
+- **All three hold:** WarpSim is right for thin parts printed on their own, and run 1's bar lifted because the
+  block kept it on the plate. Then the open question is how WarpSim handles a part that waits for a taller one.
+- **Either way the scans** check the arch after removal, which WarpSim has at 0.2-0.5 mm, ends down (the ASA
+  bars so far came off arched 0.5-0.8 mm). A bottom arched that much isn't flat, even on a part that held.
+
+## The print
+
+`ASA_H2D_5_thin-bars_heater65_nobrim.3mf`: Bambu's own H2D, ASA and 0.20mm Standard system presets, the
+process the earlier plates printed with (5 bottom layers, 10% gyroid, Arachne walls), no brim, textured PEI.
+The ASA preset heats the chamber to 65 °C and the bed to 100 °C, as in run 1. Each bar carries the number 5
+near its +X end (on the plate's right) and scan markers on its top, raised 0.6 mm; nothing on the bed face or
+the sides. `python build.py` rebuilds it, with the reference shapes `bar_200x20x4.stl`, `bar_200x20x8.stl`
+(the ribbed bar's is `../asa-bar-h2d/ribbed_bar_200.stl`).
+
+## Doing the run
+
+Do it the way the ASA set was done (`../asa-bar-h2d/README.md`, "Doing each run the same way"):
+
+1. Start from room temperature, door closed, plate cleaned (dish soap and water, then dry). Note the room.
+2. At the end of the print, before touching anything: note the chamber temperature, then slide paper under
+   each end of each bar, and along each bar. Note which bar, which end, and how far the paper goes.
+3. Let the bed cool to below 40 °C with the door closed, then flex the plate to take the bars off. Note any
+   that came off by itself.
+4. Scan each bar, bed face included.
