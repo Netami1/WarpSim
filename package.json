@@ -3,7 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "license": "AGPL-3.0-or-later",
-  "repository": { "type": "git", "url": "https://github.com/Netami1/WarpSim.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Netami1/WarpSim.git"
+  },
   "homepage": "https://netami1.github.io/WarpSim/",
   "description": "Browser-native FDM warping simulator: thermal history + viscoelastic relaxation + voxel FEA with bed adhesion, driven by Bambu Lab profiles.",
   "type": "module",
@@ -19,7 +22,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
+    "@types/node": "^26.6.11",
     "@types/three": "^0.187.0",
     "typescript": "^5.9.3",
     "vite": "^6.4.6",
