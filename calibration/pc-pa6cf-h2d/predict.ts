@@ -21,8 +21,8 @@ function boxes(bs: number[][]): MeshData {
   }
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
 }
-// build.py's layout relative to the plate centre (175, 160): the bar at y 70, the block at y 205
-const BAR_Y = -90, BLOCK_Y = 45, SPLIT = (BAR_Y + BLOCK_Y) / 2;
+// build.py's layout relative to the plate centre (175, 160): the bar at y 140, the block at y 180
+const BAR_Y = -20, BLOCK_Y = 20, SPLIT = (BAR_Y + BLOCK_Y) / 2;
 const sess = new WarpSession(boxes([
   [-100, BAR_Y - 10, 0, 100, BAR_Y + 10, 4], [-100, BAR_Y - 2, 4, 100, BAR_Y + 2, 8], // ribbed bar 200 x 20 x 8
   [-75, BLOCK_Y - 10, 0, 75, BLOCK_Y + 10, 30], // block 150 x 20 x 30

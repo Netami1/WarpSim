@@ -42,8 +42,10 @@ blocks = load("petgwall_build", CAL / "petg-wall-h2d" / "build.py")  # the block
 MACHINE = asa.MACHINE
 PROCESS = asa.PROCESS
 PLATE = "Textured PEI Plate"
-BAR = bars.BAR  # centre (175, 70)
-BLOCK = blocks.BLOCK  # centre (175, 205)
+# Both near the plate's centre (175, 160), 20 mm apart, so the glue goes on one small patch: the bar in front
+# (y 130-150), the block behind (y 170-190). (The earlier plates had them 70-115 mm apart.)
+BAR = dict(bars.BAR, centre=(175.0, 140.0))
+BLOCK = dict(blocks.BLOCK, centre=(175.0, 180.0))
 
 # the process the earlier test plates printed with ("0.20mm Standard @BBL H2D - Copy"), minus supports
 PROCESS_CHANGES = {

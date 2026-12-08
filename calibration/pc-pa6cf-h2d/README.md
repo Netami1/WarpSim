@@ -4,8 +4,9 @@ The first engineering plastics in the calibration set. WarpSim's PC and PA model
 print has checked, above all how hard they grip the plate: PETG's grip had to go from 1.1 to 3.5 once its prints
 stayed down (`../verdict.ts`). These two plates test that, and the hot-chamber side of the model.
 
-Each plate carries the ASA set's two pieces (`../asa-bar-h2d`), in the same places, so the results line up with
-the ASA, PLA and PETG prints:
+Each plate carries the ASA set's two pieces (`../asa-bar-h2d`), so the results line up with the ASA, PLA and
+PETG prints. They sit near the plate's centre, 20 mm apart, so the glue goes on one small patch (the earlier
+plates had them 70-115 mm apart):
 
 - **Bar** (front): the ribbed bar, 200 × 20 mm, a 4 mm base with a 4 × 4 mm rib. The bed bond and the arch after
   removal.
@@ -34,8 +35,9 @@ with 5 bottom layers, 10% gyroid infill and Arachne walls.
 Before printing:
 - **Dry both spools.** Overture says under 75 °C for 7 hours for PC (longer makes it brittle); dry the PA6-CF as its
   spool label says. Wet nylon and PC print badly and stick worse, which would spoil the test.
-- **Glue**: one thin, even coat of the Bambu glue stick over both pieces' footprints (bar x 74–276, y 59–81 mm;
-  block x 100–250, y 194–216 mm), the same on both plates. Note anything different.
+- **Glue**: one thin, even coat of the Bambu glue stick over one patch covering both pieces, about x 70–280,
+  y 125–195 mm (the bar is at x 74–276, y 129–151; the block at x 100–250, y 169–191), the same on both plates.
+  Note anything different.
 - **PA6-CF needs a hardened nozzle** (the preset asks for HRC 40): check the extruder it prints with has one.
 
 During the print, as before: slide a sheet of paper at each end of each piece now and then, and note when (layer or
@@ -47,8 +49,8 @@ time) it first goes under, which end, and the room temperature. After: note the 
 
 | Run | Plate | Bar: peel / lift / let go | Block: peel / lift / let go | Distortion after removal |
 |---|---|---|---|---|
-| 1 PC | comes off the bed | 4.2 / 0.11 mm / 95% | 11.3 / 0.54 mm / 91% | 1.05 mm |
-| 2 PA6-CF | lifts | 2.9 / 0.36 mm / 83% | 7.1 / 0.24 mm / 87% | 0.33 mm |
+| 1 PC | comes off the bed | 4.2 / 0.14 mm / 88% | 11.3 / 0.53 mm / 91% | 1.04 mm |
+| 2 PA6-CF | lifts | 2.9 / 0.36 mm / 83% | 7.1 / 0.23 mm / 87% | 0.33 mm |
 
 Peel is the bond's load over its strength: WarpSim calls anything over 1 lifting. Without glue it is worse still
 (PC 6.3 and 16.9, PA6-CF 7.2 and 17.9).
