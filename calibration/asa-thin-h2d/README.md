@@ -83,5 +83,5 @@ run 5):
 | bed grips through the cool-down (`coolGrip` 0.3) | -0.35 / -0.22 / +0.02 | |
 | finer grid, build steps of 6 or 3 mm, slower or faster relaxation | flat8 -0.14 to -0.19 | |
 
-So the model stays as it is. flat8 is the one piece it misses by more than 0.15 mm, and the miss is in how
-flat a part comes out, not whether it stays down.
+So the model stays as it is. flat8 (0.16 mm under) and ASA run 4's block (0.28 mm under) are the pieces it
+misses by more than 0.15 mm, and the miss is in how flat a part comes out, not whether it stays down.
