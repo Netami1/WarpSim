@@ -120,7 +120,10 @@ details.section:not([open]) > summary::after { content: '▸'; }
 .field label { overflow-wrap: anywhere; }
 .field.wide { grid-template-columns: 1fr; }
 .field label { color: var(--text-secondary); }
-.field .hint { grid-column: 1 / -1; color: var(--text-secondary); font-size: 11.5px; margin-top: -3px; }
+.field label.has-tip { cursor: help; text-decoration: underline dotted; text-decoration-color: color-mix(in srgb, var(--text-secondary) 60%, transparent); text-underline-offset: 3px; }
+.field .tip-warn { color: var(--text-primary); text-decoration: none; display: inline-block; }
+.tooltip.field-tip { position: fixed; white-space: normal; max-width: 320px; line-height: 1.4; z-index: 50; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .field select, .field input[type='number'] { width: 100%; }
 .field.check { grid-template-columns: 1fr auto; }
 .file-row { display: flex; gap: 6px; flex-wrap: wrap; }

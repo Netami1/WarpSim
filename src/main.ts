@@ -963,9 +963,39 @@ interface Field {
   set: (v: any) => void;
   options?: { value: string; label: string; group?: string }[];
   min?: number; max?: number; step?: number;
-  hint?: string;
+  hint?: string; // shown in a tooltip while the pointer is on the label
+  warn?: boolean; // the hint is a warning: a ⚠ by the label says there is one
   show?: boolean;
   rebuild?: boolean; // re-render the whole sidebar after change
+}
+
+/** Setting hints: a tooltip by the setting's name while the pointer rests on it. */
+const fieldTip = document.createElement('div');
+fieldTip.className = 'tooltip field-tip';
+fieldTip.hidden = true;
+fieldTip.setAttribute('role', 'tooltip');
+document.body.appendChild(fieldTip);
+let tipLabel: HTMLElement | null = null, tipTimer = 0;
+function hideFieldTip() { clearTimeout(tipTimer); tipLabel = null; fieldTip.hidden = true; }
+function showFieldTip(lab: HTMLElement) {
+  fieldTip.innerHTML = lab.dataset.tip ?? '';
+  fieldTip.hidden = false;
+  const r = lab.getBoundingClientRect(), w = fieldTip.offsetWidth, h = fieldTip.offsetHeight;
+  fieldTip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
+  fieldTip.style.top = `${r.bottom + 6 + h > innerHeight - 8 ? r.top - h - 6 : r.bottom + 6}px`;
+}
+{
+  const sb = $('sidebar');
+  sb.addEventListener('mouseover', (e) => {
+    const lab = (e.target as HTMLElement).closest<HTMLElement>('label.has-tip');
+    if (lab === tipLabel) return;
+    hideFieldTip();
+    if (!lab) return;
+    tipLabel = lab;
+    tipTimer = window.setTimeout(() => showFieldTip(lab), 250);
+  });
+  sb.addEventListener('mouseleave', hideFieldTip);
+  sb.addEventListener('scroll', hideFieldTip);
 }
 
 function section(title: string, fields: Field[], open = true, extra = '') {
@@ -1008,9 +1038,15 @@ function section(title: string, fields: Field[], open = true, extra = '') {
       input = inp;
     }
     input.id = id;
-    row.innerHTML = `<label for="${id}">${f.label}</label>`;
+    row.innerHTML = `<label for="${id}">${f.label}${f.hint && f.warn ? ' <span class="tip-warn" aria-hidden="true">⚠</span>' : ''}</label>`;
     row.appendChild(input);
-    if (f.hint) row.insertAdjacentHTML('beforeend', `<div class="hint">${f.hint}</div>`);
+    if (f.hint) {
+      const lab = row.querySelector('label')!;
+      lab.classList.add('has-tip');
+      lab.dataset.tip = f.hint;
+      row.insertAdjacentHTML('beforeend', `<span class="sr-only" id="${id}-tip">${f.hint}</span>`);
+      input.setAttribute('aria-describedby', `${id}-tip`);
+    }
     input.addEventListener('change', () => {
       let v: unknown;
       if (input instanceof HTMLInputElement && input.type === 'checkbox') v = input.checked;
@@ -1066,6 +1102,7 @@ function renderSidebar() {
   const s = st.settings;
   const sb = $('sidebar');
   const scroll = sb.scrollTop;
+  hideFieldTip();
   sb.innerHTML = '';
 
   // Model
@@ -1123,13 +1160,13 @@ function renderSidebar() {
     {
       label: 'Build plate', kind: 'select', rebuild: true, options: PLATES.map((p) => ({ value: p.id, label: p.label })), get: () => st.plate,
       set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = findFilament(st.filamentName); if (f) followPrinterFan(() => { s.temps.bed = Math.min(plateTemp(f, v), s.printer.bedMax ?? Infinity); }); saveSelection(); },
-      hint: plateHint(),
+      hint: plateHint(), warn: true,
     },
     { label: 'Glue stick', kind: 'check', get: () => s.bed.glue, set: (v: boolean) => { s.bed.glue = v; } },
     {
       label: 'Plate max (°C, 0 = no limit)', kind: 'number', min: 0, max: s.printer.bedMax ?? 130, step: 5, rebuild: true,
       get: () => st.plateMax, set: (v) => { st.plateMax = Math.max(0, v); s.bed.maxTemp = st.plateMax; saveSelection(); },
-      hint: 'The hottest bed your plate takes, if it is lower than the filament’s range (a third-party plate, say: BIQU CryoGrip Frostbite lists 50-70 °C for PETG). Optimize never goes past it, and it raises the bed only while each degree takes at least 1% off the peel risk.',
+      hint: 'The hottest bed your plate takes, when that is below the filament’s range (BIQU CryoGrip Frostbite lists 50-70 °C for PETG). Optimize never goes past it.',
     },
   ], true, localPresetsHtml()));
   wireLocalPresets();
@@ -1137,7 +1174,7 @@ function renderSidebar() {
   // Temperatures
   sb.appendChild(section('Temperatures', [
     { label: 'Nozzle (°C)', kind: 'number', min: 150, max: s.printer.nozzleMax ?? 350, step: 5, get: () => s.temps.nozzle, set: (v) => { s.temps.nozzle = v; } },
-    { label: 'Bed (°C)', kind: 'number', min: 0, max: s.printer.bedMax ?? 130, step: 5, rebuild: true, get: () => s.temps.bed, set: (v) => followPrinterFan(() => { s.temps.bed = v; }), hint: `Plate surface about ${bedSurfaceTemp(s).toFixed(0)} °C: the sheet runs cooler than the heater, more so on an open frame.${bedLimitNote()}` },
+    { label: 'Bed (°C)', kind: 'number', min: 0, max: s.printer.bedMax ?? 130, step: 5, rebuild: true, get: () => s.temps.bed, set: (v) => followPrinterFan(() => { s.temps.bed = v; }), hint: `Plate surface about ${bedSurfaceTemp(s).toFixed(0)} °C: the sheet runs cooler than the heater, more so on an open frame.${bedLimitNote()}`, warn: bedLimitNote() !== '' },
     { label: 'Chamber heater (°C, 0 = off)', kind: 'number', min: 0, max: s.printer.chamberHeaterMax, step: 5, rebuild: true, get: () => s.temps.chamberTarget, set: (v) => followPrinterFan(() => { s.temps.chamberTarget = v; if (v > 0) { s.printer.enclosed = true; s.cooling.doorOpen = false; chamberBeforeOpen = null; } }), show: s.printer.chamberHeaterMax > 0 },
     { label: 'Room (°C)', kind: 'number', min: 5, max: 45, step: 1, rebuild: true, get: () => s.temps.room, set: (v) => { s.temps.room = v; } },
   ]));
@@ -1150,7 +1187,7 @@ function renderSidebar() {
     { label: 'Slow down / max fan below (s)', kind: 'number', min: 0, max: 60, step: 1, get: () => s.cooling.slowDownLayerTime, set: (v) => { s.cooling.slowDownLayerTime = v; } },
     { label: 'No fan for first layers', kind: 'number', min: 0, max: 20, step: 1, get: () => s.cooling.closeFanFirstLayers, set: (v) => { s.cooling.closeFanFirstLayers = Math.round(v); } },
     { label: 'Aux (side) fan (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => s.cooling.auxFan, set: (v) => { s.cooling.auxFan = v; }, show: s.printer.auxFan },
-    { label: 'Enclosed printer', kind: 'check', rebuild: true, get: () => s.printer.enclosed, set: (v: boolean) => followPrinterFan(() => setEnclosed(v)), hint: /^Bambu Lab /.test(s.printer.name) ? undefined : 'Slicer profiles do not say whether a printer is enclosed; check this matches yours.' },
+    { label: 'Enclosed printer', kind: 'check', rebuild: true, get: () => s.printer.enclosed, set: (v: boolean) => followPrinterFan(() => setEnclosed(v)), hint: /^Bambu Lab /.test(s.printer.name) ? undefined : 'Slicer profiles do not say whether a printer is enclosed; check this matches yours.', warn: true },
     {
       label: 'Chamber / exhaust fan', kind: 'select', rebuild: true, show: s.printer.enclosed,
       options: [{ value: 'off', label: 'Off' }, { value: 'auto', label: 'Auto-cooling (vent open, fan 30–50%)' }, { value: 'fixed', label: 'Fixed speed' }],
