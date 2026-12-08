@@ -186,6 +186,22 @@ export interface LayerStat {
   area: number;
 }
 
+/** One separate piece on the plate (a connected part that stands on the bed), judged on its own. */
+export interface PieceMetrics {
+  /** centre of its first layer, x, y mm (the simulated mesh's frame) */
+  at: [number, number];
+  /** first-layer area, mm² */
+  area: number;
+  /** peel demand / bond capacity at its worst edge spots with every bond intact */
+  peelRisk: number;
+  /** max lift of its first layer off the bed at the end of the print, mm */
+  maxLiftOnBed: number;
+  /** fraction of its first-layer area detached from the bed */
+  detachedFraction: number;
+  /** s into the print its last layer went down */
+  doneTime: number;
+}
+
 export interface Metrics {
   /** max lift of the first layer off the bed at the end of the print, mm */
   maxLiftOnBed: number;
@@ -193,8 +209,10 @@ export interface Metrics {
   detachedFraction: number;
   /** highest bed-bond utilisation (peel force / capacity) among still-attached nodes */
   peakAdhesionUse: number;
-  /** peel demand / bond capacity at the worst edge spots with every bond intact (>1 = it will lift) */
+  /** peel demand / bond capacity at the worst edge spots with every bond intact (>1 = it will lift): the worst piece's */
   peelRisk: number;
+  /** each piece on the plate on its own, largest first */
+  pieces: PieceMetrics[];
   /** the peel front kept advancing: the part is likely to come off the bed */
   runaway: boolean;
   /**

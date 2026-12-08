@@ -1,7 +1,7 @@
 import { assemble, BRIM_JOINT_MPA, bottomFaceStrain, buildFEModel, elemPlaneStrain, solveFree, solveOnBed, type FEModel } from './mechanics';
 import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
 import { partBrims, type PartBrim } from './autobrim';
-import type { MeshData, Metrics, SimResult, SimSettings } from './types';
+import type { MeshData, Metrics, PieceMetrics, SimResult, SimSettings } from './types';
 import { chooseResolution, computeFill, voxelize, type VoxelModel } from './voxelize';
 
 /** stage name and the fraction of the whole run done (one figure from 0 to 1, never per stage) */
@@ -386,16 +386,40 @@ export class WarpSession {
       if (m > maxDispAfter) maxDispAfter = m;
     }
     const detachedFraction = aTot > 0 ? aDet / aTot : 0;
-    // robust peel risk: mean of the worst 3% of bonded utilisations
-    const sortedUse = Array.from(bed.useBonded).sort((a, b) => b - a);
-    const nTop = Math.max(3, Math.ceil(0.03 * sortedUse.length));
-    const peelRisk = sortedUse.slice(0, nTop).reduce((a, b) => a + b, 0) / Math.min(nTop, Math.max(1, sortedUse.length));
+    // robust peel risk: mean of the worst 3% of bonded utilisations, piece by piece (a small piece beside a
+    // big one is judged on its own edges, not diluted by the big one's); the plate's is the worst piece's
+    const topMean = (v: number[]) => {
+      v.sort((a, b) => b - a);
+      const k = Math.max(3, Math.ceil(0.03 * v.length));
+      return v.slice(0, k).reduce((a, b) => a + b, 0) / Math.min(k, Math.max(1, v.length));
+    };
+    const doneAt = new Float64Array(fe.nComp);
+    for (let v = 0; v < n; v++) if (th.depositTime[v] > doneAt[vm.comp[v]]) doneAt[vm.comp[v]] = th.depositTime[v];
+    const pieces: PieceMetrics[] = [];
+    for (let c = 0; c < fe.nComp; c++) {
+      const use: number[] = [];
+      let area = 0, det = 0, lift = 0, sx = 0, sy = 0;
+      for (let b = 0; b < nb; b++) {
+        if (fe.nodeComp[fe.bottom[b]] !== c) continue;
+        const a = fe.bottomArea[b];
+        use.push(bed.useBonded[b]);
+        area += a; sx += a * fe.bottomXY[2 * b]; sy += a * fe.bottomXY[2 * b + 1];
+        if (bed.state[b] === 2) det += a;
+        lift = Math.max(lift, bed.u[3 * fe.bottom[b] + 2]);
+      }
+      if (!use.length || area <= 0) continue; // not standing on the bed
+      const [ox, oy] = vm.grid.origin;
+      pieces.push({ at: [ox + sx / area, oy + sy / area], area, peelRisk: topMean(use), maxLiftOnBed: lift, detachedFraction: det / area, doneTime: doneAt[c] });
+    }
+    pieces.sort((a, b) => b.area - a.area);
+    const peelRisk = pieces.length ? Math.max(...pieces.map((p) => p.peelRisk)) : topMean(Array.from(bed.useBonded));
     const metrics: Metrics = {
       maxLiftOnBed: maxLift,
       detachedFraction,
       offBed: detachedFraction >= OFF_BED_FRACTION,
       peakAdhesionUse: peakUse,
       peelRisk,
+      pieces,
       runaway: bed.runaway,
       flatnessAfter: flat.pv,
       rockAfter: flat.edgeRise,

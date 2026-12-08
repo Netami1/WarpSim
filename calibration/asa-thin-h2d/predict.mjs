@@ -11,9 +11,8 @@ const run = (only) => new Promise((res, rej) => {
   p.on('close', (code) => { const line = out.trim().split('\n').pop(); code ? rej(new Error(`${only}: ${err || out}`)) : res(JSON.parse(line)); });
 });
 const rows = await Promise.all([null, ...NAMES].map(run));
-// what the app shows (main.ts liftKind)
-const kind = (m) => m.offBed ? 'off' : m.peelRisk < 0.7 ? 'holds' : m.peelRisk <= 1 ? 'marginal' : m.runaway ? 'lifts'
-  : m.lift < 0.05 && m.letGo < 0.1 ? 'eases' : m.lift < 0.2 && m.letGo < 0.25 ? 'slight' : 'lifts';
+// what the app shows (src/sim/lift.ts), as predict.ts reports it
+const kind = (m) => m.kind;
 const plate = rows[0];
 console.log(`room ${process.env.ROOM || 24.2} °C, ${process.env.RES || 'normal'}, CAL ${process.env.CAL || '{}'}`);
 console.log(`Whole plate: app says ${kind(plate)} (peel risk ${plate.peelRisk.toFixed(2)}, lift ${plate.lift.toFixed(2)} mm, let go ${(100 * plate.letGo).toFixed(0)}%), print ${plate.printMin} min, chamber ${plate.chamber.toFixed(0)} °C`);

@@ -6,7 +6,8 @@ import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles
 import { buildLibrary, forget, permission, recall, remember, scanEntry, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
 import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type OrientResult } from './io/orient';
-import { centreOnPlate, orientObject, placement, plateMesh, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
+import { centreOnPlate, orientObject, placement, plateMesh, plateOrigin, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
+import { HOLDS_BELOW, liftKind, pieceKind, type LiftKind } from './sim/lift';
 import { SAMPLES } from './io/samples';
 import { defaultParams, optimize, removalAdvice, removalTemps, sensitivity, setParam, type OptContext } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
@@ -1289,27 +1290,8 @@ function modelSize() {
 
 // ------------------------------------------------------------------ results
 
-/**
- * What the first layer does, judged by the outcome and not by the peel load alone. The peel load is the
- * worst edge spots with every bond intact; past 100% the bond lets go there, but at a sharp corner (a
- * Benchy's bow) it may let go over a few points and stop at once, lifting a hundredth of a millimetre:
- * that holds in practice. The full solve lets bonds go and says how far the peel got and how high.
- */
-type LiftKind = 'holds' | 'marginal' | 'eases' | 'slight' | 'lifts' | 'off';
-function liftKind(m: Metrics): LiftKind {
-  if (m.offBed) return 'off';
-  if (m.peelRisk < 0.7) return 'holds';
-  if (m.peelRisk <= 1) return 'marginal';
-  if (m.runaway) return 'lifts';
-  if (m.maxLiftOnBed < LIFT_UNSEEN && m.detachedFraction < 0.1) return 'eases';
-  if (m.maxLiftOnBed < LIFT_SLIGHT && m.detachedFraction < 0.25) return 'slight';
-  return 'lifts';
-}
-/** Edge lift on the bed too small to see or matter (mm); and up to about a layer, a slight lift. */
-const LIFT_UNSEEN = 0.05, LIFT_SLIGHT = 0.2;
-
-function statusOf(m: Metrics) {
-  switch (liftKind(m)) {
+function statusOf(k: LiftKind) {
+  switch (k) {
     case 'holds': return { color: 'var(--good)', label: 'Holds', icon: '✓' };
     case 'eases': return { color: 'var(--good)', label: 'Holds · corners barely lift', icon: '✓' };
     case 'marginal': return { color: 'var(--warning)', label: 'Close to lifting', icon: '!' };
@@ -1317,6 +1299,29 @@ function statusOf(m: Metrics) {
     case 'lifts': return { color: 'var(--critical)', label: 'Will lift', icon: '✕' };
     case 'off': return { color: 'var(--critical)', label: 'Comes off', icon: '✕' };
   }
+}
+
+/** Each part on the simulated plate with its own verdict, worst first. Pieces are matched to the plate's parts by where they stand. */
+function partVerdicts(m: Metrics): { name: string; kind: LiftKind; peelRisk: number }[] {
+  const ps = m.pieces ?? [];
+  if (ps.length < 2) return [];
+  const L = layout();
+  const [ox, oy] = plateOrigin(st.plateSel, L);
+  const on = st.objects.filter((o) => placement(o, L).plate === st.plateSel);
+  const byObj = new Map<string, { name: string; kind: LiftKind; peelRisk: number }>();
+  const rank: Record<LiftKind, number> = { holds: 0, eases: 1, marginal: 2, slight: 3, lifts: 4, off: 5 };
+  ps.forEach((p, i) => {
+    let o: SceneObject | null = null, best = Infinity;
+    for (const c of on) {
+      const dx = Math.max(0, Math.abs(p.at[0] - (c.x - ox)) - c.half[0]), dy = Math.max(0, Math.abs(p.at[1] - (c.y - oy)) - c.half[1]);
+      const d = Math.hypot(dx, dy) + 1e-3 * Math.hypot(p.at[0] - (c.x - ox), p.at[1] - (c.y - oy));
+      if (d < best) { best = d; o = c; }
+    }
+    const key = o ? `o${o.id}` : `p${i}`;
+    const k = pieceKind(p, m), prev = byObj.get(key);
+    if (!prev || rank[k] > rank[prev.kind] || (rank[k] === rank[prev.kind] && p.peelRisk > prev.peelRisk)) byObj.set(key, { name: o?.name ?? `Piece ${i + 1}`, kind: k, peelRisk: p.peelRisk });
+  });
+  return [...byObj.values()].sort((a, b) => rank[b.kind] - rank[a.kind] || b.peelRisk - a.peelRisk);
 }
 
 function renderMetrics() {
@@ -1329,11 +1334,13 @@ function renderMetrics() {
     return;
   }
   const m = r.metrics;
-  const sRisk = statusOf(m);
+  const sRisk = statusOf(liftKind(m).kind);
   const curl = m.rockAfter >= 0 ? 'edges curl up' : 'edges curl down';
+  const byPart = partVerdicts(m);
   host.innerHTML = `
-    <div class="tile"><div class="k">Peel risk while printing</div><div class="v">${(m.peelRisk * 100).toFixed(0)}%</div>
+    <div class="tile"><div class="k">Peel risk while printing${byPart.length > 1 ? ' (worst part)' : ''}</div><div class="v">${(m.peelRisk * 100).toFixed(0)}%</div>
       <div class="s"><span class="status-dot" style="background:${sRisk.color}"></span>${sRisk.icon} ${sRisk.label}</div></div>
+    ${byPart.length > 1 ? `<div class="tile"><div class="k">By part</div>${byPart.map((p) => { const s = statusOf(p.kind); return `<div class="s"><span class="status-dot" style="background:${s.color}"></span>${s.icon} ${esc(p.name)}: ${s.label} (${(p.peelRisk * 100).toFixed(0)}%)</div>`; }).join('')}</div>` : ''}
     ${m.offBed
       ? `<div class="tile"><div class="k">Corner lift on bed</div><div class="v">Comes off</div>
       <div class="s muted">${(m.detachedFraction * 100).toFixed(0)}% of first layer let go</div></div>
@@ -1559,17 +1566,19 @@ function removalHtml(a: RemovalAdvice, suggested: boolean) {
 function advice(r: SimResult): string[] {
   const m = r.metrics, s = st.settings;
   const out: string[] = [];
-  const kind = liftKind(m);
-  const peel = `peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength`;
-  const letGo = `${(m.detachedFraction * 100).toFixed(m.detachedFraction < 0.1 ? 1 : 0)}% of the first layer`;
-  if (kind === 'eases') out.push(`A few sharp corners pull slightly harder than the plate holds (${peel}), so they come loose by a hair and stop there: ${letGo}, lifting ${m.maxLiftOnBed.toFixed(2)} mm. Too little to see; the first layer holds.`);
-  else if (kind === 'slight') out.push(`The corners pull harder than the plate holds (${peel}) and come loose over ${letGo}, then stop: they lift about ${m.maxLiftOnBed.toFixed(2)} mm, which you may just see on the first layer.`);
+  const { kind, worst: w } = liftKind(m);
+  const parts = partVerdicts(m);
+  const which = parts.length > 1 ? (() => { const p = parts.find((x) => x.kind === kind && x.peelRisk === w.peelRisk) ?? parts[0]; return `${esc(p.name)}: `; })() : '';
+  const peel = `peel load ${(w.peelRisk * 100).toFixed(0)}% of bond strength`;
+  const letGo = `${(w.detachedFraction * 100).toFixed(w.detachedFraction < 0.1 ? 1 : 0)}% of the first layer`;
+  if (kind === 'eases') out.push(`${which}A few sharp corners pull slightly harder than the plate holds (${peel}), so they come loose by a hair and stop there: ${letGo}, lifting ${w.maxLiftOnBed.toFixed(2)} mm. Too little to see; the first layer holds.`);
+  else if (kind === 'slight') out.push(`${which}The corners pull harder than the plate holds (${peel}) and come loose over ${letGo}, then stop: they lift about ${w.maxLiftOnBed.toFixed(2)} mm, which you may just see on the first layer.`);
   else if (m.offBed) out.push(`The first layer lets go almost everywhere (${(m.detachedFraction * 100).toFixed(0)}% of it; peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength): expect the part to come off the bed partway through the print. The shape on the bed is where the simulation stopped with the part hanging on its last few bonds, not a real outcome, so no lift or distortion after removal is given.`);
-  else if (m.peelRisk > 1) out.push(`The first layer is overloaded at the edges (peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength): corners will lift${m.runaway ? ' and the peel keeps spreading' : ''}.`);
-  else if (m.peelRisk > 0.7) out.push(`Edges are close to letting go (peel load ${(m.peelRisk * 100).toFixed(0)}%): small changes in bed cleanliness or drafts may tip it over.`);
-  else out.push(`The first layer should hold (peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength).`);
+  else if (w.peelRisk > 1) out.push(`${which}The first layer is overloaded at the edges (${peel}): corners will lift${w.runaway ? ' and the peel keeps spreading' : ''}.`);
+  else if (w.peelRisk >= HOLDS_BELOW) out.push(`${which}Edges are close to letting go (${peel}). Parts at this load have both held and lifted in test prints: small changes in bed cleanliness or drafts may tip it over, so treat it as likely to lift.`);
+  else out.push(`The first layer should hold (${peel}${parts.length > 1 ? ', worst part' : ''}).`);
   if (!m.offBed) out.push(`After removal and cool-down the bottom deviates ${m.flatnessAfter.toFixed(2)} mm from flat (${m.rockAfter >= 0 ? 'edges curling up' : 'edges curling down'}).`);
-  if (m.peelRisk > 0.7 && kind !== 'eases') {
+  if (w.peelRisk >= HOLDS_BELOW && kind !== 'eases') {
     const ideas: string[] = [];
     if (s.printer.chamberHeaterMax > 0 && s.temps.chamberTarget < Math.min(s.printer.chamberHeaterMax, s.material.maxChamber)) ideas.push('raise the chamber heater');
     if (s.printer.enclosed && s.cooling.doorOpen) ideas.push('close the door');

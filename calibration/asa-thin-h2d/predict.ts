@@ -6,6 +6,7 @@
 // Options (environment): ROOM=24.2 (room °C), RES=fast|normal|fine, CAL='{"buildStep":6}', PLAN='[...]'.
 import { buildSettings } from '../../src/io/bambu';
 import { WarpSession } from '../../src/sim/warp';
+import { liftKind } from '../../src/sim/lift';
 import type { MeshData, SimResult } from '../../src/sim/types';
 
 function boxes(bs: number[][]): MeshData {
@@ -63,6 +64,6 @@ function perPiece(p: PieceSpec) {
 }
 const mt = r.metrics, f = (v: number) => +v.toFixed(3);
 console.log(JSON.stringify({
-  only: only || 'plate', peelRisk: f(mt.peelRisk), runaway: mt.runaway, lift: f(mt.maxLiftOnBed), letGo: f(mt.detachedFraction), offBed: mt.offBed,
+  only: only || 'plate', kind: liftKind(mt).kind, peelRisk: f(mt.peelRisk), runaway: mt.runaway, lift: f(mt.maxLiftOnBed), letGo: f(mt.detachedFraction), offBed: mt.offBed,
   flat: f(mt.flatnessAfter), chamber: f(mt.chamberTemp), printMin: Math.round(mt.printTime / 60), pieces: pieces.map(perPiece),
 }));

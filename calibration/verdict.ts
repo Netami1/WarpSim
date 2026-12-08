@@ -6,15 +6,15 @@
 // Options (environment): RES=fast|normal|fine (default normal), CALIB='{"adhesionScale":1.5}',
 // MAT='{"PETG":{"adhesion":2}}' (by material family).
 //
-// With PETG's grip at 3.5 (it was 1.1), WarpSim's verdict for the whole plate, the one the app shows, is right
-// on all nine (ASA 1-4 and the PETG block on a cold bed lift; ASA run 5's three thin bars, the PETG wall plate,
-// the PLA bar and plate and the helmet back stay down). Piece by piece it is 13 of 17: the
-// ASA bars (8 mm tall) lifted in all four runs, but WarpSim lifts them only in run 4 and puts run 1's lift
-// on the block instead. Parts lower than one build step (12.5 mm) don't get the layer-on-layer pull that
-// lifts the taller ones.
+// The verdicts are the app's own (src/sim/lift.ts), piece by piece and for the plate (its worst piece). It
+// leans to "lift": "holds" needs the peel load under half the bond's strength, and from there to 100% it says
+// close to lifting. Every piece that lifted is caught (8 of 8, and all 5 plates). Of the 9 that stayed down,
+// 4 are called holds, 4 close (peel 0.53-0.86: ASA run 1's bar lifted at 0.57) and ASA run 1's block lift.
 import { existsSync } from 'node:fs';
 import { buildSettings } from '../src/io/bambu';
 import { WarpSession } from '../src/sim/warp';
+import { liftKind, pieceKind } from '../src/sim/lift';
+const RANK = ['holds', 'eases', 'marginal', 'slight', 'lifts', 'off'];
 import type { MeshData, SimResult, SimSettings } from '../src/sim/types';
 
 const RES = (process.env.RES as SimSettings['resolution']) || 'normal';
@@ -91,7 +91,14 @@ function pieceLift(r: SimResult, p: Piece, split: number) {
   });
   use.sort((a, b) => b - a);
   const k = Math.max(3, Math.ceil(0.03 * use.length));
-  return { lift, letGo: n ? off / n : 0, use: use.slice(0, k).reduce((a, b) => a + b, 0) / Math.max(1, Math.min(k, use.length)) };
+  // when the piece's last layer went down, and how long it then sat on the plate until the print ended
+  let done = 0;
+  r.voxels.forEach((g, v) => {
+    const y = origin[1] + (Math.floor(g / nx) % ny + 0.5) * dx;
+    if (p.ys ? y < p.ys[0] || y > p.ys[1] : (y < split) !== p.front) return;
+    done = Math.max(done, r.depositTime[v]);
+  });
+  return { done: done / 60, wait: (r.metrics.printTime - done) / 60, lift, letGo: n ? off / n : 0, use: use.slice(0, k).reduce((a, b) => a + b, 0) / Math.max(1, Math.min(k, use.length)) };
 }
 
 function merge(dst: any, src: any) {
@@ -119,7 +126,15 @@ async function main(id: string) {
   const m = r.metrics, f = (v: number) => +v.toFixed(3);
   console.log(JSON.stringify({
     id, mat: c.mat, peelRisk: f(m.peelRisk), runaway: m.runaway, lift: f(m.maxLiftOnBed), letGo: f(m.detachedFraction), offBed: m.offBed, chamber: f(m.chamberTemp), flat: f(m.flatnessAfter),
-    pieces: c.pieces.map((p) => { const l = pieceLift(r, p, c.split); return { name: p.name, seen: p.seen, note: p.note, lift: f(l.lift), letGo: f(l.letGo), use: f(l.use) }; }),
+    kind: liftKind(m).kind,
+    pieces: c.pieces.map((p) => {
+      const l = pieceLift(r, p, c.split);
+      // the app's own verdict for the simulated piece(s) standing in this one's place, the worst of them
+      const sp = m.pieces.filter((q) => (p.ys ? q.at[1] >= p.ys[0] && q.at[1] <= p.ys[1] : (q.at[1] < c.split) === p.front));
+      const kinds = sp.map((q) => pieceKind(q, m));
+      const kind = kinds.sort((a, b) => RANK.indexOf(b) - RANK.indexOf(a))[0];
+      return { name: p.name, seen: p.seen, note: p.note, kind, peel: f(Math.max(...sp.map((q) => q.peelRisk))), doneMin: Math.round(l.done), waitMin: Math.round(l.wait), lift: f(l.lift), letGo: f(l.letGo) };
+    }),
   }));
 }
 main(process.argv[2]);
