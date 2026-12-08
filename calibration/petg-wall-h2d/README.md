@@ -114,3 +114,21 @@ the block printed alone (the wall skipped at layer 33). Paper went under the blo
 lifted visibly more after that. At grip 4 WarpSim had the block alone barely lifting (0.10 mm, "corners lift
 slightly"); at 3.5 it lifts 0.19 mm and keeps peeling, while run 1 still holds (peel risk 0.66). PETG's grip is
 3.5.
+
+### Run 2's block, scanned
+
+Scanned and measured the way the ASA blocks were (`../asa-bar-h2d/runs.md`, "Scans"): bed face levelled on its
+best-fit plane, 5 mm cells, outer 10 mm at each end minus the middle 20 mm. The top face (its markers left out)
+gives the thickness. Project: PETG_big_warp_test/run2_block.scanruler.
+
+| | Number end (plate right) | Other end (plate left) | Mean | WarpSim, block alone, grip 3.5, room 26 °C |
+|---|---|---|---|---|
+| Bed face, ends minus middle | +0.46 mm | +0.59 mm | +0.52 mm | +0.40 mm |
+| Thinner than the middle (curl while printing) | 0.26 mm | 0.53 mm | 0.40 mm | lift on the bed 0.19 mm |
+| Bed face flatness (max minus min) | | | 0.98 mm (0.80 of it one corner cell at the plate-left end) | 0.53 mm |
+
+The block came off domed, ends up, as WarpSim has it, and most of that dome is curl from printing: the ends are
+thinner than the middle, so they had lifted off the plate while the layers above were laid level on them. WarpSim
+gets the call right (it lifts) and the bow 0.12 mm under; the curl while printing it has at about half, as with
+ASA run 4. The end on the plate's left, on the aux fan's side (run at 100%), curled twice as much as the other;
+WarpSim has both ends the same. A room of 24 °C instead of 26 changes the prediction by 0.02 mm.
