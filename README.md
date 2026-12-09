@@ -136,8 +136,9 @@ and strips g-code and other unused keys.
    multigrid preconditioner. Every level is stored as 3×3 blocks to each node's 27 grid neighbours,
    and the levels' layout is worked out once per part, so each solve only refills the numbers. The
    solver's loops read a packed copy holding only the blocks a node has (a thin shell leaves about
-   half of the 27 empty), in the same order, so they give the same answer to the last bit with less
-   to read: with all cores busy the solves wait on memory more than on arithmetic.
+   half of the 27 empty): with all cores busy the solves wait on memory more than on arithmetic. The
+   multigrid smoothing reads a 32-bit copy of it, half as much again; it only preconditions, so CG
+   still converges on the exact operator and answers move by about one part in a billion.
    The default resolution is *Fast* (~4k voxels): it matches the scanned test prints as well as
    *Normal* (~12k) does, in about a third of the time.
    - *On the bed*: the first layer is bonded with springs. Bonds whose peel load (averaged over a
@@ -170,7 +171,7 @@ much the bonds hold, and a quick run solves the part fully bonded, so settings t
 those two are run once and the rest scored from that run's bed solve in milliseconds, to the same
 answer. The removal sweep (one long run, the last step) starts on a free worker from the second round
 on, for the best settings so far, and starts again if a round finds better ones. A 220 mm helmet dome
-(116 mm tall) optimises in about 2½ minutes on an 8-core desktop, where it took about 6. A brim costs the search 0.05 of score
+(116 mm tall) optimises in under 2 minutes on an 8-core desktop, where it took about 6. A brim costs the search 0.05 of score
 per mm (it takes cleaning off and can mark the edge), so it suggests one only as wide as it pays for.
 The part fan's min and max speeds are listed but start unticked: less part fan can leave overhangs,
 bridges and small features drooping or rough, so the search only trades them for warp if you tick them.

@@ -281,7 +281,9 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
         if (!seen.has(key(v))) { seen.add(key(v)); combos.push(v); }
       }
       const cm = combos.length ? await run(combos) : [];
-      cm.forEach((m, i) => { if (cost(m, combos[i]) < cost(roundBest!.m, roundBest!.v)) roundBest = { v: combos[i], m }; });
+      // a combination must beat the best single move by as much as a move must beat the start: one that
+      // only ties it (a setting that no longer matters once the others moved) is no change worth suggesting
+      cm.forEach((m, i) => { if (cost(m, combos[i]) < cost(roundBest!.m, roundBest!.v) - 1e-4) roundBest = { v: combos[i], m }; });
     }
     if (roundBest) {
       best = roundBest.m; bestV = roundBest.v;

@@ -10,7 +10,10 @@
 // it is worked out once per part and kept; each solve only refills the numbers.
 // The solve's own loops (the smoother, the residuals, Pᵀ A P and the CG product) run on a packed copy
 // of each level that holds only the blocks a node actually has (a thin shell has half its 27 slots
-// empty), in the same slot order, so the sums come out the same to the last bit with less to read.
+// empty). With every core busy the solves wait on memory more than on arithmetic, so the V-cycle
+// (smoothing and its residuals) reads a 32-bit copy of those blocks, half as much again: it only
+// preconditions, so CG still converges to the same tolerance on the exact 64-bit operator, and the
+// answers move by about one part in a billion. Pᵀ A P and the CG product keep 64 bits.
 
 /** A 3×3-block operator on voxel grid nodes; slot s = (dx+1) + 3(dy+1) + 9(dz+1) of a node holds the neighbour at that offset. */
 export interface BlockOp {
@@ -70,9 +73,10 @@ interface Shape {
   slot: Int32Array;
   /** per node, the end of its neighbours numbered below it (they come first: slots run in grid order, as the nodes do) */
   low: Int32Array | null;
-  /** numeric buffers, refilled by every build: blocks by slot (27 per node) and packed (9 per entry of col) */
+  /** numeric buffers, refilled by every build: blocks by slot (27 per node), packed (9 per entry of col), and packed in 32 bits for the V-cycle */
   blk: Float64Array | null;
   val: Float64Array;
+  v32: Float32Array;
   dinv: Float64Array;
   x: Float64Array; b: Float64Array; r: Float64Array;
 }
@@ -165,23 +169,23 @@ function packShape(nbr: Int32Array, nN: number) {
     low[i] = e;
     for (let q = e; q < ptr[i + 1]; q++) if (col[q] < i) { low = null; break; } // not in order: no shortcut
   }
-  return { ptr, col, slot, low, val: new Float64Array(9 * m) };
+  return { ptr, col, slot, low, val: new Float64Array(9 * m), v32: new Float32Array(9 * m) };
 }
 
-/** Copy a level's blocks (by slot) into its packed buffer. */
+/** Copy a level's blocks (by slot) into its packed buffers. */
 function pack(L: Shape) {
-  const { nN, ptr, slot, val } = L, blk = L.blk!;
+  const { nN, ptr, slot, val, v32 } = L, blk = L.blk!;
   for (let i = 0; i < nN; i++) {
     for (let p = ptr[i]; p < ptr[i + 1]; p++) {
       const o = (27 * i + slot[p]) * 9, d = 9 * p;
-      for (let k = 0; k < 9; k++) val[d + k] = blk[o + k];
+      for (let k = 0; k < 9; k++) v32[d + k] = val[d + k] = blk[o + k];
     }
   }
 }
 
-/** y = A x on a packed level: the same sums, in the same order, as blockMul */
-function packedMul(L: Shape, x: Float64Array, y: Float64Array) {
-  const { nN, ptr, col, val } = L;
+/** y = A x on a packed level: the same sums, in the same order, as blockMul (from the 32-bit copy with `f32`) */
+function packedMul(L: Shape, x: Float64Array, y: Float64Array, f32 = false) {
+  const { nN, ptr, col } = L, val = f32 ? L.v32 : L.val;
   for (let i = 0; i < nN; i++) {
     let y0 = 0, y1 = 0, y2 = 0;
     for (let p = ptr[i], e = ptr[i + 1]; p < e; p++) {
@@ -277,7 +281,7 @@ function invertDiagonal(L: Shape) {
  * the terms that are 0.
  */
 function sweepFromZero(L: Shape, b: Float64Array, x: Float64Array) {
-  const { nN, ptr, col, val, dinv } = L, low = L.low!;
+  const { nN, ptr, col, v32: val, dinv } = L, low = L.low!;
   for (let i = 0; i < nN; i++) {
     let r0 = b[3 * i], r1 = b[3 * i + 1], r2 = b[3 * i + 2];
     for (let p = ptr[i], e = low[i]; p < e; p++) {
@@ -296,7 +300,7 @@ function sweepFromZero(L: Shape, b: Float64Array, x: Float64Array) {
 
 /** one block Gauss-Seidel sweep, forward or backward */
 function sweep(L: Shape, b: Float64Array, x: Float64Array, forward: boolean) {
-  const { nN, ptr, col, val, dinv } = L;
+  const { nN, ptr, col, v32: val, dinv } = L;
   for (let t = 0; t < nN; t++) {
     const i = forward ? t : nN - 1 - t;
     let r0 = b[3 * i], r1 = b[3 * i + 1], r2 = b[3 * i + 2];
@@ -360,7 +364,7 @@ function vcycle(levels: Shape[], coarseL: Float64Array, l: number, b: Float64Arr
   else { x.fill(0); sweep(L, b, x, true); }
   for (let k = 1; k < SWEEPS; k++) sweep(L, b, x, true);
   const r = L.r;
-  packedMul(L, x, r);
+  packedMul(L, x, r, true);
   for (let i = 0; i < r.length; i++) r[i] = b[i] - r[i];
   const C = levels[l + 1];
   const bc = C.b, xc = C.x, pPtr = L.pPtr!, pIdx = L.pIdx!, pW = L.pW!;
