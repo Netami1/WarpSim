@@ -4,7 +4,7 @@ WarpSim's predictions in README.md assume a 25 °C room.
 
 | Run | Date | Room | Chamber | Lift on bed | Taken off | Notes |
 |---|---|---|---|---|---|---|
-| 1 PC | 2026-12-08 | not logged | heater at 65 °C, no temperature log | not logged | at about a 40 °C bed | Overture PC Professional, Textured PEI with Bambu glue stick, the plate as `build.py` writes it. |
+| 1 PC | 2026-12-08 | not logged | heater at 65 °C, no temperature log | not paper-checked; nothing seen lifting | at about a 40 °C bed | Overture PC Professional, Textured PEI with Bambu glue stick, the plate as `build.py` writes it. |
 | 2 PA6-CF | | | | | | Not printed yet. |
 
 ## Scans
