@@ -170,7 +170,7 @@ bridges and small features drooping or rough, so the search only trades them for
 
 ## Calibration status: read this
 
-WarpSim has been checked against 17 test pieces from nine prints on a Bambu Lab H2D, all on the
+WarpSim has been checked against 21 test pieces from eleven prints on a Bambu Lab H2D, all on the
 Textured PEI plate: watched during the print (a slip of paper slid under an end counts as lifting,
 about 0.1 mm), and most of them scanned after removal. Each set is in `calibration/`, with its print
 files, WarpSim's prediction, the scans and what was changed afterwards:
@@ -182,22 +182,25 @@ files, WarpSim's prediction, the scans and what was changed afterwards:
 | `pla-petg-h2d` | PLA, PETG | a thin bar and a 150 mm square plate per plastic |
 | `petg-wall-h2d` | PETG | a block and a thin wall, then the same with the door open and fans up |
 | `petg-back-h2d` | PETG | a real part: a curved helmet shell standing on its rim |
+| `pc-pa6cf-h2d` | PC, PA6-CF | the ASA set's bar and block per plastic, with glue stick and the chamber heated |
 
 What has been fitted to them: how fast the plastic creeps (relaxes its stress) below its glass
-transition, how much a layer laid onto a cooler part locks in (the *Build step*), and how hard PETG
-grips Textured PEI. `calibration/joint-fit.ts` scores the shape after removal against 12 scanned pieces
+transition, how much a layer laid onto a cooler part locks in (the *Build step*), how hard PETG
+grips Textured PEI, how hard PC and nylon grip it with glue stick, and where PC's stress sets in. `calibration/joint-fit.ts` scores the shape after removal against 12 scanned pieces
 at once; the ASA bars' bow is matched to about 0.14 mm rms. `calibration/verdict.mjs` scores the yes/no
-question, piece by piece: every piece that lifted (8 of 8) is called lifting. Of the 9 that stayed down,
-4 are called holding, 4 close to lifting and 1 lifting: on purpose, the verdict errs to "lifts".
+question, piece by piece: every piece that lifted (9 of 9) is called lifting. Of the 12 that stayed down,
+7 are called holding, 4 close to lifting and 1 lifting: on purpose, the verdict errs to "lifts".
 
 Still guesses, so trust them less:
 
 - **Other printers.** Every print so far was on the H2D. Open frames, other enclosures, other fans and
   chamber heaters follow the same physics, but none of it is checked yet.
-- **Other plates.** The grip of every plate but Textured PEI, and of glue stick, is a judgement, not a
-  measurement.
+- **Other plates.** The grip of every plate but Textured PEI is a judgement, not a measurement, and so is
+  glue stick for every plastic but PC and nylon.
 - **Brims.** No calibration piece had one.
-- **ABS, PC, nylon and other plastics** have not been test-printed yet.
+- **ABS and other plastics** have not been test-printed yet. PC and nylon have, but only with glue stick
+  and a heated chamber, and nylon only as PA6-CF: without glue, and plain nylon, are still the handbook
+  guess.
 
 All the constants are exposed under *Material model & calibration*. The trends are also checked in
 `test/sim.test.ts` and `scripts/calibrate.ts`:

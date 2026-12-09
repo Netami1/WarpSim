@@ -61,3 +61,30 @@ Both plates point the same way: with glue on Textured PEI, PC and PA6-CF held fa
 grip (peel 11.3 and 7.1 on the blocks, where over 1 means lifting). Even the PC block's 0.10 mm of lift while
 printing was small. The grip for both on glued Textured PEI has to come up a long way; how far is set by the PC
 block, the one piece that lifted at all.
+
+## Refit
+
+`fit.ts` with `SET` overrides, swept in parallel, then the fitted values written into `src/data/materials.ts`.
+Error is the rms over each plate's scanned figures (bar, block bed face, block top, block lift while printing).
+
+| Material | Changed | Bar: model / scan | Block bed face | Block top | Block lift while printing | Error |
+|---|---|---|---|---|---|---|
+| PC, before | | -0.04 / -0.13 | +0.93 / +0.17 | +0.83 / +0.06 | 0.47 / 0.10 | 0.58 mm |
+| PC, after | glue grip 1.5 → 5.1, stress-free 145 → 115 °C, creep time 100 → 2000 s | -0.14 / -0.13 | +0.21 / +0.17 | +0.21 / +0.06 | 0.01 / 0.10 | 0.09 mm |
+| PA6-CF, before | | -0.22 / -0.48 | +0.28 / +0.10 | +0.23 / +0.09 | 0.18 / 0.01 | 0.19 mm |
+| PA6-CF, after | glue grip 2.5 → 40 | -0.39 / -0.48 | +0.10 / +0.10 | +0.10 / +0.09 | 0.00 / 0.01 | 0.05 mm |
+
+- **PC's grip alone couldn't do it.** Even at 16× the grip the block still curled 0.46 mm: the curl comes
+  from how much the layers shrink between where their stress sets in and the 65 °C chamber. Setting it in at
+  115 °C, not the 145 °C glass transition, brings the block down; on its own that makes the bar arch 0.7 mm (its
+  bottom creeps flat on the 105 °C bed and locks in), so creep is slowed 20× to keep the arch at the 0.13 mm
+  scanned. The model still puts the block's curl after removal, where the scan has most of it while printing.
+- **Nylon needed the grip only.** Its stress-free point stays at 120 °C.
+- **Glue carries the grip.** These prints only show PC and nylon with glue, so the fitted gain is all in the
+  glue factor: without glue both keep the old handbook grip, which errs to lifting (an X1C printing a 150 mm
+  PC plate without glue still reads 1.13, lifting). Bambu Lab lists glue as required for both on Textured PEI.
+
+The verdicts (`../verdict.mjs`, cases PC1 and PA2): the PC bar holds (peel 0.39), the PC block lifts slightly
+(1.07; its ends sat 0.1 mm off the plate), the PA6-CF bar and block hold (0.18 and 0.45). All four right; before,
+both plates read as lifting or coming off.
+

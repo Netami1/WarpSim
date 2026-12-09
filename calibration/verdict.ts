@@ -8,8 +8,8 @@
 //
 // The verdicts are the app's own (src/sim/lift.ts), piece by piece and for the plate (its worst piece). It
 // leans to "lift": "holds" needs the peel load under half the bond's strength, and from there to 100% it says
-// close to lifting. Every piece that lifted is caught (8 of 8, and all 5 plates). Of the 9 that stayed down,
-// 4 are called holds, 4 close (peel 0.53-0.86: ASA run 1's bar lifted at 0.57) and ASA run 1's block lift.
+// close to lifting. Every piece that lifted is caught (9 of 9, and all 6 plates). Of the 12 that stayed down,
+// 7 are called holds, 4 close (peel 0.53-0.86: ASA run 1's bar lifted at 0.57) and ASA run 1's block lift.
 import { existsSync } from 'node:fs';
 import { buildSettings } from '../src/io/bambu';
 import { WarpSession } from '../src/sim/warp';
@@ -31,7 +31,7 @@ function boxes(bs: number[][]): MeshData {
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
 }
 const bar = (y: number) => [[-100, y - 10, 0, 100, y + 10, 4], [-100, y - 2, 4, 100, y + 2, 8]];
-const FIL: Record<string, string> = { ASA: 'Bambu ASA @BBL H2D 0.4 nozzle', PLA: 'Bambu PLA Basic @BBL H2D', PETG: 'Bambu PETG Basic @BBL H2D 0.4 nozzle' };
+const FIL: Record<string, string> = { ASA: 'Bambu ASA @BBL H2D 0.4 nozzle', PLA: 'Bambu PLA Basic @BBL H2D', PETG: 'Bambu PETG Basic @BBL H2D 0.4 nozzle', PC: 'Generic PC @BBL H2D', PA: 'Bambu PA6-CF @BBL H2D' };
 
 /** What was seen during the print: 'lift' = paper went under an end, 'down' = it didn't. */
 type Seen = 'lift' | 'down';
@@ -72,6 +72,16 @@ export const CASES: Case[] = [
     set: (s) => { s.temps.room = 25.6; } },
   { id: 'PETGback', mat: 'PETG', split: Infinity, mesh: () => existsSync(BACK) ? placedBack() : null,
     pieces: [{ name: 'helmet back', front: true, seen: 'down' }], set: (s) => { s.temps.room = 26; } },
+  // pc-pa6cf-h2d: the bar and block 20 mm apart on glued Textured PEI, chamber heater on; room not logged.
+  // PC (run 1) wasn't paper-checked, but the block's scan has its ends 0.1 mm thinner than its middle: they sat
+  // that far off the plate while its top went on, which is what paper under an end means. PA6-CF (run 2): no
+  // paper under any end, and the block the same thickness end to end.
+  { id: 'PC1', mat: 'PC', split: 0, mesh: () => boxes([...bar(-20), [-75, 10, 0, 75, 30, 30]]),
+    pieces: [{ name: 'bar', front: true, seen: 'down', note: 'not paper-checked; nothing seen' }, { name: 'block', front: false, seen: 'lift', note: 'ends 0.1 mm thinner in the scan' }],
+    set: (s) => { s.temps.room = 25; s.bed.glue = true; s.temps.nozzle = 270; s.temps.nozzleFirst = 270; s.temps.bed = 105; s.temps.chamberTarget = 65; } },
+  { id: 'PA2', mat: 'PA', split: 0, mesh: () => boxes([...bar(-20), [-75, 10, 0, 75, 30, 30]]),
+    pieces: [{ name: 'bar', front: true, seen: 'down' }, { name: 'block', front: false, seen: 'down' }],
+    set: (s) => { s.temps.room = 25; s.bed.glue = true; } },
 ];
 let placedBack: () => MeshData = () => { throw new Error('not loaded'); };
 

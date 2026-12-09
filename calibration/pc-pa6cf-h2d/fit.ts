@@ -4,9 +4,11 @@
 // face; the block on its bed face, and on its top for scans that have one.
 // Run from the repo root: npx vite-node calibration/pc-pa6cf-h2d/fit.ts
 // Options (environment): ROOM=25 (room °C), RES=fast|normal|fine (default normal), GLUE=0,
-// RUNS=1 (only that run), SET='{"material":{"adhesion":1}}' (overrides, merged into the settings).
+// RUNS=1 (only that run), SET='{"material":{"adhesion":1}}' (overrides, merged into the settings),
+// JSON=1 (one JSON line per run, for scripts).
 import { buildSettings } from '../../src/io/bambu';
 import { WarpSession } from '../../src/sim/warp';
+import { liftKind, pieceKind } from '../../src/sim/lift';
 import type { MeshData, SimResult, SimSettings } from '../../src/sim/types';
 
 const ROOM = process.env.ROOM ? Number(process.env.ROOM) : 25;
@@ -85,8 +87,8 @@ function ends(r: SimResult, front: boolean, half: number, face: 'bottom' | 'top'
 }
 
 const f = (v: number | null) => (v == null ? '-' : (v >= 0 ? '+' : '') + v.toFixed(2));
-console.log(`res ${RES}  room ${ROOM} °C  glue ${GLUE}  overrides ${JSON.stringify(SET)}`);
-console.log('| Run | Bar bed face: model / scan | Block bed face: model / scan | Block top: model / scan | Block lift while printing: model / scan | Chamber at end |\n|---|---|---|---|---|---|');
+if (!process.env.JSON) console.log(`res ${RES}  room ${ROOM} °C  glue ${GLUE}  overrides ${JSON.stringify(SET)}`);
+if (!process.env.JSON) console.log('| Run | Bar bed face: model / scan | Block bed face: model / scan | Block top: model / scan | Block lift while printing: model / scan | Chamber at end |\n|---|---|---|---|---|---|');
 for (const run of RUNS) {
   if (ONLY && !ONLY.includes(run.run)) continue;
   const s = buildSettings('H2D', run.filament, '0.20mm Standard @BBL H2D', 'textured_pei');
@@ -100,5 +102,13 @@ for (const run of RUNS) {
   merge(s, SET);
   const r = sess.run(s, undefined, true);
   const m = MEASURED[run.run];
-  console.log(`| ${run.run} ${run.label} | ${f(ends(r, true, 100, 'bottom'))} / ${f(m.bar)} | ${f(ends(r, false, 75, 'bottom'))} / ${f(m.block)} | ${f(ends(r, false, 75, 'top'))} / ${f(m.blockTop)} | ${f(ends(r, false, 75, 'lift'))} / ${f(m.blockLift)} | ${r.metrics.chamberTemp.toFixed(0)} °C |`);
+  const model = { bar: ends(r, true, 100, 'bottom'), block: ends(r, false, 75, 'bottom'), blockTop: ends(r, false, 75, 'top'), blockLift: ends(r, false, 75, 'lift') };
+  if (process.env.JSON) {
+    const met = r.metrics, peel = (front: boolean) => met.pieces.filter((p) => (p.at[1] < SPLIT) === front);
+    const worst = (front: boolean) => peel(front).reduce((a, b) => (b.peelRisk > a.peelRisk ? b : a));
+    console.log(JSON.stringify({ run: run.run, material: run.label, model, measured: m, plate: liftKind(met).kind,
+      barPeel: +worst(true).peelRisk.toFixed(3), barSays: pieceKind(worst(true), met), blockPeel: +worst(false).peelRisk.toFixed(3), blockSays: pieceKind(worst(false), met) }));
+    continue;
+  }
+  console.log(`| ${run.run} ${run.label} | ${f(model.bar)} / ${f(m.bar)} | ${f(model.block)} / ${f(m.block)} | ${f(model.blockTop)} / ${f(m.blockTop)} | ${f(model.blockLift)} / ${f(m.blockLift)} | ${r.metrics.chamberTemp.toFixed(0)} °C |`);
 }

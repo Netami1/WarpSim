@@ -41,9 +41,16 @@ const BASE: Record<string, Base> = {
     relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 80, bedRange: [80, 110],
   },
   PC: {
-    cte: 68e-6, tSolid: 145, E: 2300, poisson: 0.37, density: 1.2, conductivity: 0.2, specificHeat: 1250,
-    adhesion: 0.35, plateAdhesion: plates(0.8, 1, 0.3, 1, 1.2), glueFactor: 1.5,
-    relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 90, bedRange: [90, 120],
+    // fitted to a scanned PC bar and block on glued Textured PEI, bed 105 °C, chamber 65 °C
+    // (calibration/pc-pa6cf-h2d): at the handbook values (adhesion 0.35, stress-free at the 145 °C glass
+    // transition, relaxTau0 100) the model had the block curling 0.93 mm and coming off; it curled 0.17 mm,
+    // lifting about 0.1 mm while printing, and the bar arched 0.13 mm. The stress-free point is an effective
+    // one, well under the glass transition; the slow creep keeps the bar's arch as small as it came out.
+    // The prints only show the grip with glue, so the fitted gain is all in glueFactor (from 1.5): without
+    // glue PC keeps the handbook guess, untested, on the side of lifting.
+    cte: 68e-6, tSolid: 115, E: 2300, poisson: 0.37, density: 1.2, conductivity: 0.2, specificHeat: 1250,
+    adhesion: 0.35, plateAdhesion: plates(0.8, 1, 0.3, 1, 1.2), glueFactor: 5.1,
+    relaxTau0: 2000, relaxDecadeK: 3.5, maxChamber: 90, bedRange: [90, 120],
   },
   PCTG: {
     cte: 70e-6, tSolid: 80, E: 1900, poisson: 0.38, density: 1.23, conductivity: 0.2, specificHeat: 1300,
@@ -52,8 +59,13 @@ const BASE: Record<string, Base> = {
   },
   // Semi-crystalline: shrinkage dominated by crystallisation, modelled as a high effective CTE and set point.
   PA: {
+    // glueFactor fitted to a scanned PA6-CF bar and block on glued Textured PEI, bed 100 °C, chamber 60 °C
+    // (calibration/pc-pa6cf-h2d): at 2.5 the model had the plate lifting (block peel 7); nothing lifted and the
+    // block curled 0.10 mm after removal. The prints only show the grip with glue, so the fitted gain is all in
+    // glueFactor: nylon grips PEI poorly without it, and Bambu Lab lists glue as required. Without glue,
+    // and for plain (unfilled) nylon, the numbers are the handbook guess, untested.
     cte: 105e-6, tSolid: 120, E: 1800, poisson: 0.4, density: 1.12, conductivity: 0.25, specificHeat: 1700,
-    adhesion: 0.25, plateAdhesion: plates(0.8, 0.7, 0.3, 1, 1.3), glueFactor: 2.5,
+    adhesion: 0.25, plateAdhesion: plates(0.8, 0.7, 0.3, 1, 1.3), glueFactor: 40,
     relaxTau0: 100, relaxDecadeK: 5, maxChamber: 80, bedRange: [80, 110],
   },
   PP: {
@@ -103,7 +115,7 @@ export function materialForType(filamentType: string): MaterialProps {
   const m: MaterialProps = { name: key, ...structuredClone(b) };
   if (fiber) {
     // Fibres roughly halve in-plane shrinkage and double stiffness; adhesion of filled grades is lower.
-    m.name = `${key} (fibre-filled)`;
+    m.name = `${key} (${t.includes('GF') ? 'glass' : 'carbon'} fibre)`;
     m.cte *= t.includes('GF') ? 0.6 : 0.5;
     m.E *= t.includes('GF') ? 1.7 : 2.2;
     m.conductivity *= 1.4;
@@ -121,15 +133,20 @@ export function materialForType(filamentType: string): MaterialProps {
 export const MATERIAL_FAMILIES = Object.keys(BASE);
 
 /**
- * Families whose model has been checked against scanned test prints (calibration/asa-bar-h2d,
- * pla-petg-h2d, petg-back-h2d). The rest run on textbook values the scans have not tested.
+ * Materials whose model has been checked against scanned test prints (calibration/asa-bar-h2d,
+ * pla-petg-h2d, petg-back-h2d, pc-pa6cf-h2d), by model name. The rest run on textbook values the scans
+ * have not tested.
  */
-export const CHECKED_FAMILIES = ['PLA', 'PETG', 'ASA'];
+export const CHECKED_MATERIALS = ['PLA', 'PETG', 'ASA', 'PC', 'PA (carbon fibre)'];
+/** Checked only as printed with glue stick (calibration/pc-pa6cf-h2d); without it the grip is a guess. */
+const GLUE_ONLY = ['PC', 'PA (carbon fibre)'];
 
 /** One short line on how far to trust a material's model: checked against prints, or not yet. */
 export function materialNote(m: MaterialProps): string {
   const family = m.name.split(' ')[0];
-  if (CHECKED_FAMILIES.includes(family) && m.name === family) return `${family}: checked against scanned test prints.`;
-  if (CHECKED_FAMILIES.includes(family)) return `${m.name}: an estimate from plain ${family}, not checked against prints.`;
+  if (CHECKED_MATERIALS.includes(m.name)) return `${m.name}: checked against scanned test prints${GLUE_ONLY.includes(m.name) ? ', with glue stick only' : ''}.`;
+  if (CHECKED_MATERIALS.includes(family)) return `${m.name}: an estimate from plain ${family}, not checked against prints.`;
+  const kin = CHECKED_MATERIALS.find((c) => c.startsWith(`${family} (`));
+  if (kin) return `${m.name}: an estimate from ${kin} prints, not checked against prints.`;
   return `${m.name}: textbook values, not yet checked against prints.`;
 }

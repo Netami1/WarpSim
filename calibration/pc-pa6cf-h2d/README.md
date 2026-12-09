@@ -45,6 +45,9 @@ time) it first goes under, which end, and the room temperature. After: note the 
 
 ## Prediction
 
+Written before the prints, with WarpSim's handbook numbers. Both plates stayed down, and PC and nylon have
+since been fitted to the scans: see `runs.md`.
+
 `npx vite-node calibration/pc-pa6cf-h2d/predict.ts` (Normal resolution, 25 °C room; `GLUE=0` for no glue):
 
 | Run | Plate | Bar: peel / lift / let go | Block: peel / lift / let go | Distortion after removal |
