@@ -214,6 +214,119 @@ function nearestVoxel(r: SimResult, voxMap: Int32Array, x: number, y: number, z:
   return -1;
 }
 
+/**
+ * A per-voxel field carried to the FE nodes: each node takes the mean of the voxels around it that
+ * have a value (NaN voxels, such as ones not printed yet, are left out; a node with none is NaN).
+ */
+export function nodalFromVoxels(r: SimResult, nodeMap: Int32Array, vox: ArrayLike<number>): Float32Array {
+  const { nx, ny } = r.grid;
+  const NX = nx + 1, NY = ny + 1;
+  const n = r.nodes.length;
+  const sum = new Float64Array(n), cnt = new Uint8Array(n);
+  for (let v = 0; v < r.voxels.length; v++) {
+    const t = vox[v];
+    if (Number.isNaN(t)) continue;
+    const g = r.voxels[v];
+    const i = g % nx, j = Math.floor(g / nx) % ny, k = Math.floor(g / (nx * ny));
+    for (let c = 0; c < 8; c++) {
+      const node = nodeMap[i + (c & 1) + NX * (j + ((c >> 1) & 1) + NY * (k + (c >> 2)))];
+      if (node >= 0) { sum[node] += t; cnt[node]++; }
+    }
+  }
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = cnt[i] ? sum[i] / cnt[i] : NaN;
+  return out;
+}
+
+/**
+ * A nodal field spread over the whole node grid ((nx+1)·(ny+1)·(nz+1), x fastest). Each node layer
+ * is filled outward from the nodes that have a value, over up to `reach` cells, from the nearest
+ * nodes of the same layer, which were printed at the same time. A thin or sloping wall that
+ * voxelised into scattered pieces then still reads its own layer's value, not a layer above or below.
+ */
+export function denseNodalField(r: SimResult, nodeMap: Int32Array, nodeVal: ArrayLike<number>, reach = 8): Float32Array {
+  const { nx, ny, nz } = r.grid;
+  const NX = nx + 1, NY = ny + 1, L = NX * NY, N = L * (nz + 1);
+  const out = new Float32Array(N).fill(NaN);
+  const dist = new Uint8Array(N).fill(255);
+  let front: number[] = [];
+  for (let g = 0; g < N; g++) {
+    const n = nodeMap[g];
+    if (n < 0) continue;
+    const x = nodeVal[n];
+    if (Number.isNaN(x)) continue;
+    out[g] = x; dist[g] = 0; front.push(g);
+  }
+  for (let d = 1; d <= reach && front.length; d++) {
+    const next: number[] = [];
+    for (const g of front) {
+      const i = g % NX, j = Math.floor(g / NX) % NY;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const a = i + di, b = j + dj;
+        if (a < 0 || b < 0 || a >= NX || b >= NY) continue;
+        const q = g + di + NX * dj;
+        if (dist[q] === 255) { dist[q] = d; next.push(q); }
+      }
+    }
+    for (const q of next) {
+      const i = q % NX, j = Math.floor(q / NX) % NY;
+      let s = 0, n = 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const a = i + di, b = j + dj;
+        if (a < 0 || b < 0 || a >= NX || b >= NY) continue;
+        const p = q + di + NX * dj;
+        if (dist[p] < d) { s += out[p]; n++; }
+      }
+      out[q] = s / n;
+    }
+    front = next;
+  }
+  return out;
+}
+
+/** Where each vertex lies in the node grid: the lower corner node of its cell and its place in that cell (0…1 per axis). */
+export interface GridPlace { base: Int32Array; frac: Float32Array }
+export function gridPlaces(m: WarpMesh, r: SimResult): GridPlace {
+  const { nx, ny, nz, dx, dz, origin } = r.grid;
+  const NX = nx + 1, NY = ny + 1;
+  const nv = m.pos.length / 3;
+  const base = new Int32Array(nv), frac = new Float32Array(3 * nv);
+  for (let v = 0; v < nv; v++) {
+    const gx = (m.pos[3 * v] - origin[0]) / dx, gy = (m.pos[3 * v + 1] - origin[1]) / dx, gz = (m.pos[3 * v + 2] - origin[2]) / dz;
+    const i = Math.min(nx - 1, Math.max(0, Math.floor(gx))), j = Math.min(ny - 1, Math.max(0, Math.floor(gy))), k = Math.min(nz - 1, Math.max(0, Math.floor(gz)));
+    base[v] = i + NX * (j + NY * k);
+    frac[3 * v] = Math.min(1, Math.max(0, gx - i)); frac[3 * v + 1] = Math.min(1, Math.max(0, gy - j)); frac[3 * v + 2] = Math.min(1, Math.max(0, gz - k));
+  }
+  return { base, frac };
+}
+/** A dense node-grid field (denseNodalField) at vertex v: trilinear over the corners that have a value, NaN if none. */
+export function sampleDense(p: GridPlace, dense: Float32Array, NX: number, NY: number, v: number) {
+  const b = p.base[v], fx = p.frac[3 * v], fy = p.frac[3 * v + 1], fz = p.frac[3 * v + 2], L = NX * NY;
+  let s = 0, w = 0;
+  for (let c = 0; c < 8; c++) {
+    const a = c & 1, e = (c >> 1) & 1, f = c >> 2;
+    const x = dense[b + a + NX * e + L * f];
+    if (Number.isNaN(x)) continue;
+    const wt = (a ? fx : 1 - fx) * (e ? fy : 1 - fy) * (f ? fz : 1 - fz) + 1e-6;
+    s += wt * x; w += wt;
+  }
+  return w > 0 ? s / w : NaN;
+}
+
+/** A nodal scalar field at vertex v, interpolated from the nodes that have a value (NaN if none do). */
+export function fieldAt(m: WarpMesh, nodeVal: ArrayLike<number>, v: number) {
+  let s = 0, w = 0;
+  for (let c = 0; c < 8; c++) {
+    const node = m.nodes[8 * v + c];
+    if (node < 0) continue;
+    const x = nodeVal[node];
+    if (Number.isNaN(x)) continue;
+    const wt = m.weights[8 * v + c];
+    s += wt * x; w += wt;
+  }
+  return w > 0 ? s / w : NaN;
+}
+
 /** Displacement of vertex v from a nodal field (xyz per node), written to out[0..2]. */
 export function warpAt(m: WarpMesh, disp: ArrayLike<number>, v: number, out: number[]) {
   out[0] = out[1] = out[2] = 0;

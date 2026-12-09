@@ -4,7 +4,7 @@ import { flatRegion } from '../io/orient';
 import { placement, plateOrigin, type PlateLayout, type SceneObject } from '../io/plates';
 import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { brimMesh } from './brim';
-import { buildWarpMesh, warpAt, type WarpMesh } from './meshwarp';
+import { buildWarpMesh, denseNodalField, fieldAt, gridPlaces, nodalFromVoxels, sampleDense, warpAt, type GridPlace, type WarpMesh } from './meshwarp';
 
 export type ViewMode = 'model' | 'onbed' | 'after' | 'temp' | 'strain' | 'bed' | 'fill';
 
@@ -124,16 +124,6 @@ export interface LegendSpec {
 
 export interface HoverInfo { x: number; y: number; lines: string[] }
 
-// face corner offsets (outward winding) for -x,+x,-y,+y,-z,+z
-const FACES = [
-  [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]],
-  [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]],
-  [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
-  [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]],
-  [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]],
-  [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
-];
-
 export class Viewer {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
@@ -171,13 +161,24 @@ export class Viewer {
   private faceMode = false;
   private faceHi: { id: number; tris: Set<number>; mesh: THREE.Mesh } | null = null;
   private surface: THREE.Mesh | null = null;
-  private surfaceInfo: { triVoxel: Int32Array; vertVal: Float32Array; triVal: Float32Array; label: string; unit: string; digits: number } | null = null;
+  private surfaceInfo: { triVoxel: Int32Array; vertVal: Float32Array; label: string; unit: string; digits: number } | null = null;
+  /** the field views' shape, kept while only the colours change */
+  private fieldGeo: { key: string; geo: THREE.BufferGeometry } | null = null;
+  /** temperature part-way through the print: the cut (keeps z <= constant), its cap and the simulated mesh the stencil counts */
+  private clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+  private capGroup = new THREE.Group();
+  private stencilGeo: THREE.BufferGeometry | null = null;
+  private cap: { h: number; layer: number; vals: Float32Array } | null = null;
+  /** the simulated mesh, for telling whether a point of the cut is inside the part */
+  private insideProbe: THREE.Mesh | null = null;
   private result: SimResult | null = null;
   private voxMap: Int32Array | null = null;
   private nodeMap: Int32Array | null = null;
   /** the simulated mesh, and (built on first use) its refined copy that carries the warp */
   private simMesh: MeshData | null = null;
   private warpMesh: WarpMesh | null = null;
+  /** where each of its vertices lies in the node grid, for the field views */
+  private gridPlace: GridPlace | null = null;
   mode: ViewMode = 'model';
   /** how much the drawn shape is scaled up from the computed warp: true size unless the user turns it up */
   exaggeration = 1;
@@ -191,7 +192,8 @@ export class Viewer {
   private raycaster = new THREE.Raycaster();
 
   constructor(private el: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
+    this.renderer.localClippingEnabled = true;
     this.renderer.setPixelRatio(window.devicePixelRatio);
     el.prepend(this.renderer.domElement);
     this.camera = new THREE.PerspectiveCamera(40, 1, 1, 5000);
@@ -207,6 +209,7 @@ export class Viewer {
     dir2.position.set(1, 0.6, 0.3);
     this.scene.add(dir2);
     this.scene.add(this.bedGroup, this.auxGroup, this.objGroup, this.resultGroup);
+    this.resultGroup.add(this.capGroup);
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
     const loop = () => {
@@ -532,8 +535,15 @@ export class Viewer {
   /** `mesh` is the mesh that was simulated (the plate's parts, in the grid's coordinates). */
   setResult(r: SimResult | null, mesh: MeshData | null = null) {
     this.result = r;
+    this.clearCap();
+    this.disposeFieldGeo();
+    this.stencilGeo?.dispose();
+    this.stencilGeo = null;
+    (this.insideProbe?.material as THREE.Material | undefined)?.dispose();
+    this.insideProbe = null;
     this.simMesh = r ? mesh : null;
     this.warpMesh = null;
+    this.gridPlace = null;
     if (r) {
       const { nx, ny, nz } = r.grid;
       this.voxMap = new Int32Array(nx * ny * nz).fill(-1);
@@ -546,7 +556,14 @@ export class Viewer {
   }
 
   refresh() {
-    if (this.surface) { this.resultGroup.remove(this.surface); this.surface.geometry.dispose(); this.surface = null; this.surfaceInfo = null; }
+    this.onHover(null); // what was under the pointer is redrawn
+    if (this.surface) {
+      this.resultGroup.remove(this.surface);
+      if (this.surface.geometry !== this.fieldGeo?.geo) this.surface.geometry.dispose();
+      (this.surface.material as THREE.Material).dispose();
+      this.surface = null; this.surfaceInfo = null;
+    }
+    this.clearCap();
     const r = this.result;
     const ghost = !!r && this.mode !== 'model';
     this.objGroup.visible = !this.busy && (this.mode === 'model' || (this.showModel && ghost));
@@ -556,52 +573,79 @@ export class Viewer {
       m.depthWrite = !ghost;
       m.needsUpdate = true;
     }
-    if (!r || this.mode === 'model') { this.onLegend(null); return; }
-    if ((this.mode === 'onbed' || this.mode === 'after') && this.simMesh) this.buildWarpSurface(r);
-    else this.buildSurface(r);
+    if (!r || this.mode === 'model' || !this.simMesh) { this.onLegend(null); return; }
+    if (this.mode === 'onbed' || this.mode === 'after') this.buildWarpSurface(r);
+    else this.buildFieldSurface(r);
   }
 
-  private buildSurface(r: SimResult) {
-    const { nx, ny, nz, dx, dz, origin } = r.grid;
-    const NX = nx + 1, NY = ny + 1;
-    const vmap = this.voxMap!, nmap = this.nodeMap!;
+  /**
+   * The part's refined mesh in the shape a field view draws it: as printed (temperature), as it sits
+   * warped on the bed (bed bond, locked-in shrinkage) or as it comes off (walls / infill), resting on
+   * the bed. Kept between redraws, so moving the print-progress slider only recolours it.
+   */
+  private shapeGeometry(r: SimResult, m: WarpMesh, shape: 'plain' | 'onbed' | 'after') {
+    const key = shape === 'plain' ? shape : `${shape}|${this.exaggeration}`;
+    if (this.fieldGeo?.key === key) return this.fieldGeo.geo;
+    this.disposeFieldGeo();
+    const geo = new THREE.BufferGeometry();
+    geo.setIndex(new THREE.BufferAttribute(m.index, 1));
+    if (shape === 'plain') {
+      geo.setAttribute('position', new THREE.BufferAttribute(m.pos, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(m.nrm, 3));
+    } else {
+      const disp = shape === 'onbed' ? r.dispOnBed : removeRigid(r, r.dispAfter);
+      const nv = m.pos.length / 3, ex = this.exaggeration, u = [0, 0, 0];
+      const pos = new Float32Array(3 * nv);
+      let minZ = Infinity;
+      for (let v = 0; v < nv; v++) {
+        warpAt(m, disp, v, u);
+        for (let c = 0; c < 3; c++) pos[3 * v + c] = m.pos[3 * v + c] + ex * u[c];
+        if (pos[3 * v + 2] < minZ) minZ = pos[3 * v + 2];
+      }
+      if (Number.isFinite(minZ) && minZ !== 0) for (let v = 0; v < nv; v++) pos[3 * v + 2] -= minZ;
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.computeVertexNormals();
+    }
+    this.fieldGeo = { key, geo };
+    return geo;
+  }
+  private disposeFieldGeo() {
+    if (!this.fieldGeo) return;
+    if (this.surface?.geometry === this.fieldGeo.geo) { this.resultGroup.remove(this.surface); this.surface = null; this.surfaceInfo = null; }
+    this.fieldGeo.geo.dispose();
+    this.fieldGeo = null;
+  }
+
+  /**
+   * The views of a per-voxel or per-node field (temperature, locked-in shrinkage, walls / infill, bed
+   * bond) as colour on the part's own mesh: the field is carried to the FE nodes and interpolated at
+   * each vertex with the same weights the warp views move it by.
+   */
+  private buildFieldSurface(r: SimResult) {
+    const m = (this.warpMesh ??= buildWarpMesh(this.simMesh!, r, this.nodeMap!, this.voxMap!));
     const mode = this.mode;
-    const snap = mode === 'temp' && r.snapshots.length ? r.snapshots[Math.max(0, Math.min(this.snapshot, r.snapshots.length - 1))] : null;
-    const active = (v: number) => (snap ? !Number.isNaN(snap.temp[v]) : true);
-
-    // displacement field to draw
-    let disp: Float32Array | null = null;
-    if (mode === 'onbed' || mode === 'bed' || mode === 'strain') disp = r.dispOnBed;
-    if (mode === 'after' || mode === 'fill') disp = removeRigid(r, r.dispAfter);
-
-    // value per node (vertex) or per voxel (face)
-    let nodeVal: Float32Array | null = null;
-    let voxVal: Float32Array | null = null;
+    const nmap = this.nodeMap!;
+    const nv = m.pos.length / 3;
+    const snapIdx = Math.max(0, Math.min(this.snapshot, r.snapshots.length - 1));
+    const snap = mode === 'temp' && r.snapshots.length ? r.snapshots[snapIdx] : null;
     let legend: LegendSpec;
     let label = '', unit = '', digits = 2;
-    const deviation = mode === 'onbed' || mode === 'after';
-    if (deviation) {
-      // signed distance of the warped surface from the original, along each face's outward normal,
-      // worked out per face below; the colours go on once the range is known
-      label = mode === 'onbed' ? 'Warp on the bed' : 'Distortion after removal'; unit = 'mm'; digits = 2;
-      legend = {
-        title: `${label} (mm)`, kind: 'deviation', unit: 'mm', stepped: this.devStepped,
-        note: (mode === 'onbed' ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned · shape ×${this.exaggeration}`) + offBedNote(r),
-      };
-    } else if (mode === 'temp') {
-      voxVal = snap ? snap.temp : r.tempEnd;
+    let nodeVal: Float32Array | null = null;
+    if (mode === 'temp') {
+      nodeVal = nodalFromVoxels(r, nmap, snap ? snap.temp : r.tempEnd);
       let mn = Infinity, mx = -Infinity;
       for (const s of r.snapshots) for (const t of s.temp) if (!Number.isNaN(t)) { if (t < mn) mn = t; if (t > mx) mx = t; }
       if (!Number.isFinite(mn)) { mn = 0; mx = 1; }
       label = 'Temperature'; unit = '°C'; digits = 0;
       legend = { title: `Temperature (°C)${snap ? ` at ${fmtTime(snap.t)}` : ''}`, kind: 'ramp', stops: ORANGE, min: mn, max: mx, unit: '°C' };
     } else if (mode === 'strain') {
-      voxVal = new Float32Array(r.strainOnBed.length);
-      for (let v = 0; v < voxVal.length; v++) voxVal[v] = -100 * r.strainOnBed[v];
+      const vox = new Float32Array(r.strainOnBed.length);
+      for (let v = 0; v < vox.length; v++) vox[v] = -100 * r.strainOnBed[v];
+      nodeVal = nodalFromVoxels(r, nmap, vox);
       label = 'Locked-in shrinkage'; unit = '%'; digits = 3;
-      legend = { title: 'Locked-in shrinkage while on the bed (%)', kind: 'ramp', stops: BLUE, min: 0, max: maxOf(voxVal), unit: '%', note: 'Thermal shrinkage not yet relaxed by creep: this pulls on the bed bond' };
+      legend = { title: 'Locked-in shrinkage while on the bed (%)', kind: 'ramp', stops: BLUE, min: 0, max: maxOf(vox), unit: '%', note: 'Thermal shrinkage not yet relaxed by creep: this pulls on the bed bond' };
     } else if (mode === 'fill') {
-      voxVal = Float32Array.from(r.fill, (f) => 100 * f);
+      nodeVal = nodalFromVoxels(r, nmap, Float32Array.from(r.fill, (f) => 100 * f));
       label = 'Solid fraction'; unit = '%'; digits = 0;
       legend = { title: 'Solid fraction (walls, shells, infill) (%)', kind: 'ramp', stops: BLUE, min: 0, max: 100, unit: '%' };
     } else {
@@ -616,79 +660,150 @@ export class Viewer {
         ],
       };
     }
-    const vmin = legend.kind === 'ramp' ? legend.min! : 0;
-    const vmax = legend.kind === 'ramp' ? Math.max(legend.max!, vmin + 1e-9) : 1;
 
-    const pos: number[] = [], col: number[] = [], triVox: number[] = [], vertVal: number[] = [], triVal: number[] = [];
-    const c = new THREE.Color();
-    const statusCols = { good: new THREE.Color(STATUS.good), warning: new THREE.Color(STATUS.warning), critical: new THREE.Color(STATUS.critical), neutral: new THREE.Color(NEUTRAL) };
-    const ex = this.exaggeration;
-    for (let v = 0; v < r.voxels.length; v++) {
-      if (!active(v)) continue;
-      const g = r.voxels[v];
-      const i = g % nx, j = Math.floor(g / nx) % ny, k = Math.floor(g / (nx * ny));
-      for (let d = 0; d < 6; d++) {
-        const ni = i + (d === 0 ? -1 : d === 1 ? 1 : 0), nj = j + (d === 2 ? -1 : d === 3 ? 1 : 0), nk = k + (d === 4 ? -1 : d === 5 ? 1 : 0);
-        if (ni >= 0 && nj >= 0 && nk >= 0 && ni < nx && nj < ny && nk < nz) {
-          const q = vmap[ni + nx * (nj + ny * nk)];
-          if (q >= 0 && active(q)) continue;
+    const val = new Float32Array(nv);
+    let dense: Float32Array | null = null;
+    if (nodeVal) {
+      // sampled layer by layer (see denseNodalField); a vertex with nothing in reach falls back to its nodes
+      dense = denseNodalField(r, nmap, nodeVal);
+      const gp = (this.gridPlace ??= gridPlaces(m, r)), NX = r.grid.nx + 1, NY = r.grid.ny + 1;
+      for (let v = 0; v < nv; v++) {
+        const x = sampleDense(gp, dense, NX, NY, v);
+        val[v] = Number.isNaN(x) ? fieldAt(m, nodeVal, v) : x;
+      }
+    } else {
+      // bed bond: only the downward faces on the bed carry it, from the bottom nodes under them;
+      // 2 = let go (where most of the nodes around have), else the bond load of those still holding
+      const z0 = r.grid.origin[2], tol = 0.25 * r.grid.dz;
+      for (let v = 0; v < nv; v++) {
+        val[v] = -1;
+        if (m.nrm[3 * v + 2] > -0.5 || m.pos[3 * v + 2] - z0 > tol) continue;
+        let wHold = 0, wGone = 0, use = 0;
+        for (let c = 0; c < 8; c++) {
+          const node = m.nodes[8 * v + c];
+          if (node < 0) continue;
+          const st = r.bedState[node], w = m.weights[8 * v + c];
+          if (st === 2) wGone += w;
+          else if (st === 1) { wHold += w; use += w * r.adhesionUse[node]; }
         }
-        const quad = FACES[d].map(([a, b, cc]) => {
-          const gn = i + a + NX * (j + b + NY * (k + cc));
-          const node = nmap[gn];
-          const px = origin[0] + (i + a) * dx, py = origin[1] + (j + b) * dx, pz = origin[2] + (k + cc) * dz;
-          const u = disp && node >= 0 ? [disp[3 * node] * ex, disp[3 * node + 1] * ex, disp[3 * node + 2] * ex] : [0, 0, 0];
-          let val: number;
-          // outward normal of face d is ±x, ±y, ±z: the deviation is that displacement component
-          if (deviation) val = node >= 0 ? (d % 2 ? 1 : -1) * disp![3 * node + (d >> 1)] : 0;
-          else if (nodeVal) val = node >= 0 ? nodeVal[node] : 0;
-          else if (voxVal) val = voxVal[v];
-          else {
-            // bed status, bottom faces only
-            val = -1;
-            if (d === 4 && k === 0 && node >= 0) val = r.bedState[node] === 2 ? 2 : r.adhesionUse[node];
-          }
-          return { p: [px + u[0], py + u[1], pz + u[2]], val };
-        });
-        for (const t of [[0, 1, 2], [0, 2, 3]]) {
-          let tv = 0;
-          for (const q of t) {
-            const { p, val } = quad[q];
-            pos.push(p[0], p[1], p[2]);
-            if (deviation) c.setRGB(0, 0, 0);
-            else if (legend.kind === 'ramp') (mode === 'temp' ? orangeAt : blueAt)((val - vmin) / (vmax - vmin), c);
-            else c.copy(val < 0 ? statusCols.neutral : val === 2 ? statusCols.critical : val >= 0.7 ? statusCols.warning : statusCols.good);
-            col.push(c.r, c.g, c.b);
-            vertVal.push(val);
-            tv += val / 3;
-          }
-          triVox.push(v);
-          triVal.push(tv);
-        }
+        if (wGone + wHold <= 0) continue;
+        val[v] = wGone > wHold ? 2 : use / wHold;
       }
     }
-    // a deformed shape rests on the bed: shift it so its lowest point is at z = 0, whatever the exaggeration
-    if (disp) {
-      let minZ = Infinity;
-      for (let i = 2; i < pos.length; i += 3) if (pos[i] < minZ) minZ = pos[i];
-      if (Number.isFinite(minZ) && minZ !== 0) for (let i = 2; i < pos.length; i += 3) pos[i] -= minZ;
+
+    // colours
+    const col = new Float32Array(3 * nv);
+    const c = new THREE.Color();
+    if (legend.kind === 'ramp') {
+      const vmin = legend.min!, vmax = Math.max(legend.max!, vmin + 1e-9);
+      const at = mode === 'temp' ? orangeAt : blueAt;
+      const none = new THREE.Color(NEUTRAL);
+      for (let v = 0; v < nv; v++) {
+        if (Number.isNaN(val[v])) c.copy(none); else at((val[v] - vmin) / (vmax - vmin), c);
+        col[3 * v] = c.r; col[3 * v + 1] = c.g; col[3 * v + 2] = c.b;
+      }
+    } else {
+      const sc = { good: new THREE.Color(STATUS.good), warning: new THREE.Color(STATUS.warning), critical: new THREE.Color(STATUS.critical), neutral: new THREE.Color(NEUTRAL) };
+      for (let v = 0; v < nv; v++) {
+        const x = val[v];
+        c.copy(x < 0 ? sc.neutral : x === 2 ? sc.critical : x >= 0.7 ? sc.warning : sc.good);
+        col[3 * v] = c.r; col[3 * v + 1] = c.g; col[3 * v + 2] = c.b;
+      }
     }
-    if (deviation) {
-      let lo = 0, hi = 0;
-      for (const v of vertVal) { if (v < lo) lo = v; if (v > hi) hi = v; }
-      const range = this.devRange ?? niceCeil(Math.max(-lo, hi, MIN_DEV_RANGE));
-      for (let i = 0; i < vertVal.length; i++) { devColor(vertVal[i], range, this.devStepped, c); col[3 * i] = c.r; col[3 * i + 1] = c.g; col[3 * i + 2] = c.b; }
-      legend.range = range; legend.peak = [lo, hi];
-      digits = range < 0.1 ? 3 : range < 10 ? 2 : 1;
+
+    const geo = this.shapeGeometry(r, m, mode === 'temp' ? 'plain' : mode === 'fill' ? 'after' : 'onbed');
+    const ca = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
+    if (ca && ca.count === nv) { (ca.array as Float32Array).set(col); ca.needsUpdate = true; }
+    else geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+
+    // temperature part-way through the print: the part as printed so far, cut at the top of the
+    // slab just laid down, with the cut capped in that slab's temperatures
+    const cut = snap && snap.slab < r.grid.nz - 1 ? r.grid.origin[2] + (snap.slab + 1) * r.grid.dz : null;
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: 1 });
+    if (cut !== null) {
+      this.clipPlane.constant = cut;
+      mat.clippingPlanes = [this.clipPlane];
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    geo.computeVertexNormals();
-    this.surface = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: 1 }));
+    this.surface = new THREE.Mesh(geo, mat);
     this.resultGroup.add(this.surface);
-    this.surfaceInfo = { triVoxel: Int32Array.from(triVox), vertVal: Float32Array.from(vertVal), triVal: Float32Array.from(triVal), label, unit, digits };
+    this.surfaceInfo = { triVoxel: m.triVoxel, vertVal: val, label, unit, digits };
+    if (cut !== null && dense) this.buildCap(r, dense, snap!.slab + 1, cut, legend.min!, Math.max(legend.max!, legend.min! + 1e-9));
     this.onLegend(legend);
+  }
+
+  /**
+   * The cap over a cut: a plane at the cut height, coloured from the nodal field on that node layer,
+   * drawn only where the part's closed mesh encloses it (stencil: back faces count up, front faces
+   * down, both clipped by the same plane, so inside the part the count is left non-zero).
+   */
+  private buildCap(r: SimResult, dense: Float32Array, layer: number, h: number, vmin: number, vmax: number) {
+    const { nx, ny, dx, origin } = r.grid;
+    const NX = nx + 1, NY = ny + 1;
+    const vals = dense.slice(NX * NY * layer, NX * NY * (layer + 1));
+    const px = new Uint8Array(4 * NX * NY), c = new THREE.Color(), rgb = { r: 0, g: 0, b: 0 };
+    for (let q = 0; q < NX * NY; q++) {
+      if (Number.isNaN(vals[q])) c.set(NEUTRAL); else orangeAt((vals[q] - vmin) / (vmax - vmin), c);
+      c.getRGB(rgb, THREE.SRGBColorSpace);
+      px[4 * q] = Math.round(rgb.r * 255); px[4 * q + 1] = Math.round(rgb.g * 255); px[4 * q + 2] = Math.round(rgb.b * 255); px[4 * q + 3] = 255;
+    }
+    const tex = new THREE.DataTexture(px, NX, NY, THREE.RGBAFormat);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.magFilter = tex.minFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+
+    const g = this.capGroup;
+    this.stencilGeo ??= (() => {
+      const sg = new THREE.BufferGeometry();
+      sg.setAttribute('position', new THREE.BufferAttribute(this.simMesh!.positions, 3));
+      sg.setIndex(new THREE.BufferAttribute(this.simMesh!.indices, 1));
+      return sg;
+    })();
+    const base = { depthWrite: false, depthTest: false, colorWrite: false, stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, clippingPlanes: [this.clipPlane] };
+    const back = new THREE.Mesh(this.stencilGeo, new THREE.MeshBasicMaterial({ ...base, side: THREE.BackSide, stencilFail: THREE.IncrementWrapStencilOp, stencilZFail: THREE.IncrementWrapStencilOp, stencilZPass: THREE.IncrementWrapStencilOp }));
+    const front = new THREE.Mesh(this.stencilGeo, new THREE.MeshBasicMaterial({ ...base, side: THREE.FrontSide, stencilFail: THREE.DecrementWrapStencilOp, stencilZFail: THREE.DecrementWrapStencilOp, stencilZPass: THREE.DecrementWrapStencilOp }));
+    back.renderOrder = front.renderOrder = 1;
+    const capMat = new THREE.MeshStandardMaterial({
+      map: tex, roughness: 0.7, metalness: 0.0,
+      stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
+      stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
+    });
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(NX * dx, NY * dx), capMat);
+    plane.position.set(origin[0] - dx / 2 + (NX * dx) / 2, origin[1] - dx / 2 + (NY * dx) / 2, h);
+    plane.renderOrder = 1.1;
+    plane.onAfterRender = (renderer) => renderer.clearStencil();
+    g.add(back, front, plane);
+    this.cap = { h, layer, vals };
+  }
+  private clearCap() {
+    for (const o of this.capGroup.children) {
+      const m = o as THREE.Mesh;
+      if (m.geometry !== this.stencilGeo) m.geometry.dispose();
+      const mat = m.material as THREE.MeshStandardMaterial;
+      mat.map?.dispose();
+      mat.dispose();
+    }
+    this.capGroup.clear();
+    this.cap = null;
+  }
+  /** The capped field at a point of the cut (local xy), or NaN off the part's section. */
+  private capValueAt(x: number, y: number) {
+    const cap = this.cap!, { nx, ny, dx, origin } = this.result!.grid;
+    // inside the part: a ray straight up from the point crosses its closed surface an odd number of times
+    this.insideProbe ??= new THREE.Mesh(this.stencilGeo!, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    const rc = new THREE.Raycaster(new THREE.Vector3(x, y, cap.h), new THREE.Vector3(0, 0, 1));
+    if (rc.intersectObject(this.insideProbe, false).length % 2 === 0) return NaN;
+    const NX = nx + 1, NY = ny + 1;
+    const gx = (x - origin[0]) / dx, gy = (y - origin[1]) / dx;
+    const i = Math.min(NX - 2, Math.max(0, Math.floor(gx))), j = Math.min(NY - 2, Math.max(0, Math.floor(gy)));
+    const fx = Math.min(1, Math.max(0, gx - i)), fy = Math.min(1, Math.max(0, gy - j));
+    let s = 0, w = 0;
+    for (let c = 0; c < 4; c++) {
+      const v = cap.vals[i + (c & 1) + NX * (j + (c >> 1))];
+      if (Number.isNaN(v)) continue;
+      const wt = ((c & 1) ? fx : 1 - fx) * ((c >> 1) ? fy : 1 - fy) + 1e-6;
+      s += wt * v; w += wt;
+    }
+    return w > 0 ? s / w : NaN;
   }
 
   /**
@@ -732,7 +847,7 @@ export class Viewer {
     geo.computeVertexNormals();
     this.surface = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: 1 }));
     this.resultGroup.add(this.surface);
-    this.surfaceInfo = { triVoxel: m.triVoxel, vertVal: val, triVal: new Float32Array(0), label, unit: 'mm', digits };
+    this.surfaceInfo = { triVoxel: m.triVoxel, vertVal: val, label, unit: 'mm', digits };
     this.onLegend(legend);
   }
 
@@ -740,26 +855,47 @@ export class Viewer {
     if (this.faceMode) { if (!this.busy && this.mode === 'model' && e.buttons === 0) this.showFaceHi(e); return; }
     if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.pickObject(e) !== null ? 'grab' : '';
     if (!this.surface || !this.surfaceInfo || !this.result || this.busy) { this.onHover(null); return; }
-    const hit = this.ray(e).intersectObject(this.surface, false)[0];
-    if (!hit || hit.faceIndex == null) { this.onHover(null); return; }
-    const info = this.surfaceInfo;
-    const tri = hit.faceIndex;
-    const v = info.triVoxel[tri];
-    const r = this.result;
-    // value at the closest vertex of the triangle
-    const a = hit.face!;
-    const pts = [a.a, a.b, a.c];
-    const P = this.surface.geometry.getAttribute('position');
-    let best = pts[0], bd = Infinity;
-    const local = this.surface.worldToLocal(hit.point.clone());
-    for (const q of pts) { const d2 = local.distanceToSquared(new THREE.Vector3(P.getX(q), P.getY(q), P.getZ(q))); if (d2 < bd) { bd = d2; best = q; } }
-    const val = info.vertVal[best];
+    const ray = this.ray(e);
+    const r = this.result, info = this.surfaceInfo;
+    // above a cut nothing is printed yet: skip what the clipping hides, and read the cap where it is nearer
+    const cut = this.cap;
+    const hit = ray.intersectObject(this.surface, false).find((h) => !cut || h.point.z <= cut.h + 1e-4) ?? null;
+    let val: number, v: number;
+    const capPt = cut ? ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -cut.h), new THREE.Vector3()) : null;
+    const capLocal = capPt ? this.resultGroup.worldToLocal(capPt.clone()) : null;
+    const capVal = capLocal ? this.capValueAt(capLocal.x, capLocal.y) : NaN;
+    if (capPt && capLocal && cut && !Number.isNaN(capVal) && (!hit || ray.ray.origin.distanceTo(capPt) < hit.distance)) {
+      val = capVal;
+      const { nx, ny, dx, origin } = r.grid, k = cut.layer - 1;
+      const i = Math.floor((capLocal.x - origin[0]) / dx), j = Math.floor((capLocal.y - origin[1]) / dx);
+      // the voxel of the top slab under the pointer, or the nearest one of that slab
+      v = -1;
+      for (let rad = 0; rad <= 2 && v < 0; rad++) {
+        for (let b = j - rad; b <= j + rad && v < 0; b++) for (let a = i - rad; a <= i + rad; a++) {
+          if (a < 0 || b < 0 || a >= nx || b >= ny) continue;
+          const q = this.voxMap![a + nx * (b + ny * k)];
+          if (q >= 0) { v = q; break; }
+        }
+      }
+    } else {
+      if (!hit || hit.faceIndex == null) { this.onHover(null); return; }
+      v = info.triVoxel[hit.faceIndex];
+      // value at the closest vertex of the triangle
+      const a = hit.face!;
+      const P = this.surface.geometry.getAttribute('position');
+      let best = a.a, bd = Infinity;
+      const local = this.surface.worldToLocal(hit.point.clone());
+      for (const q of [a.a, a.b, a.c]) { const d2 = local.distanceToSquared(new THREE.Vector3(P.getX(q), P.getY(q), P.getZ(q))); if (d2 < bd) { bd = d2; best = q; } }
+      val = info.vertVal[best];
+    }
     const lines: string[] = [];
     if (this.mode === 'bed') {
       lines.push(val < 0 ? 'Not on the bed' : val === 2 ? '<b>Lifted off the bed</b>' : `<b>Bond load ${(val * 100).toFixed(0)}%</b> of strength`);
     } else if (this.mode === 'onbed' || this.mode === 'after') {
       const where = Math.abs(val) < 0.5 * 10 ** -info.digits ? 'on the original surface' : val > 0 ? 'proud of the original surface' : 'sunk into the original surface';
       lines.push(`<b>${info.label}: ${val > 0 ? '+' : val < 0 ? '−' : ''}${Math.abs(val).toFixed(info.digits)} ${info.unit}</b> ${where}`);
+    } else if (Number.isNaN(val)) {
+      lines.push(`${info.label}: not simulated here`);
     } else {
       lines.push(`<b>${info.label}: ${val.toFixed(info.digits)} ${info.unit}</b>`);
     }
