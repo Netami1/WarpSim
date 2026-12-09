@@ -179,6 +179,9 @@ button.active { border-color: var(--accent); color: var(--accent); }
 .opt-banner .link { padding: 4px 6px; }
 .opt-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 8px; }
 .opt-head.better { border-color: var(--accent); }
+.mode-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-left: 12px; }
+.mode-toggle button { border: 0; border-radius: 0; padding: 4px 10px; background: transparent; color: var(--text-secondary); }
+.mode-toggle button.active { background: var(--accent); color: #fff; }
 .legend {
   position: absolute; right: 10px; bottom: 10px; background: color-mix(in srgb, var(--surface-1) 92%, transparent);
   border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-width: 200px;

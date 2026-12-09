@@ -1,0 +1,50 @@
+// Resin mode's sidebar sections, built with the shared form helpers.
+import { formSection, type Field } from '../ui/form';
+import { findResinPrinter, RESIN_PRINTERS } from './printers';
+import { findResin, RELEASE, RESINS } from './resins';
+import type { ReleaseKind, ResinSettings } from './types';
+
+/**
+ * The sections after Model: printer and resin, exposure, lift, analysis. `onChange` runs after any change,
+ * with `rebuild` true when the sidebar must be drawn again (a choice that changes other fields).
+ */
+export function resinSections(s: ResinSettings, onChange: (rebuild: boolean) => void): HTMLElement[] {
+  const sec = (title: string, fields: Field[], open = true, extra = '') =>
+    formSection(title, fields, open, extra, (f) => onChange(!!f.rebuild));
+  return [
+    sec('Printer & resin', [
+      { label: 'Printer', kind: 'select', options: RESIN_PRINTERS.map((p) => ({ value: p.id, label: p.name })), get: () => s.printer.id, rebuild: true,
+        hint: s.printer.source,
+        set: (v) => {
+          const p = findResinPrinter(v);
+          if (!p) return;
+          s.printer = p; s.release = p.release; s.liftDistance = p.liftDistance; s.liftSpeed = p.liftSpeed;
+        } },
+      { label: 'Resin', kind: 'select', options: RESINS.map((r) => ({ value: r.id, label: r.name })), get: () => s.material.id, rebuild: true,
+        hint: s.material.note, set: (v) => { s.material = findResin(v) ?? s.material; } },
+      { label: 'Release', kind: 'select', options: (Object.keys(RELEASE) as ReleaseKind[]).map((k) => ({ value: k, label: RELEASE[k].label })), get: () => s.release,
+        hint: 'What the cured layer is peeled off: the vat film, or a tilting vat or flexible film that peels it from one side.', set: (v) => { s.release = v; } },
+    ]),
+    sec('Exposure', [
+      { label: 'Layer height (mm)', kind: 'number', min: 0.01, max: 0.3, step: 0.01, get: () => s.layerHeight, set: (v) => { s.layerHeight = v; } },
+      { label: 'Exposure (s)', kind: 'number', min: 0.1, max: 60, step: 0.1, get: () => s.exposure, set: (v) => { s.exposure = v; } },
+      { label: 'Bottom layers', kind: 'number', min: 0, max: 50, step: 1, get: () => s.bottomLayers, set: (v) => { s.bottomLayers = Math.round(v); } },
+      { label: 'Bottom exposure (s)', kind: 'number', min: 0.1, max: 200, step: 0.5, get: () => s.bottomExposure, set: (v) => { s.bottomExposure = v; } },
+      { label: 'Light at the vat (mW/cm²)', kind: 'number', min: 0.5, max: 50, step: 0.5, get: () => s.irradiance, set: (v) => { s.irradiance = v; },
+        hint: 'The screen\'s irradiance at the vat floor. With the exposure time it sets the dose, and so how deep each layer cures.' },
+    ]),
+    sec('Lift', [
+      { label: 'Lift distance (mm)', kind: 'number', min: 0, max: 20, step: 0.5, get: () => s.liftDistance, set: (v) => { s.liftDistance = v; } },
+      { label: 'Lift speed (mm/min)', kind: 'number', min: 1, max: 1000, step: 5, get: () => s.liftSpeed, set: (v) => { s.liftSpeed = v; },
+        hint: 'Faster lifts peel harder: the film has less time to let go and the resin has less time to flow in under the part.' },
+      { label: 'Retract speed (mm/min)', kind: 'number', min: 1, max: 1000, step: 5, get: () => s.retractSpeed, set: (v) => { s.retractSpeed = v; } },
+      { label: 'Wait before exposure (s)', kind: 'number', min: 0, max: 30, step: 0.5, get: () => s.waitBefore, set: (v) => { s.waitBefore = v; } },
+      { label: 'Resin temperature (°C)', kind: 'number', min: 10, max: 50, step: 1, get: () => s.resinTemp, set: (v) => { s.resinTemp = v; },
+        hint: 'Cold resin is thicker: it peels harder and flows back under the part more slowly.' },
+    ], false),
+    sec('Analysis', [
+      { label: 'Pixel size (mm, 0 = auto)', kind: 'number', min: 0, max: 1, step: 0.01, get: () => s.pitch, set: (v) => { s.pitch = v; },
+        hint: "The size of a pixel in WarpSim's layer images. Auto uses the printer's own pixel, made coarser when a large part would not fit in memory." },
+    ], false),
+  ];
+}

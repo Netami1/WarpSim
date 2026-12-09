@@ -17,6 +17,9 @@ import { renderLayerCharts, renderTornado } from './ui/charts';
 import { initSplitters, LAYOUT_KEY } from './ui/splitters';
 import { formSection, hideFieldTip, initFieldTips, type Field } from './ui/form';
 import { drawLegend } from './ui/legend';
+import { defaultResinSettings } from './resin/settings';
+import type { ResinSettings } from './resin/types';
+import { resinSections } from './resin/ui';
 import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 
 // ------------------------------------------------------------------ state
@@ -68,10 +71,15 @@ interface State {
   localMsg: string;
   /** the note about the browser's "upload" prompt is showing, before the folder picker opens */
   pickExplain: boolean;
+  /** which kind of printer WarpSim simulates: FDM, or bottom-up resin (MSLA / DLP / SLA) */
+  mode: 'fdm' | 'resin';
+  resin: ResinSettings;
 }
 
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
 const SEL_KEY = 'warpsim.selection';
+const MODE_KEY = 'warpsim.mode';
+const savedMode = (() => { try { return localStorage.getItem(MODE_KEY) === 'resin' ? 'resin' : 'fdm'; } catch { return 'fdm'; } })();
 type Selection = Pick<State, 'printerId' | 'filamentName' | 'processName' | 'plate'> & { plateMax?: number };
 const savedSel = (() => { try { return JSON.parse(localStorage.getItem(SEL_KEY) ?? 'null') as Selection | null; } catch { return null; } })();
 const st: State = {
@@ -87,6 +95,7 @@ const st: State = {
   tab: 'summary',
   busy: false,
   slicer: '', server: null, local: null, localHandle: null, localMsg: '', pickExplain: false,
+  mode: savedMode, resin: defaultResinSettings(),
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
@@ -154,6 +163,11 @@ viewerReady = true;
 /** The aux fan arrow follows the printer's fan side and the speed set; at 0% it is hidden. */
 /** What the 3D view draws from the settings: the aux fan arrow and the brim. */
 function showSettingsInView() {
+  if (st.mode === 'resin') {
+    viewer.setAuxFan('none', 0);
+    viewer.setBrim({ ...st.settings, process: { ...st.settings.process, brimType: 'none' } });
+    return;
+  }
   showAuxFan();
   viewer.setBrim(st.settings);
 }
@@ -184,7 +198,10 @@ viewer.onObjectMoved = (id, x, y) => {
   if (o) { o.x = x; o.y = y; }
   sceneChanged();
 };
-const layout = (): PlateLayout => ({ n: st.plates, w: st.settings.printer.bed[0], d: st.settings.printer.bed[1] });
+/** The build plates: the FDM printer's bed, or the resin printer's build area. */
+const layout = (): PlateLayout => st.mode === 'resin'
+  ? { n: st.plates, w: st.resin.printer.build[0], d: st.resin.printer.build[1] }
+  : { n: st.plates, w: st.settings.printer.bed[0], d: st.settings.printer.bed[1] };
 let shownLayout: PlateLayout | null = null;
 /** Draws the plates for the current printer; on a new bed size the parts keep their spot on their plate. */
 function updateBed() {
@@ -217,7 +234,7 @@ function renderViewControls() {
   const host = $('view-controls');
   const snaps = r?.snapshots ?? [];
   host.innerHTML = `
-    <label>View <select id="vc-mode">${VIEW_MODES.map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!r && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
+    <label>View <select id="vc-mode">${(st.mode === 'resin' ? VIEW_MODES.slice(0, 1) : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!r && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
     ${r && ['onbed', 'after', 'bed', 'strain'].includes(viewer.mode) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && (viewer.mode === 'onbed' || viewer.mode === 'after') ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
@@ -427,6 +444,11 @@ function updateRunButtons() {
   const optApplied = lastRun.applied === sk;
   const optDone = (!!st.opt && lastRun.opt === sk) || optApplied;
   const off = st.busy || !st.mesh;
+  if (st.mode === 'resin') {
+    for (const b of [sim, sens, opt]) { b.disabled = true; b.classList.remove('done'); b.title = 'Resin mode is being built: its simulation is not ready yet'; }
+    sim.classList.add('primary'); opt.classList.remove('primary');
+    return;
+  }
   sim.disabled = off || simDone;
   sens.disabled = off || sensDone;
   opt.disabled = off || optDone;
@@ -524,6 +546,25 @@ async function runOptimize() {
     if ((e as Error).message !== 'Cancelled') alert(`Optimisation failed: ${(e as Error).message}`);
   } finally { poolStop(); setBusy(false); }
 }
+/** Switches between FDM and resin: the sidebar, results and views change; the loaded parts stay. */
+function setMode(m: State['mode']) {
+  if (st.busy || m === st.mode) return;
+  st.mode = m;
+  try { localStorage.setItem(MODE_KEY, m); } catch { /* private mode */ }
+  showMode();
+  updateBed();
+  sceneChanged();
+}
+function showMode() {
+  for (const id of ['fdm', 'resin'] as const) {
+    const b = $(`mode-${id}`);
+    b.classList.toggle('active', st.mode === id);
+    b.setAttribute('aria-pressed', String(st.mode === id));
+  }
+}
+$('mode-fdm').onclick = () => setMode('fdm');
+$('mode-resin').onclick = () => setMode('resin');
+showMode();
 $('btn-sim').onclick = simulate;
 $('btn-sens').onclick = runSensitivity;
 $('btn-opt').onclick = runOptimize;
@@ -532,7 +573,7 @@ runButtonsReady = true;
 // source, then reload. (The copy of the slicer's presets stays cached; it is data, not a setting.)
 $('btn-reset').onclick = () => {
   if (!confirm('Reset WarpSim? This removes the loaded model and results and puts every setting back to its default.')) return;
-  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); localStorage.removeItem(LAYOUT_KEY); } catch { /* private mode */ }
+  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); localStorage.removeItem(LAYOUT_KEY); localStorage.removeItem(MODE_KEY); } catch { /* private mode */ }
   location.reload();
 };
 setBusy(false);
@@ -1051,7 +1092,7 @@ function renderSidebar() {
   ], true, `
     <div class="file-row">
       <button id="btn-open">Open model…</button>
-      <button id="btn-import">Import Bambu settings…</button>
+      <button id="btn-import"${st.mode === 'resin' ? ' hidden' : ''}>Import Bambu settings…</button>
       <input id="file-model" type="file" accept=".stl,.3mf,.obj,.ply" hidden>
       <input id="file-cfg" type="file" accept=".json,.3mf,.config" hidden>
     </div>
@@ -1072,6 +1113,11 @@ function renderSidebar() {
       if (lm?.bambuConfig) applyBambuConfig(lm.bambuConfig); else alert('No Bambu Studio settings found in that 3MF.');
     } else importConfigFile(f);
   };
+  if (st.mode === 'resin') {
+    for (const el of resinSections(st.resin, (rebuild) => { markStale(); if (rebuild) { updateBed(); renderSidebar(); } })) sb.appendChild(el);
+    sb.scrollTop = scroll;
+    return;
+  }
 
   // Printer & materials
   const fils = filamentsFor(st.printerId);
@@ -1265,7 +1311,7 @@ function plateNotes() {
   if (st.plates > 1 || pl.length > 1) out.push(`<div class="note">Plate ${st.plateSel + 1}${st.plates > 1 ? ` of ${st.plates}` : ''}: ${parts(here.length)} simulated together.</div>`);
   if (!here.length) out.push('<div class="note warn">This plate is empty: drag parts onto it, or click another plate.</div>');
   const edge = here.filter((p) => !p.inside);
-  if (edge.length) out.push(`<div class="note warn">⚠ ${edge.map((p) => p.o.name).slice(0, 3).join(', ')}${edge.length > 3 ? '…' : ''} ${edge.length === 1 ? 'sticks' : 'stick'} out past the plate edge (shown in amber). Bambu Studio would not slice this plate.</div>`);
+  if (edge.length) out.push(`<div class="note warn">⚠ ${edge.map((p) => p.o.name).slice(0, 3).join(', ')}${edge.length > 3 ? '…' : ''} ${edge.length === 1 ? 'sticks' : 'stick'} out past the plate edge (shown in amber). ${st.mode === 'resin' ? 'It will not fit on the build plate.' : 'Bambu Studio would not slice this plate.'}</div>`);
   const off = pl.filter((p) => p.plate < 0).length;
   if (off) out.push(`<div class="note">${parts(off)} off the plates, not simulated.</div>`);
   out.push(`<div class="note">Drag a part to move it${pl.length > 1 ? ' (and pick it to orient)' : ''}${st.plates > 1 ? '; click a plate to select it' : ''}.</div>`);
@@ -1317,6 +1363,10 @@ function partVerdicts(m: Metrics): { name: string; kind: LiftKind; peelRisk: num
 
 function renderMetrics() {
   const host = $('metrics');
+  if (st.mode === 'resin') {
+    host.innerHTML = `<p class="muted">Resin mode is being built. Load a model and set the printer, resin and exposure on the left; the layer-by-layer resin simulation comes next.</p>`;
+    return;
+  }
   const r = st.result;
   if (!r) {
     host.innerHTML = st.mesh
@@ -1348,6 +1398,11 @@ function renderMetrics() {
 }
 
 function renderTabs() {
+  if (st.mode === 'resin') {
+    $('tabs').innerHTML = '<button class="active">Summary</button>';
+    $('tab-body').innerHTML = `<p class="muted">WarpSim's resin mode will simulate bottom-up resin prints layer by layer: the peel force on each layer against what holds the part to the plate, islands and overhangs that need supports, suction cups and resin traps, supports too thin for the peel, and curl from cure shrinkage.</p>`;
+    return;
+  }
   const tabs: { id: State['tab']; label: string }[] = [
     { id: 'summary', label: 'Summary' },
     { id: 'layers', label: 'Cooling per layer' },
