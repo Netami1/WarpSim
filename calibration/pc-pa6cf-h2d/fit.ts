@@ -20,7 +20,7 @@ const SET = process.env.SET ? JSON.parse(process.env.SET) : {};
 // while its top went on (the scan's top minus bed face)
 const MEASURED: Record<number, { bar: number | null; block: number | null; blockTop: number | null; blockLift: number | null }> = {
   1: { bar: -0.13, block: 0.17, blockTop: 0.06, blockLift: 0.10 },
-  2: { bar: -0.48, block: null, blockTop: null, blockLift: null },
+  2: { bar: -0.48, block: 0.10, blockTop: 0.09, blockLift: 0.01 },
 };
 
 function boxes(bs: number[][]): MeshData {
