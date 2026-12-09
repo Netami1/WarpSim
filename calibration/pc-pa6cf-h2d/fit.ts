@@ -16,9 +16,11 @@ const ONLY = process.env.RUNS ? process.env.RUNS.split(',').map(Number) : null;
 const SET = process.env.SET ? JSON.parse(process.env.SET) : {};
 
 // what the scans measured, mm (runs.md); null where the scan doesn't show it
-const MEASURED: Record<number, { bar: number | null; block: number | null; blockTop: number | null }> = {
-  1: { bar: -0.13, block: 0.16, blockTop: null },
-  2: { bar: null, block: null, blockTop: null },
+// blockLift: how much thinner the block's ends came out than its middle, i.e. how far they sat off the plate
+// while its top went on (the scan's top minus bed face)
+const MEASURED: Record<number, { bar: number | null; block: number | null; blockTop: number | null; blockLift: number | null }> = {
+  1: { bar: -0.13, block: 0.17, blockTop: 0.06, blockLift: 0.10 },
+  2: { bar: null, block: null, blockTop: null, blockLift: null },
 };
 
 function boxes(bs: number[][]): MeshData {
@@ -49,21 +51,22 @@ function merge(dst: any, src: any) {
   }
 }
 
-/** A piece's face after removal (layer 'bottom' or 'top' of its nodes), levelled; ends minus middle. */
-function ends(r: SimResult, front: boolean, half: number, face: 'bottom' | 'top') {
+/** A piece's face after removal (layer 'bottom' or 'top' of its nodes), levelled; ends minus middle.
+ *  'lift': the bottom's height off the plate during the print, ends minus middle (not levelled). */
+function ends(r: SimResult, front: boolean, half: number, face: 'bottom' | 'top' | 'lift') {
   const { nx, ny, dx, origin } = r.grid;
   const NX = nx + 1, NY = ny + 1;
-  const all: { x: number; y: number; k: number; after: number }[] = [];
+  const all: { x: number; y: number; k: number; after: number; on: number }[] = [];
   r.nodes.forEach((g, i) => {
     const k = Math.floor(g / (NX * NY));
     const x = origin[0] + (g % NX) * dx, y = origin[1] + (Math.floor(g / NX) % NY) * dx;
     if ((y < SPLIT) !== front) return;
-    all.push({ x, y, k, after: r.dispAfter[3 * i + 2] });
+    all.push({ x, y, k, after: r.dispAfter[3 * i + 2], on: r.dispOnBed[3 * i + 2] });
   });
   // top: the highest node layer each column reaches (the bar's rib and base both count, as a scan of its top would)
   const topK = new Map<string, number>();
   for (const p of all) { const key = `${p.x},${p.y}`; topK.set(key, Math.max(topK.get(key) ?? 0, p.k)); }
-  const pts = all.filter((p) => (face === 'bottom' ? p.k === 0 : p.k === topK.get(`${p.x},${p.y}`)));
+  const pts = all.filter((p) => (face === 'top' ? p.k === topK.get(`${p.x},${p.y}`) : p.k === 0));
   const n = pts.length;
   let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sz = 0, sxz = 0, syz = 0;
   for (const p of pts) { sx += p.x; sy += p.y; sxx += p.x * p.x; syy += p.y * p.y; sxy += p.x * p.y; sz += p.after; sxz += p.x * p.after; syz += p.y * p.after; }
@@ -71,7 +74,7 @@ function ends(r: SimResult, front: boolean, half: number, face: 'bottom' | 'top'
   const det = (m: number[][]) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
   const D = det(M);
   const [a, b, c] = [0, 1, 2].map((k) => det(M.map((row, i) => row.map((v, j) => (j === k ? rhs[i] : v)))) / D);
-  const res = pts.map((p) => p.after - (a * p.x + b * p.y + c));
+  const res = pts.map((p) => (face === 'lift' ? p.on : p.after - (a * p.x + b * p.y + c)));
   const cx = sx / n;
   const mean = (f: (i: number) => boolean) => {
     let s = 0, k = 0;
@@ -83,7 +86,7 @@ function ends(r: SimResult, front: boolean, half: number, face: 'bottom' | 'top'
 
 const f = (v: number | null) => (v == null ? '-' : (v >= 0 ? '+' : '') + v.toFixed(2));
 console.log(`res ${RES}  room ${ROOM} °C  glue ${GLUE}  overrides ${JSON.stringify(SET)}`);
-console.log('| Run | Bar bed face: model / scan | Block bed face: model / scan | Block top: model / scan | Chamber at end |\n|---|---|---|---|---|');
+console.log('| Run | Bar bed face: model / scan | Block bed face: model / scan | Block top: model / scan | Block lift while printing: model / scan | Chamber at end |\n|---|---|---|---|---|---|');
 for (const run of RUNS) {
   if (ONLY && !ONLY.includes(run.run)) continue;
   const s = buildSettings('H2D', run.filament, '0.20mm Standard @BBL H2D', 'textured_pei');
@@ -97,5 +100,5 @@ for (const run of RUNS) {
   merge(s, SET);
   const r = sess.run(s, undefined, true);
   const m = MEASURED[run.run];
-  console.log(`| ${run.run} ${run.label} | ${f(ends(r, true, 100, 'bottom'))} / ${f(m.bar)} | ${f(ends(r, false, 75, 'bottom'))} / ${f(m.block)} | ${f(ends(r, false, 75, 'top'))} / ${f(m.blockTop)} | ${r.metrics.chamberTemp.toFixed(0)} °C |`);
+  console.log(`| ${run.run} ${run.label} | ${f(ends(r, true, 100, 'bottom'))} / ${f(m.bar)} | ${f(ends(r, false, 75, 'bottom'))} / ${f(m.block)} | ${f(ends(r, false, 75, 'top'))} / ${f(m.blockTop)} | ${f(ends(r, false, 75, 'lift'))} / ${f(m.blockLift)} | ${r.metrics.chamberTemp.toFixed(0)} °C |`);
 }
