@@ -5,7 +5,7 @@ WarpSim's predictions in README.md assume a 25 °C room.
 | Run | Date | Room | Chamber | Lift on bed | Taken off | Notes |
 |---|---|---|---|---|---|---|
 | 1 PC | 2026-12-08 | not logged | heater at 65 °C, no temperature log | not paper-checked; nothing seen lifting | at about a 40 °C bed | Overture PC Professional, Textured PEI with Bambu glue stick, the plate as `build.py` writes it. |
-| 2 PA6-CF | | | | | | Not printed yet. |
+| 2 PA6-CF | 2026-12-08 | not logged | heater at 60 °C (the plate's setting), no temperature log | not logged | not logged | Bambu PA6-CF, Textured PEI with Bambu glue stick. The AMS slot had to be set to Generic PA-CF to take it, so it printed on that profile; whether the nozzle, flow and retraction were set back to Bambu PA6-CF's (275 °C, 0.96, 1.5 mm) isn't logged. |
 
 ## Scans
 
@@ -17,6 +17,7 @@ the middle.
 | Piece | What the scan holds | Measured | Project |
 |---|---|---|---|
 | Run 1 bar | bed face and sides; the top wasn't captured | bed face flatness 0.26 mm (plane σ 0.049); **ends -0.13 mm** (both ends alike: -0.11 against +0.02 in the middle). Flat to ±0.05 mm over the middle 150 mm, the drop is in the last 15-20 mm at each end | PC_Test_Ribbed/pc_run1_bar.scanruler |
+| Run 2 bar | the whole bar | bed face flatness 0.62 mm (plane σ 0.16, mostly the bow); **ends -0.48 mm: arched, ends down**, even at both ends (-0.30 and -0.33 against +0.16 in the middle), a smooth curve end to end. Base top (beside the rib) the same shape, -0.47 mm; 3.90-3.96 mm thick at the ends and 3.93 in the middle, so the whole bar bent after removal | PA_Test_Ribbed/pa_run2_bar.scanruler |
 | Run 1 block | the whole block (rescanned as one merged mesh, lying on its side) | bed face flatness 0.27 mm (plane σ 0.058, the PEI texture; the face without markers); **bed face ends +0.17 mm, ends up** (+0.12 and +0.10 against -0.06 in the middle), rising over the last 20-25 mm at each end. Top (0.6 mm marker dots left out): ends +0.06 mm (+0.09 and +0.03). Thickness 29.87 mm in the middle, 29.79 and 29.75 at the ends: **the ends 0.10 mm thinner** | PC_Test_Bar/pc_run1_block.scanruler |
 
 `fit.ts` measures WarpSim's pieces the same way (Normal resolution, 25 °C room, with glue):
@@ -27,6 +28,7 @@ the middle.
 | Run 1 block, bed face | +0.93 mm | +0.17 mm |
 | Run 1 block, top | +0.83 mm | +0.06 mm |
 | Run 1 block, lift while printing (ends thinner) | 0.47 mm | 0.10 mm |
+| Run 2 bar, bed face | -0.22 mm | -0.48 mm |
 
 The bar: the same shape as the ASA bars (ends down) but a quarter of their size. The ASA bars followed
 0.0151 mm per °C of bed minus chamber, which would give -0.60 mm here (105 - 65 °C). The explanation in
@@ -40,3 +42,9 @@ printing (the ends came out that much thinner, so they sat that far off the plat
 rest, about 0.06 mm, after removal (the top came out ends up by that much). WarpSim is about five times too high on
 both: 0.47 mm while printing, and the top 0.83 mm ends up after removal. Like the ASA blocks at a 100 °C bed (+0.03 to +0.11 mm), the
 block came out far flatter than predicted.
+
+The PA6-CF bar: arched ends down like the ASA and PC bars, 0.48 mm, close to what the ASA bars' rule gives for
+the same 40 °C between bed and chamber (0.60 mm) and nearly four times the PC bar. That fits the explanation above:
+nylon's glass transition sits well below a 100 °C bed, so its bottom creeps flat on the bed and locks in, as
+ASA's does at about its own glass transition; PC's sits well above, and its bar barely arched. WarpSim's -0.22 mm
+is about half the scan.
