@@ -20,6 +20,10 @@ import { drawLegend } from './ui/legend';
 import { defaultResinSettings } from './resin/settings';
 import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
+import { sliceInWorkers } from './resin/run';
+import { choosePitch } from './resin/slice';
+import { layerRGBA, resinRun, type ResinRun } from './resin/result';
+import { meshBounds } from './sim/voxelize';
 import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 
 // ------------------------------------------------------------------ state
@@ -74,6 +78,9 @@ interface State {
   /** which kind of printer WarpSim simulates: FDM, or bottom-up resin (MSLA / DLP / SLA) */
   mode: 'fdm' | 'resin';
   resin: ResinSettings;
+  resinRun: ResinRun | null;
+  /** the layer the resin Layer view shows */
+  resinLayer: number;
 }
 
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
@@ -95,7 +102,7 @@ const st: State = {
   tab: 'summary',
   busy: false,
   slicer: '', server: null, local: null, localHandle: null, localMsg: '', pickExplain: false,
-  mode: savedMode, resin: defaultResinSettings(),
+  mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinLayer: 0,
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
@@ -104,7 +111,7 @@ let chamberBeforeOpen: number | null = null;
  * changed since: running it again would give the same answer. `applied` is the optimizer's suggestion once
  * applied, so Optimize rests on it too. (Up here: settings are built, and the buttons asked, before the rest loads.)
  */
-const lastRun = { sim: '', sens: '', opt: '', applied: '' };
+const lastRun = { sim: '', sens: '', opt: '', applied: '', resin: '' };
 const meshIds = new WeakMap<object, number>();
 let meshSeq = 0, runButtonsReady = false;
 /** set once the viewer exists: settings change before it does, at start-up */
@@ -150,7 +157,7 @@ function rebuildSettings() {
 }
 function markStale() {
   if (viewerReady) showSettingsInView();
-  st.stale = !!st.result;
+  st.stale = st.mode === 'resin' ? !!st.resinRun : !!st.result;
   st.sens = st.sens ? st.sens : null;
   renderMetrics();
   updateRunButtons();
@@ -227,6 +234,16 @@ const VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: 'fill', label: 'Walls / infill' },
 ];
 
+const RESIN_VIEW_MODES: { id: ViewMode; label: string }[] = [
+  { id: 'model', label: 'Model' },
+  { id: 'layer', label: 'Layers' },
+];
+/** The Layer slider's readout: which layer, its height and its cured area. */
+function resinLayerLabel() {
+  const r = st.resinRun!, k = st.resinLayer, S = r.stack;
+  return `${k + 1} / ${S.layers.length} · ${(S.z0 + (k + 1) * S.layerHeight).toFixed(2)} mm · ${r.areas[k].toFixed(0)} mm²`;
+}
+
 const plateCount = (i: number) => { const L = layout(); return st.objects.filter((o) => placement(o, L).plate === i).length; };
 
 function renderViewControls() {
@@ -234,7 +251,8 @@ function renderViewControls() {
   const host = $('view-controls');
   const snaps = r?.snapshots ?? [];
   host.innerHTML = `
-    <label>View <select id="vc-mode">${(st.mode === 'resin' ? VIEW_MODES.slice(0, 1) : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!r && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
+    <label>View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? st.resinRun : r) && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
+    ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${st.resinRun.stack.layers.length}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
     ${r && ['onbed', 'after', 'bed', 'strain'].includes(viewer.mode) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && (viewer.mode === 'onbed' || viewer.mode === 'after') ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
@@ -255,7 +273,9 @@ function renderViewControls() {
     st.plateSel = st.plates - 1;
     updateBed(); sceneChanged(); viewer.frameSelected();
   };
-  $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; viewer.refresh(); renderViewControls(); };
+  $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; if (st.mode === 'resin') showResinLayer(); else viewer.refresh(); renderViewControls(); };
+  const ly = document.getElementById('vc-layer') as HTMLInputElement | null;
+  if (ly) ly.oninput = () => { st.resinLayer = +ly.value - 1; $('vc-layerv').textContent = resinLayerLabel(); showResinLayer(); };
   const ex = document.getElementById('vc-ex') as HTMLInputElement | null;
   if (ex) ex.oninput = () => { viewer.exaggeration = +ex.value; $('vc-exv').textContent = `×${ex.value}`; viewer.refresh(); };
   const tt = document.getElementById('vc-t') as HTMLInputElement | null;
@@ -428,6 +448,7 @@ const meshId = () => {
   return i;
 };
 const simKey = () => `${meshId()}|${JSON.stringify(st.settings)}`;
+const resinKey = () => `${meshId()}|${JSON.stringify({ ...st.resin, printer: st.resin.printer.id, material: st.resin.material.id })}`;
 /** Sensitivity and Optimize run at their own resolution, over the ticked settings. */
 const searchKey = () => `${meshId()}|${JSON.stringify(optSettings(st.settings))}|${[...st.paramsOn].sort().join()}`;
 
@@ -445,8 +466,11 @@ function updateRunButtons() {
   const optDone = (!!st.opt && lastRun.opt === sk) || optApplied;
   const off = st.busy || !st.mesh;
   if (st.mode === 'resin') {
-    for (const b of [sim, sens, opt]) { b.disabled = true; b.classList.remove('done'); b.title = 'Resin mode is being built: its simulation is not ready yet'; }
-    sim.classList.add('primary'); opt.classList.remove('primary');
+    const done = !!st.resinRun && lastRun.resin === resinKey();
+    sim.disabled = off || done;
+    sim.classList.toggle('primary', !done); sim.classList.toggle('done', done);
+    sim.title = !st.mesh ? 'Load a model or pick a sample part first' : done ? 'Up to date: nothing has changed since the last simulation' : 'Slice the print into layers and check each one';
+    for (const b of [sens, opt]) { b.disabled = true; b.classList.remove('done', 'primary'); b.title = 'Not in resin mode yet'; }
     return;
   }
   sim.disabled = off || simDone;
@@ -471,9 +495,11 @@ function setBusy(b: boolean) {
 }
 /** Lets the browser paint (the overlay) before a long synchronous step. */
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
-$('btn-cancel').onclick = () => { cancel(); setBusy(false); };
+let resinAbort: AbortController | null = null;
+$('btn-cancel').onclick = () => { if (resinAbort) { resinAbort.abort(); resinAbort = null; } else cancel(); setBusy(false); };
 
 async function simulate() {
+  if (st.mode === 'resin') return simulateResin();
   if (!st.mesh || st.busy) return;
   setBusy(true);
   showProgress('Starting', 0);
@@ -507,6 +533,42 @@ async function simulate() {
   } catch (e) {
     if ((e as Error).message !== 'Cancelled') alert(`Simulation failed: ${(e as Error).message}`);
   } finally { poolStop(); setBusy(false); }
+}
+
+/** Resin: slices the plate into layer images on the worker pool and shows the top layer. */
+async function simulateResin() {
+  if (!st.mesh || st.busy) return;
+  const s = st.resin, mesh = st.mesh, key = resinKey();
+  const b = meshBounds(mesh);
+  const size: [number, number, number] = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - Math.max(0, b.min[2])];
+  const pitch = s.pitch > 0 ? s.pitch : choosePitch(size, s.layerHeight, (s.printer.pixelUm[0] + s.printer.pixelUm[1]) / 2000);
+  setBusy(true);
+  showProgress('Slicing into layers', 0);
+  resinAbort = new AbortController();
+  try {
+    const stack = await sliceInWorkers(mesh, s.layerHeight, pitch, (f) => showProgress('Slicing into layers', f), resinAbort.signal);
+    if (mesh !== st.mesh) return;
+    st.resinRun = resinRun(stack, s);
+    st.resinLayer = st.resinRun.peakLayer;
+    lastRun.resin = key;
+    st.stale = false;
+    viewer.mode = 'layer';
+    showResinLayer();
+  } catch (e) {
+    if ((e as Error).name !== 'AbortError') alert(`Resin simulation failed: ${(e as Error).message}`);
+  } finally {
+    resinAbort = null;
+    setBusy(false);
+    renderViewControls(); renderMetrics(); renderTabs();
+  }
+}
+/** Draws the chosen layer over the part in the Layer view (and nothing in the other views). */
+function showResinLayer() {
+  const r = st.resinRun;
+  if (!r || viewer.mode !== 'layer') { viewer.setLayerOverlay(null); viewer.refresh(); return; }
+  const k = Math.max(0, Math.min(r.stack.layers.length - 1, st.resinLayer)), S = r.stack;
+  viewer.setLayerOverlay({ rgba: layerRGBA(S, k), w: S.nx, h: S.ny, origin: S.origin, size: [S.nx * S.pitch, S.ny * S.pitch], z: S.z0 + (k + 1) * S.layerHeight });
+  viewer.refresh();
 }
 
 function activeParams(): ParamSpec[] {
@@ -642,6 +704,8 @@ function sceneChanged(reframe = false) {
   viewer.select(st.selId);
   st.mesh = plateMesh(st.objects, st.plateSel, layout());
   st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
+  st.resinRun = null;
+  viewer.setLayerOverlay(null);
   updateRunButtons();
   renderOptBanner();
   viewer.mode = 'model';
@@ -1364,7 +1428,19 @@ function partVerdicts(m: Metrics): { name: string; kind: LiftKind; peelRisk: num
 function renderMetrics() {
   const host = $('metrics');
   if (st.mode === 'resin') {
-    host.innerHTML = `<p class="muted">Resin mode is being built. Load a model and set the printer, resin and exposure on the left; the layer-by-layer resin simulation comes next.</p>`;
+    const rr = st.resinRun;
+    if (!rr) {
+      host.innerHTML = st.mesh
+        ? `<p class="muted">Ready. Press <b>Simulate</b> to slice the print into layers. Resin mode is being built: the layer checks come next.</p>`
+        : `<p class="muted">Load a model (or pick a sample part on the left), choose the printer and resin, then press <b>Simulate</b>.</p>`;
+      return;
+    }
+    const S = rr.stack;
+    host.innerHTML = `
+    <div class="tile"><div class="k">Layers</div><div class="v">${S.layers.length.toLocaleString()}</div><div class="s muted">${st.resin.layerHeight} mm each</div></div>
+    <div class="tile"><div class="k">Largest layer</div><div class="v">${rr.areas[rr.peakLayer].toFixed(0)} mm²</div><div class="s muted">layer ${rr.peakLayer + 1}, ${(S.z0 + (rr.peakLayer + 1) * S.layerHeight).toFixed(1)} mm up</div></div>
+    <div class="tile"><div class="k">Print time (est.)</div><div class="v">${fmtTime(rr.printTime)}</div><div class="s muted">${S.nx}×${S.ny} px at ${(S.pitch * 1000).toFixed(0)} µm</div></div>
+    ${st.stale ? '<div class="tile" style="align-self:center;border-style:dashed"><div class="k">Settings changed</div><div class="s">Press Simulate to update</div></div>' : ''}`;
     return;
   }
   const r = st.result;

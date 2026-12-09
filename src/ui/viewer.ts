@@ -6,7 +6,18 @@ import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { brimMesh } from './brim';
 import { buildWarpMesh, denseNodalField, fieldAt, gridPlaces, nodalFromVoxels, sampleDense, warpAt, type GridPlace, type WarpMesh } from './meshwarp';
 
-export type ViewMode = 'model' | 'onbed' | 'after' | 'temp' | 'strain' | 'bed' | 'fill';
+export type ViewMode = 'model' | 'onbed' | 'after' | 'temp' | 'strain' | 'bed' | 'fill' | 'layer';
+
+/** An image lying flat at height `z` over the selected plate (e.g. a slice), the parts cut away above it. */
+export interface LayerOverlay {
+  rgba: Uint8Array;
+  w: number;
+  h: number;
+  /** plate mm of the image's lowest-x, lowest-y corner, and its size */
+  origin: [number, number];
+  size: [number, number];
+  z: number;
+}
 
 // Sequential single-hue ramps (light -> dark). Blue for warp magnitude, orange for temperature.
 const BLUE = ['#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e'];
@@ -167,6 +178,9 @@ export class Viewer {
   /** temperature part-way through the print: the cut (keeps z <= constant), its cap and the simulated mesh the stencil counts */
   private clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
   private capGroup = new THREE.Group();
+  private overlay: THREE.Mesh | null = null;
+  private overlayClip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+  private overlayOn = false;
   private stencilGeo: THREE.BufferGeometry | null = null;
   private cap: { h: number; layer: number; vals: Float32Array } | null = null;
   /** the simulated mesh, for telling whether a point of the cut is inside the part */
@@ -533,6 +547,39 @@ export class Viewer {
   }
 
   /** `mesh` is the mesh that was simulated (the plate's parts, in the grid's coordinates). */
+/** Shows (or, with null, removes) a layer image lying at its height; the parts are cut away above it. */
+  setLayerOverlay(o: LayerOverlay | null) {
+    if (this.overlay) {
+      this.resultGroup.remove(this.overlay);
+      this.overlay.geometry.dispose();
+      const m = this.overlay.material as THREE.MeshBasicMaterial;
+      m.map?.dispose(); m.dispose();
+      this.overlay = null;
+    }
+    this.overlayOn = !!o;
+    if (o) {
+      this.overlayClip.constant = o.z;
+      const tex = new THREE.DataTexture(o.rgba, o.w, o.h, THREE.RGBAFormat);
+      tex.magFilter = THREE.NearestFilter;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+      const quad = new THREE.Mesh(new THREE.PlaneGeometry(o.size[0], o.size[1]), mat);
+      quad.position.set(o.origin[0] + o.size[0] / 2, o.origin[1] + o.size[1] / 2, o.z + 0.01);
+      quad.renderOrder = 4;
+      this.overlay = quad;
+      this.resultGroup.add(quad);
+    }
+    this.applyOverlayClip();
+  }
+  private applyOverlayClip() {
+    for (const mesh of this.objMeshes.values()) {
+      const m = mesh.material as THREE.MeshStandardMaterial;
+      m.clippingPlanes = this.overlayOn ? [this.overlayClip] : null;
+      m.needsUpdate = true;
+    }
+  }
+
   setResult(r: SimResult | null, mesh: MeshData | null = null) {
     this.result = r;
     this.clearCap();
@@ -566,7 +613,8 @@ export class Viewer {
     this.clearCap();
     const r = this.result;
     const ghost = !!r && this.mode !== 'model';
-    this.objGroup.visible = !this.busy && (this.mode === 'model' || (this.showModel && ghost));
+    this.objGroup.visible = !this.busy && (this.mode === 'model' || this.mode === 'layer' || (this.showModel && ghost));
+    this.applyOverlayClip();
     for (const mesh of this.objMeshes.values()) {
       const m = mesh.material as THREE.MeshStandardMaterial;
       m.opacity = ghost ? 0.18 : 1;
