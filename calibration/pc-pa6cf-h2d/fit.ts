@@ -1,7 +1,7 @@
 // Scores WarpSim against the scanned PC / PA6-CF pieces (runs.md), measured the way the scans were:
 // a face after removal, levelled on its best-fit plane, then the mean of the outer 10 mm at each end
 // minus the middle 20 mm (negative: the ends sit lower than the middle). The bar is read on its bed
-// face; the block on its bed face and on its top (the PC block's scan has no bed face).
+// face; the block on its bed face, and on its top for scans that have one.
 // Run from the repo root: npx vite-node calibration/pc-pa6cf-h2d/fit.ts
 // Options (environment): ROOM=25 (room °C), RES=fast|normal|fine (default normal), GLUE=0,
 // RUNS=1 (only that run), SET='{"material":{"adhesion":1}}' (overrides, merged into the settings).
@@ -17,7 +17,7 @@ const SET = process.env.SET ? JSON.parse(process.env.SET) : {};
 
 // what the scans measured, mm (runs.md); null where the scan doesn't show it
 const MEASURED: Record<number, { bar: number | null; block: number | null; blockTop: number | null }> = {
-  1: { bar: -0.13, block: null, blockTop: -0.16 },
+  1: { bar: -0.13, block: 0.16, blockTop: null },
   2: { bar: null, block: null, blockTop: null },
 };
 

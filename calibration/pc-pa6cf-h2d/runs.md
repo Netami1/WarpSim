@@ -17,15 +17,14 @@ the middle.
 | Piece | What the scan holds | Measured | Project |
 |---|---|---|---|
 | Run 1 bar | bed face and sides; the top wasn't captured | bed face flatness 0.26 mm (plane σ 0.049); **ends -0.13 mm** (both ends alike: -0.11 against +0.02 in the middle). Flat to ±0.05 mm over the middle 150 mm, the drop is in the last 15-20 mm at each end | PC_Test_Ribbed/pc_run1_bar.scanruler |
-| Run 1 block | top and sides; scanned standing on its bed face, so **no bed face**, and the walls only reach 1-2 mm above it | top face flatness 0.27 mm (plane σ 0.058); **top ends -0.16 mm** (-0.12 and -0.10 against +0.05 in the middle), dropping over the last 20-25 mm at each end | PC_Test_Bar/pc_run1_block.scanruler |
+| Run 1 block | bed face and sides; scanned standing on its top, so the top wasn't captured and the walls stop 1-2 mm short of it (no thickness check) | bed face flatness 0.27 mm (plane σ 0.058, the PEI texture; no markers on it, as on every bed face); **ends +0.16 mm, ends up** (+0.12 and +0.10 against -0.05 in the middle), rising over the last 20-25 mm at each end | PC_Test_Bar/pc_run1_block.scanruler |
 
 `fit.ts` measures WarpSim's pieces the same way (Normal resolution, 25 °C room, with glue):
 
 | Piece | WarpSim | Scan |
 |---|---|---|
 | Run 1 bar, bed face | -0.04 mm | -0.13 mm |
-| Run 1 block, bed face | +0.93 mm | not scanned |
-| Run 1 block, top | +0.83 mm | -0.16 mm |
+| Run 1 block, bed face | +0.93 mm | +0.16 mm |
 
 The bar: the same shape as the ASA bars (ends down) but a quarter of their size. The ASA bars followed
 0.0151 mm per °C of bed minus chamber, which would give -0.60 mm here (105 - 65 °C). The explanation in
@@ -33,6 +32,7 @@ The bar: the same shape as the ASA bars (ends down) but a quarter of their size.
 glass transition is about 145 °C, so a 105 °C bed leaves it stiff and there is little to lock in. WarpSim's -0.04 mm
 is close.
 
-The block: WarpSim has it curling ends up by about 0.9 mm and coming off the plate (peel 11.3). Its top came
-out ends down instead. Without the bed face this can't say whether the block lifted while printing; a scan of its
-bed face (the block lying on its side or upside down) settles it.
+The block: curled ends up, the way WarpSim has it, but 0.16 mm against its 0.93 mm, and WarpSim has it coming off
+the plate (peel 11.3) where nothing was seen lifting (not paper-checked). Like the ASA block at a 100 °C bed
+(+0.03 to +0.11 mm), it came out far flatter than predicted. Without the top in the scan, it can't say how much
+of the curl happened while printing (thinner ends) and how much after.
