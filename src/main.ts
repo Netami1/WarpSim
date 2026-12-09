@@ -15,7 +15,9 @@ import { bedSurfaceTemp } from './sim/thermal';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, RemovalAdvice, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
 import { initSplitters, LAYOUT_KEY } from './ui/splitters';
-import { DEVIATION, deviationGradient, fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
+import { formSection, hideFieldTip, initFieldTips, type Field } from './ui/form';
+import { drawLegend } from './ui/legend';
+import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 
 // ------------------------------------------------------------------ state
 
@@ -196,41 +198,7 @@ function updateBed() {
 }
 updateBed();
 
-function renderLegend(l: LegendSpec | null) {
-  const el = $('legend');
-  if (!l) { el.hidden = true; return; }
-  el.hidden = false;
-  if (l.kind === 'deviation') {
-    const R = l.range!, d = R < 0.1 ? 3 : R < 10 ? 2 : 1;
-    const f = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(d)}`;
-    const ticks = [1, 0.5, 0, -0.5, -1].map((k, i) => `<span style="top:${i * 25}%">${f(k * R)}</span>`).join('');
-    const [lo, hi] = l.peak ?? [0, 0];
-    const off = lo < -R || hi > R;
-    el.innerHTML = `<div class="title">${l.title}</div>
-      <div class="dev">
-        <div class="dev-end">+ proud of the original</div>
-        <div class="dev-body">
-          <div class="dev-ramp">
-            <div class="dev-cap" style="background:${DEVIATION.over}" title="Beyond +${R} mm"></div>
-            <div class="dev-bar" style="background:${deviationGradient(!!l.stepped)}"></div>
-            <div class="dev-cap" style="background:${DEVIATION.under}" title="Beyond −${R} mm"></div>
-          </div>
-          <div class="dev-ticks">${ticks}</div>
-        </div>
-        <div class="dev-end">− sunk into it</div>
-      </div>
-      <div class="note">Range ${f(lo)} to ${f(hi)} mm${off ? ' · past the scale in the dark caps' : ''}</div>
-      ${l.note ? `<div class="note">${l.note}</div>` : ''}`;
-  } else if (l.kind === 'ramp') {
-    const digits = (l.max! - l.min!) < 1 ? 2 : (l.max! - l.min!) < 10 ? 1 : 0;
-    el.innerHTML = `<div class="title">${l.title}</div>
-      <div class="bar" style="background:linear-gradient(90deg, ${l.stops!.join(',')})"></div>
-      <div class="ticks"><span>${l.min!.toFixed(digits)}</span><span>${((l.min! + l.max!) / 2).toFixed(digits)}</span><span>${l.max!.toFixed(digits)}</span></div>
-      ${l.note ? `<div class="note">${l.note}</div>` : ''}`;
-  } else {
-    el.innerHTML = `<div class="title">${l.title}</div>` + l.items!.map((i) => `<div class="row"><span class="swatch" style="background:${i.color}"></span>${i.label}</div>`).join('');
-  }
-}
+function renderLegend(l: LegendSpec | null) { drawLegend($('legend'), l); }
 
 const VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: 'model', label: 'Model' },
@@ -1032,114 +1000,10 @@ async function importConfigFile(f: File) {
 
 // ------------------------------------------------------------------ sidebar
 
-interface Field {
-  label: string;
-  kind: 'number' | 'select' | 'check' | 'text';
-  get: () => unknown;
-  set: (v: any) => void;
-  options?: { value: string; label: string; group?: string }[];
-  min?: number; max?: number; step?: number;
-  hint?: string; // shown in a tooltip while the pointer is on the label
-  warn?: boolean; // the hint is a warning: a ⚠ by the label says there is one
-  show?: boolean;
-  rebuild?: boolean; // re-render the whole sidebar after change
-}
-
-/** Setting hints: a tooltip by the setting's name while the pointer rests on it. */
-const fieldTip = document.createElement('div');
-fieldTip.className = 'tooltip field-tip';
-fieldTip.hidden = true;
-fieldTip.setAttribute('role', 'tooltip');
-document.body.appendChild(fieldTip);
-let tipLabel: HTMLElement | null = null, tipTimer = 0;
-function hideFieldTip() { clearTimeout(tipTimer); tipLabel = null; fieldTip.hidden = true; }
-function showFieldTip(lab: HTMLElement) {
-  fieldTip.innerHTML = lab.dataset.tip ?? '';
-  fieldTip.hidden = false;
-  const r = lab.getBoundingClientRect(), w = fieldTip.offsetWidth, h = fieldTip.offsetHeight;
-  fieldTip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
-  fieldTip.style.top = `${r.bottom + 6 + h > innerHeight - 8 ? r.top - h - 6 : r.bottom + 6}px`;
-}
-{
-  const sb = $('sidebar');
-  sb.addEventListener('mouseover', (e) => {
-    const lab = (e.target as HTMLElement).closest<HTMLElement>('label.has-tip');
-    if (lab === tipLabel) return;
-    hideFieldTip();
-    if (!lab) return;
-    tipLabel = lab;
-    tipTimer = window.setTimeout(() => showFieldTip(lab), 250);
-  });
-  sb.addEventListener('mouseleave', hideFieldTip);
-  sb.addEventListener('scroll', hideFieldTip);
-}
-
+initFieldTips($('sidebar'));
+/** A sidebar section; any change marks the results stale, and a `rebuild` field re-renders the sidebar. */
 function section(title: string, fields: Field[], open = true, extra = '') {
-  const d = document.createElement('details');
-  d.className = 'section';
-  d.open = open;
-  d.innerHTML = `<summary>${title}</summary><div class="fields">${extra}</div>`;
-  const body = d.querySelector('.fields')!;
-  for (const f of fields) {
-    if (f.show === false) continue;
-    const row = document.createElement('div');
-    row.className = `field${f.kind === 'check' ? ' check' : ''}${f.kind === 'select' ? ' choice' : ''}${f.kind === 'select' && (f.options?.length ?? 0) > 0 && f.label === '' ? ' wide' : ''}`;
-    const id = `f-${Math.random().toString(36).slice(2, 9)}`;
-    let input: HTMLInputElement | HTMLSelectElement;
-    if (f.kind === 'select') {
-      const sel = document.createElement('select');
-      const groups = new Map<string, HTMLElement>();
-      for (const o of f.options ?? []) {
-        const opt = document.createElement('option');
-        opt.value = o.value; opt.textContent = o.label;
-        if (o.group) {
-          let g = groups.get(o.group);
-          if (!g) { g = document.createElement('optgroup'); (g as HTMLOptGroupElement).label = o.group; groups.set(o.group, g); sel.appendChild(g); }
-          g.appendChild(opt);
-        } else sel.appendChild(opt);
-      }
-      sel.value = String(f.get());
-      const tip = () => { sel.title = sel.selectedOptions[0]?.textContent ?? ''; };
-      tip();
-      sel.addEventListener('change', tip);
-      input = sel;
-    } else {
-      const inp = document.createElement('input');
-      inp.type = f.kind === 'check' ? 'checkbox' : f.kind === 'number' ? 'number' : 'text';
-      if (f.kind === 'check') inp.checked = !!f.get();
-      else inp.value = String(f.get());
-      if (f.min !== undefined) inp.min = String(f.min);
-      if (f.max !== undefined) inp.max = String(f.max);
-      if (f.step !== undefined) inp.step = String(f.step);
-      input = inp;
-    }
-    input.id = id;
-    row.innerHTML = `<label for="${id}">${f.label}${f.hint && f.warn ? ' <span class="tip-warn" aria-hidden="true">⚠</span>' : ''}</label>`;
-    row.appendChild(input);
-    if (f.hint) {
-      const lab = row.querySelector('label')!;
-      lab.classList.add('has-tip');
-      lab.dataset.tip = f.hint;
-      row.insertAdjacentHTML('beforeend', `<span class="sr-only" id="${id}-tip">${f.hint}</span>`);
-      input.setAttribute('aria-describedby', `${id}-tip`);
-    }
-    input.addEventListener('change', () => {
-      let v: unknown;
-      if (input instanceof HTMLInputElement && input.type === 'checkbox') v = input.checked;
-      else if (input instanceof HTMLInputElement && input.type === 'number') {
-        v = parseFloat(input.value);
-        if (!Number.isFinite(v as number)) { input.value = String(f.get()); return; }
-        if (f.min !== undefined) v = Math.max(f.min, v as number);
-        if (f.max !== undefined) v = Math.min(f.max, v as number);
-        input.value = String(v);
-      } else v = input.value;
-      f.set(v);
-      markStale();
-      if (f.rebuild) renderSidebar();
-    });
-    body.appendChild(row);
-  }
-  return d;
+  return formSection(title, fields, open, extra, (f) => { markStale(); if (f.rebuild) renderSidebar(); });
 }
 
 /** The brim each part on the selected plate gets from the current settings (auto: per part, as the slicer decides). */
