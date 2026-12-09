@@ -37,7 +37,9 @@ def srgb(h):
 
 
 MATS = {"ASA": material("ASA", srgb("#1F2023"), 0.45, 0.5), "PLA": material("PLA", srgb("#00AE42"), 0.4),
-        "PETG": material("PETG", srgb("#1F2023"), 0.3, 0.5)}  # printed in black too, a little glossier
+        "PETG": material("PETG", srgb("#1F2023"), 0.3, 0.5),  # printed in black too, a little glossier
+        "PC": material("PC", srgb("#1F2023"), 0.3, 0.5),  # black, glossy
+        "PA": material("PA", srgb("#26282B"), 0.75, 0.2)}  # black carbon-fibre nylon, matte
 ink = material("ink", srgb("#2B2F36"), 0.8, 0.1)
 ink_soft = material("ink soft", srgb("#5F6670"), 0.8, 0.1)
 
