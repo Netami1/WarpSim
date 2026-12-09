@@ -1,5 +1,6 @@
 import { bedSurfaceTemp, coolDownBed } from './thermal';
-import type { Metrics, OptimizeResult, ParamKey, ParamSpec, RemovalAdvice, RemovalPoint, SensitivityEntry, SimSettings } from './types';
+import type { Metrics, OptimizeResult, ParamKey, ParamSpec, QuickBed, RemovalAdvice, RemovalPoint, SensitivityEntry, SimSettings } from './types';
+import { mechanicsKey } from './warp';
 
 // Settings the optimizer / sensitivity sweep may change.
 
@@ -82,12 +83,38 @@ export function defaultParams(s: SimSettings): ParamSpec[] {
 export interface OptContext {
   /** runs each settings in the optimizer's quick mode (no full cool-down); onEach after every one finishes */
   evaluate(list: SimSettings[], onEach?: () => void): Promise<Metrics[]>;
-  /** a full run of s with a removal sweep at these bed temperatures */
-  sweep(s: SimSettings, temps: number[], onProgress?: (f: number) => void): Promise<RemovalPoint[] | undefined>;
+  /** a full run of s with a removal sweep at these bed temperatures; `signal` drops it (it then rejects) */
+  sweep(s: SimSettings, temps: number[], onProgress?: (f: number) => void, signal?: AbortSignal): Promise<RemovalPoint[] | undefined>;
   /** the widest brim auto brim gives a part on this plate */
   autoBrimWidth(s: SimSettings): number;
   /** how many simulations run at once */
   parallel: number;
+}
+
+/**
+ * OptContext.evaluate from two pool calls: a quick run, and a rescore of one quick run's bed solve
+ * for other settings. Settings that differ only in glue stick or brim (mechanicsKey) are run once
+ * and the rest rescored from it, in milliseconds and to the same answer: those two only set how much
+ * the bonds hold, and the search tries them in every round, alone and with the other moves.
+ */
+export function reusingEvaluate(
+  run: (s: SimSettings) => Promise<{ metrics: Metrics; quickBed?: QuickBed }>,
+  rescore: (s: SimSettings, from: QuickBed) => Promise<Metrics>,
+): OptContext['evaluate'] {
+  const runs = new Map<string, Promise<{ metrics: Metrics; quickBed?: QuickBed }>>();
+  const one = async (s: SimSettings): Promise<Metrics> => {
+    const key = mechanicsKey(s);
+    const prior = runs.get(key);
+    if (!prior) {
+      const p = run(s);
+      runs.set(key, p);
+      p.catch(() => runs.delete(key));
+      return (await p).metrics;
+    }
+    const r = await prior;
+    return r.quickBed ? rescore(s, r.quickBed) : (await run(s)).metrics;
+  };
+  return (list, onEach) => Promise.all(list.map((s) => one(s).then((m) => { onEach?.(); return m; })));
 }
 
 /** A setting's value as printed. With auto brim that's the widest brim auto gives a part on this plate. */
@@ -192,6 +219,20 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   // settings that changed nothing at all in the first round (an aux fan the part never sees, a chamber
   // auto-cooling point it never reaches): not worth a run in every round after
   const inert = new Set<ParamKey>();
+  // The removal sweep (the last step) needs only the final settings, and the search mostly finds them a
+  // round or two before it ends: the rounds after that only check smaller steps. So from the second
+  // round on, each round queues the sweep of the best so far behind its own runs (it takes a worker they
+  // leave free) unless it is already running, and a round that finds better settings drops it.
+  type SweepRun = { key: string; s: SimSettings; run: Promise<RemovalPoint[] | undefined>; abort: AbortController; f: number; onF?: () => void };
+  const startSweep = (v: Vals): SweepRun => {
+    const s = settingsWith(ctx, base, v), abort = new AbortController();
+    const sw: SweepRun = { key: key(v), s, abort, f: 0, run: Promise.resolve(undefined) };
+    sw.run = ctx.sweep(s, removalTemps(s), (f) => { sw.f = f; sw.onF?.(); }, abort.signal);
+    sw.run.catch(() => {}); // dropped, or cancelled: whoever awaits it hears of a cancel
+    return sw;
+  };
+  let early: SweepRun | null = null;
+  const dropEarly = () => { early?.abort.abort(); early = null; };
   for (; evals < maxEvals; round++) {
     report();
     // one step either way for every setting, from the best so far
@@ -209,7 +250,9 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     }
     const room = maxEvals - evals - (baseline ? 0 : 1);
     if (moves.length > room) moves.length = Math.max(0, room);
-    const ms = await run([...(baseline ? [] : [{}]), ...moves.map((m) => m.v)]);
+    const batch = run([...(baseline ? [] : [{}]), ...moves.map((m) => m.v)]);
+    if (round > 1 && early?.key !== key(bestV)) { dropEarly(); early = startSweep(bestV); }
+    const ms = await batch;
     if (!baseline) {
       baseline = best = ms.shift()!;
       history.push({ score: best.score, values: { ...bestV } });
@@ -243,6 +286,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     if (roundBest) {
       best = roundBest.m; bestV = roundBest.v;
       history.push({ score: best.score, values: { ...bestV } });
+      if (early && early.key !== key(bestV)) dropEarly();
       continue;
     }
     // nothing helped: refine the steps and keep going while any can still shrink
@@ -261,14 +305,22 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   let k = 0;
   const ranking = () => onProgress?.(0.75 + 0.05 * (k / Math.max(1, changed.length)), `Ranking the suggested changes: ${k} / ${changed.length} simulations done`);
   if (changed.length) ranking();
+  // and with those settings, when to take the part off the plate: one long run that needs nothing from
+  // the ranking, so it goes to the pool first (if it isn't running already) and the ranking's runs share
+  // the other workers meanwhile
+  if (early && early.key !== key(bestV)) dropEarly();
+  const sw = early ?? startSweep(bestV);
+  const sBest = sw.s;
+  const sweepStatus = 'Last step: when to take it off (one full simulation)';
+  let rankingDone = !changed.length;
+  const sweepProgress = () => onProgress?.(0.8 + 0.2 * sw.f, sweepStatus);
+  sw.onF = () => { if (rankingDone) sweepProgress(); };
   const back = changed.length ? await evaluateAll(ctx, base, changed.map((p) => ({ ...bestV, [p.key]: baseValues[p.key]! })), () => { k++; ranking(); }) : [];
   changed.forEach((p, i) => { impact[p.key] = back[i].score - best.score; });
   evals += changed.length;
-  // and with those settings, when to take the part off the plate
-  const sBest = settingsWith(ctx, base, bestV);
-  const sweepStatus = 'Last step: when to take it off (one full simulation)';
-  onProgress?.(0.8, sweepStatus);
-  const sweep = await ctx.sweep(sBest, removalTemps(sBest), (f) => onProgress?.(0.8 + 0.2 * f, sweepStatus));
+  rankingDone = true;
+  sweepProgress();
+  const sweep = await sw.run;
   evals++;
   const removal = sweep?.length ? removalAdvice(sweep, sBest) : undefined;
   return { baseline, best, values: bestV, baseValues, evaluations: evals, history, impact, removal };

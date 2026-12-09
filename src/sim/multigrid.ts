@@ -8,6 +8,9 @@
 // solve on the coarsest level.
 // Which nodes each level has and how they connect depends only on the part, not on the stiffness, so
 // it is worked out once per part and kept; each solve only refills the numbers.
+// The solve's own loops (the smoother, the residuals, Pᵀ A P and the CG product) run on a packed copy
+// of each level that holds only the blocks a node actually has (a thin shell has half its 27 slots
+// empty), in the same slot order, so the sums come out the same to the last bit with less to read.
 
 /** A 3×3-block operator on voxel grid nodes; slot s = (dx+1) + 3(dy+1) + 9(dz+1) of a node holds the neighbour at that offset. */
 export interface BlockOp {
@@ -61,8 +64,15 @@ interface Shape {
   pPtr?: Int32Array;
   pIdx?: Int32Array;
   pW?: Float64Array;
-  /** numeric buffers, refilled by every build */
+  /** the slots that hold a block, node by node (CSR): the neighbour and the slot */
+  ptr: Int32Array;
+  col: Int32Array;
+  slot: Int32Array;
+  /** per node, the end of its neighbours numbered below it (they come first: slots run in grid order, as the nodes do) */
+  low: Int32Array | null;
+  /** numeric buffers, refilled by every build: blocks by slot (27 per node) and packed (9 per entry of col) */
   blk: Float64Array | null;
+  val: Float64Array;
   dinv: Float64Array;
   x: Float64Array; b: Float64Array; r: Float64Array;
 }
@@ -81,7 +91,7 @@ function hierarchyShape(nbr0: Int32Array, nodeIJK: Int32Array, dims: number[], h
   let nbr = nbr0, ijk = nodeIJK, D = dims.slice(), H = h.slice();
   for (let lev = 0; lev < 12; lev++) {
     const nN = ijk.length / 3;
-    const L: Shape = { nN, nbr, ijk, blk: null, dinv: new Float64Array(9 * nN), x: new Float64Array(3 * nN), b: new Float64Array(3 * nN), r: new Float64Array(3 * nN) };
+    const L: Shape = { nN, nbr, ijk, ...packShape(nbr, nN), blk: null, dinv: new Float64Array(9 * nN), x: new Float64Array(3 * nN), b: new Float64Array(3 * nN), r: new Float64Array(3 * nN) };
     levels.push(L);
     if (3 * nN <= COARSEST_DOF) break;
     const minH = Math.min(...H.map((v, d) => (D[d] > 2 ? v : Infinity)));
@@ -135,11 +145,63 @@ function hierarchyShape(nbr0: Int32Array, nodeIJK: Int32Array, dims: number[], h
   return levels;
 }
 
+/** Where a level's blocks are: the occupied slots of each node, in slot order. */
+function packShape(nbr: Int32Array, nN: number) {
+  let m = 0;
+  for (let i = 0; i < 27 * nN; i++) if (nbr[i] >= 0) m++;
+  const ptr = new Int32Array(nN + 1), col = new Int32Array(m), slot = new Int32Array(m);
+  for (let i = 0, p = 0; i < nN; i++) {
+    for (let s = 0; s < 27; s++) {
+      const j = nbr[27 * i + s];
+      if (j < 0) continue;
+      col[p] = j; slot[p] = s; p++;
+    }
+    ptr[i + 1] = p;
+  }
+  let low: Int32Array | null = new Int32Array(nN);
+  for (let i = 0; i < nN && low; i++) {
+    let e = ptr[i];
+    while (e < ptr[i + 1] && col[e] < i) e++;
+    low[i] = e;
+    for (let q = e; q < ptr[i + 1]; q++) if (col[q] < i) { low = null; break; } // not in order: no shortcut
+  }
+  return { ptr, col, slot, low, val: new Float64Array(9 * m) };
+}
+
+/** Copy a level's blocks (by slot) into its packed buffer. */
+function pack(L: Shape) {
+  const { nN, ptr, slot, val } = L, blk = L.blk!;
+  for (let i = 0; i < nN; i++) {
+    for (let p = ptr[i]; p < ptr[i + 1]; p++) {
+      const o = (27 * i + slot[p]) * 9, d = 9 * p;
+      for (let k = 0; k < 9; k++) val[d + k] = blk[o + k];
+    }
+  }
+}
+
+/** y = A x on a packed level: the same sums, in the same order, as blockMul */
+function packedMul(L: Shape, x: Float64Array, y: Float64Array) {
+  const { nN, ptr, col, val } = L;
+  for (let i = 0; i < nN; i++) {
+    let y0 = 0, y1 = 0, y2 = 0;
+    for (let p = ptr[i], e = ptr[i + 1]; p < e; p++) {
+      const o = 9 * p, q = 3 * col[p];
+      const x0 = x[q], x1 = x[q + 1], x2 = x[q + 2];
+      y0 += val[o] * x0 + val[o + 1] * x1 + val[o + 2] * x2;
+      y1 += val[o + 3] * x0 + val[o + 4] * x1 + val[o + 5] * x2;
+      y2 += val[o + 6] * x0 + val[o + 7] * x1 + val[o + 8] * x2;
+    }
+    y[3 * i] = y0; y[3 * i + 1] = y1; y[3 * i + 2] = y2;
+  }
+}
+
 const slotOf = (ijk: Int32Array, I: number, J: number) =>
   (ijk[3 * J] - ijk[3 * I] + 1) + 3 * (ijk[3 * J + 1] - ijk[3 * I + 1] + 1) + 9 * (ijk[3 * J + 2] - ijk[3 * I + 2] + 1);
 
 export interface Multigrid {
   apply: (r: Float64Array, z: Float64Array) => void;
+  /** y = A x, as blockMul(A, x, y) gives it, from the packed copy of A */
+  mul: (x: Float64Array, y: Float64Array) => void;
 }
 
 /**
@@ -155,11 +217,13 @@ export function buildMultigrid(A: BlockOp, nodeIJK: Int32Array, dims: number[], 
   for (let l = 0; l < levels.length; l++) {
     const L = levels[l];
     if (l > 0) galerkin(levels[l - 1], L);
+    pack(L);
     invertDiagonal(L);
   }
   const last = levels[levels.length - 1];
   const coarseL = denseCholesky(last);
-  return { apply: (r, z) => vcycle(levels, coarseL, 0, r, z) };
+  const fine = levels[0];
+  return { apply: (r, z) => vcycle(levels, coarseL, 0, r, z), mul: (x, y) => packedMul(fine, x, y) };
 }
 
 /** C = Pᵀ A P into the coarse level's blocks */
@@ -167,20 +231,19 @@ function galerkin(F: Shape, C: Shape) {
   const n = 27 * 9 * C.nN;
   if (!C.blk || C.blk.length !== n) C.blk = new Float64Array(n);
   const cb = C.blk; cb.fill(0);
-  const fb = F.blk!, nbr = F.nbr, pPtr = F.pPtr!, pIdx = F.pIdx!, pW = F.pW!, cijk = C.ijk;
+  const fv = F.val, fPtr = F.ptr, fCol = F.col, pPtr = F.pPtr!, pIdx = F.pIdx!, pW = F.pW!, cijk = C.ijk;
   for (let i = 0; i < F.nN; i++) {
     for (let p = pPtr[i]; p < pPtr[i + 1]; p++) {
       const I = pIdx[p], wI = pW[p];
       const xI = cijk[3 * I] - 1, yI = cijk[3 * I + 1] - 1, zI = cijk[3 * I + 2] - 1;
-      for (let s = 0; s < 27; s++) {
-        const j = nbr[27 * i + s];
-        if (j < 0) continue;
-        const bo = (27 * i + s) * 9;
+      for (let e = fPtr[i]; e < fPtr[i + 1]; e++) {
+        const j = fCol[e];
+        const bo = 9 * e;
         for (let q = pPtr[j]; q < pPtr[j + 1]; q++) {
           const J = pIdx[q], w = wI * pW[q];
           const cs = (cijk[3 * J] - xI) + 3 * (cijk[3 * J + 1] - yI) + 9 * (cijk[3 * J + 2] - zI);
           const co = (27 * I + cs) * 9;
-          for (let k = 0; k < 9; k++) cb[co + k] += w * fb[bo + k];
+          for (let k = 0; k < 9; k++) cb[co + k] += w * fv[bo + k];
         }
       }
     }
@@ -208,20 +271,41 @@ function invertDiagonal(L: Shape) {
   }
 }
 
+/**
+ * The first forward sweep from x = 0: a node's neighbours numbered above it (and the node itself) are
+ * still 0 when it is updated, so only those below it count. The same sums as sweep() from zero, without
+ * the terms that are 0.
+ */
+function sweepFromZero(L: Shape, b: Float64Array, x: Float64Array) {
+  const { nN, ptr, col, val, dinv } = L, low = L.low!;
+  for (let i = 0; i < nN; i++) {
+    let r0 = b[3 * i], r1 = b[3 * i + 1], r2 = b[3 * i + 2];
+    for (let p = ptr[i], e = low[i]; p < e; p++) {
+      const o = 9 * p, q = 3 * col[p];
+      const x0 = x[q], x1 = x[q + 1], x2 = x[q + 2];
+      r0 -= val[o] * x0 + val[o + 1] * x1 + val[o + 2] * x2;
+      r1 -= val[o + 3] * x0 + val[o + 4] * x1 + val[o + 5] * x2;
+      r2 -= val[o + 6] * x0 + val[o + 7] * x1 + val[o + 8] * x2;
+    }
+    const d = 9 * i;
+    x[3 * i] = dinv[d] * r0 + dinv[d + 1] * r1 + dinv[d + 2] * r2;
+    x[3 * i + 1] = dinv[d + 3] * r0 + dinv[d + 4] * r1 + dinv[d + 5] * r2;
+    x[3 * i + 2] = dinv[d + 6] * r0 + dinv[d + 7] * r1 + dinv[d + 8] * r2;
+  }
+}
+
 /** one block Gauss-Seidel sweep, forward or backward */
 function sweep(L: Shape, b: Float64Array, x: Float64Array, forward: boolean) {
-  const { nN, nbr, dinv } = L, blk = L.blk!;
+  const { nN, ptr, col, val, dinv } = L;
   for (let t = 0; t < nN; t++) {
     const i = forward ? t : nN - 1 - t;
     let r0 = b[3 * i], r1 = b[3 * i + 1], r2 = b[3 * i + 2];
-    for (let s = 0; s < 27; s++) {
-      const j = nbr[27 * i + s];
-      if (j < 0) continue;
-      const o = (27 * i + s) * 9, q = 3 * j;
+    for (let p = ptr[i], e = ptr[i + 1]; p < e; p++) {
+      const o = 9 * p, q = 3 * col[p];
       const x0 = x[q], x1 = x[q + 1], x2 = x[q + 2];
-      r0 -= blk[o] * x0 + blk[o + 1] * x1 + blk[o + 2] * x2;
-      r1 -= blk[o + 3] * x0 + blk[o + 4] * x1 + blk[o + 5] * x2;
-      r2 -= blk[o + 6] * x0 + blk[o + 7] * x1 + blk[o + 8] * x2;
+      r0 -= val[o] * x0 + val[o + 1] * x1 + val[o + 2] * x2;
+      r1 -= val[o + 3] * x0 + val[o + 4] * x1 + val[o + 5] * x2;
+      r2 -= val[o + 6] * x0 + val[o + 7] * x1 + val[o + 8] * x2;
     }
     const d = 9 * i;
     x[3 * i] += dinv[d] * r0 + dinv[d + 1] * r1 + dinv[d + 2] * r2;
@@ -272,10 +356,11 @@ function choleskySolve(L: Float64Array, n: number, b: Float64Array, x: Float64Ar
 function vcycle(levels: Shape[], coarseL: Float64Array, l: number, b: Float64Array, x: Float64Array) {
   const L = levels[l];
   if (l === levels.length - 1) { choleskySolve(coarseL, 3 * L.nN, b, x); return; }
-  x.fill(0);
-  for (let k = 0; k < SWEEPS; k++) sweep(L, b, x, true);
+  if (L.low) sweepFromZero(L, b, x);
+  else { x.fill(0); sweep(L, b, x, true); }
+  for (let k = 1; k < SWEEPS; k++) sweep(L, b, x, true);
   const r = L.r;
-  blockMul({ n: 3 * L.nN, nN: L.nN, nbr: L.nbr, blk: L.blk! }, x, r);
+  packedMul(L, x, r);
   for (let i = 0; i < r.length; i++) r[i] = b[i] - r[i];
   const C = levels[l + 1];
   const bc = C.b, xc = C.x, pPtr = L.pPtr!, pIdx = L.pIdx!, pW = L.pW!;

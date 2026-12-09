@@ -1,5 +1,5 @@
 import { brickMatrices, pcg } from './fem';
-import { addDiag, blockMul, buildMultigrid, diagOf, type BlockOp } from './multigrid';
+import { addDiag, buildMultigrid, diagOf, type BlockOp } from './multigrid';
 import type { VoxelModel } from './voxelize';
 
 // Builds the FE system on the voxel grid and solves
@@ -185,7 +185,6 @@ export interface BedSolve {
 export function solveOnBed(fe: FEModel, A: BlockOp, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8, onRound?: (f: number) => void, guess?: Float64Array, tol = 1e-5, shear = 1): BedSolve {
   const nb = fe.bottom.length;
   const state = new Uint8Array(nb).fill(1); // 1 bonded, 2 free, 3 free-in-contact
-  const hood = peelNeighbourhoods(fe, Math.max(PEEL_LENGTH, 1.01 * fe.spacing[0]));
   // the bonds go on the diagonal of the bottom nodes: keep it as assembled to start each round from
   const base = new Float64Array(3 * nb);
   for (let b = 0; b < nb; b++) for (let c = 0; c < 3; c++) base[3 * b + c] = diagOf(A, 3 * fe.bottom[b] + c);
@@ -205,27 +204,18 @@ export function solveOnBed(fe: FEModel, A: BlockOp, load: Float64Array, capacity
     }
     // coarse levels must see the current bonds, so the hierarchy is rebuilt every round
     const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
-    const cg = pcg(A.n, (x, y) => blockMul(A, x, y), load, u, mg.apply, tol, 400);
+    const cg = pcg(A.n, mg.mul, load, u, mg.apply, tol, 400);
     if ((globalThis as any).WARP_DEBUG) console.log('contact round', iter, cg, 'bonded', state.filter((x) => x === 1).length);
     let changed = 0;
     // bond tension, averaged over a fixed physical length so results don't depend on voxel size
     const tension = new Float64Array(nb);
     for (let b = 0; b < nb; b++) {
       const uz = u[3 * fe.bottom[b] + 2];
-      tension[b] = state[b] === 1 ? Math.max(0, kBond[b] * uz) : 0;
+      tension[b] = state[b] === 1 ? bondTension(kBond[b], uz) : 0;
       if (state[b] === 2 && uz < -1e-4) { state[b] = 3; changed++; }
       else if (state[b] === 3 && uz > 1e-4) { state[b] = 2; changed++; }
     }
-    for (let b = 0; b < nb; b++) {
-      if (state[b] !== 1) { use[b] = 0; continue; }
-      let t = 0, c = 0;
-      for (let q = hood.ptr[b]; q < hood.ptr[b + 1]; q++) {
-        const o = hood.idx[q];
-        if (state[o] !== 1) continue;
-        t += tension[o]; c += capacity[o];
-      }
-      use[b] = c > 0 ? t / c : (t > 0 ? 1e3 : 0);
-    }
+    peelUse(fe, state, tension, capacity, use);
     if (iter === 0) { useBonded = use.slice(); uBonded = u.slice(); }
     if (iter === maxRounds - 1) {
       runaway = maxRounds > 1 && use.some((x, b) => state[b] === 1 && x > 1);
@@ -243,6 +233,29 @@ export function solveOnBed(fe: FEModel, A: BlockOp, load: Float64Array, capacity
   for (let b = 0; b < nb; b++) out[b] = state[b] === 1 ? 1 : 2;
   return { u, state: out, use, useBonded, uBonded, iterations: iter + 1, runaway };
 }
+
+/**
+ * Peel utilisation of each bonded bottom node (state 1): the bond tension around it over what the bonds
+ * there can carry, both summed over the peel process zone (PEEL_LENGTH), so results don't depend on
+ * voxel size. Nodes not bonded get 0.
+ */
+export function peelUse(fe: FEModel, state: Uint8Array, tension: Float64Array, capacity: Float64Array, use: Float64Array) {
+  const hood = peelNeighbourhoods(fe, Math.max(PEEL_LENGTH, 1.01 * fe.spacing[0]));
+  const nb = fe.bottom.length;
+  for (let b = 0; b < nb; b++) {
+    if (state[b] !== 1) { use[b] = 0; continue; }
+    let t = 0, c = 0;
+    for (let q = hood.ptr[b]; q < hood.ptr[b + 1]; q++) {
+      const o = hood.idx[q];
+      if (state[o] !== 1) continue;
+      t += tension[o]; c += capacity[o];
+    }
+    use[b] = c > 0 ? t / c : (t > 0 ? 1e3 : 0);
+  }
+}
+
+/** Bond tension of a bonded bottom node with lift uz: the bond is a spring that only pulls. */
+export const bondTension = (kBond: number, uz: number) => Math.max(0, kBond * uz);
 
 /**
  * In-plane strain (εxx, εyy, γxy) of the bottom face of element e under displacement u: the surface
@@ -338,7 +351,7 @@ export function solveFree(fe: FEModel, A: BlockOp, load: Float64Array): Float64A
   }
   const u = new Float64Array(A.n);
   const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
-  const cg = pcg(A.n, (x, y) => blockMul(A, x, y), load, u, mg.apply, 1e-6, 1000);
+  const cg = pcg(A.n, mg.mul, load, u, mg.apply, 1e-6, 1000);
   if ((globalThis as any).WARP_DEBUG) console.log('free solve', cg);
   return u;
 }

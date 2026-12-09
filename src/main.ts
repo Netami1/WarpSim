@@ -10,7 +10,7 @@ import { centreOnPlate, orientObject, placement, plateMesh, plateOrigin, relayou
 import { HOLDS_BELOW, liftKind, pieceKind, type LiftKind } from './sim/lift';
 import { SAMPLES } from './io/samples';
 import { MAX_DX } from './sim/voxelize';
-import { defaultOn, defaultParams, glueNotForPlate, optimize, removalAdvice, removalTemps, sensitivity, setParam, type OptContext } from './sim/optimize';
+import { defaultOn, defaultParams, glueNotForPlate, optimize, removalAdvice, removalTemps, reusingEvaluate, sensitivity, setParam, type OptContext } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, RemovalAdvice, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
@@ -333,20 +333,35 @@ function poolNext() {
     slot.w.postMessage({ ...slot.job.req, id: ++reqId });
   }
 }
-function poolCall(req: DistOmit<WorkerRequest, 'id'>, onProgress?: (f: number) => void): Promise<WorkerResponse> {
-  while (pool.length < POOL_SIZE) {
-    const slot: { w: Worker; job: PoolJob | null } = { w: new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' }), job: null };
-    slot.w.onmessage = (ev: MessageEvent<WorkerResponse>) => {
-      const m = ev.data, j = slot.job;
-      if (m.type === 'progress') { j?.onProgress?.(m.fraction); return; }
-      slot.job = null;
-      if (j) { if (m.type === 'error') j.reject(new Error(m.message)); else j.resolve(m); }
+function poolAdd() {
+  const slot: { w: Worker; job: PoolJob | null } = { w: new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' }), job: null };
+  slot.w.onmessage = (ev: MessageEvent<WorkerResponse>) => {
+    const m = ev.data, j = slot.job;
+    if (m.type === 'progress') { j?.onProgress?.(m.fraction); return; }
+    slot.job = null;
+    if (j) { if (m.type === 'error') j.reject(new Error(m.message)); else j.resolve(m); }
+    poolNext();
+  };
+  slot.w.onerror = (e) => { const j = slot.job; slot.job = null; j?.reject(new Error(e.message || 'Worker crashed')); poolNext(); };
+  pool.push(slot);
+}
+/** `first`: ahead of the runs already waiting (a rescore takes milliseconds); `signal` drops the job, stopping its worker if it has started */
+function poolCall(req: DistOmit<WorkerRequest, 'id'>, onProgress?: (f: number) => void, first = false, signal?: AbortSignal): Promise<WorkerResponse> {
+  while (pool.length < POOL_SIZE) poolAdd();
+  return new Promise((resolve, reject) => {
+    const j: PoolJob = { req, resolve, reject, onProgress };
+    if (first) poolQueue.unshift(j); else poolQueue.push(j);
+    signal?.addEventListener('abort', () => {
+      const q = poolQueue.indexOf(j);
+      if (q >= 0) poolQueue.splice(q, 1);
+      const i = pool.findIndex((slot) => slot.job === j);
+      if (q < 0 && i < 0) return; // done already
+      if (i >= 0) { pool[i].w.terminate(); pool.splice(i, 1); poolAdd(); }
+      j.reject(new Error('Cancelled'));
       poolNext();
-    };
-    slot.w.onerror = (e) => { const j = slot.job; slot.job = null; j?.reject(new Error(e.message || 'Worker crashed')); poolNext(); };
-    pool.push(slot);
-  }
-  return new Promise((resolve, reject) => { poolQueue.push({ req, resolve, reject, onProgress }); poolNext(); });
+    }, { once: true });
+    poolNext();
+  });
 }
 function poolStop() {
   for (const slot of pool) { slot.w.terminate(); slot.job?.reject(new Error('Cancelled')); }
@@ -363,12 +378,17 @@ function optContext(mesh: MeshData, creepSubsteps: number): OptContext {
       if (!brimWidths.has(k)) brimWidths.set(k, Math.max(0, ...partBrims(mesh, s).map((b) => b.width)));
       return brimWidths.get(k)!;
     },
-    evaluate: (list, onEach) => Promise.all(list.map((settings) => poolCall({ type: 'evaluate', mesh, settings }).then((m) => {
-      if (m.type !== 'evaluate') throw new Error(`unexpected reply ${m.type}`);
-      onEach?.();
-      return m.metrics;
-    }))),
-    sweep: (settings, temps, onProgress) => poolCall({ type: 'sweep', mesh, settings: { ...settings, calib: { ...settings.calib, creepSubsteps } }, temps }, onProgress).then((m) => (m.type === 'sweep' ? m.points : undefined)),
+    evaluate: reusingEvaluate(
+      (settings) => poolCall({ type: 'evaluate', mesh, settings }).then((m) => {
+        if (m.type !== 'evaluate') throw new Error(`unexpected reply ${m.type}`);
+        return m;
+      }),
+      (settings, from) => poolCall({ type: 'rescore', mesh, settings, from }, undefined, true).then((m) => {
+        if (m.type !== 'evaluate') throw new Error(`unexpected reply ${m.type}`);
+        return m.metrics;
+      }),
+    ),
+    sweep: (settings, temps, onProgress, signal) => poolCall({ type: 'sweep', mesh, settings: { ...settings, calib: { ...settings.calib, creepSubsteps } }, temps }, onProgress, false, signal).then((m) => (m.type === 'sweep' ? m.points : undefined)),
   };
 }
 /**

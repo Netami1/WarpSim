@@ -271,6 +271,22 @@ export interface SimResult {
   timings: Record<string, number>;
   /** with a removal sweep: the warp after removal if the part is taken off as the bed passes each temperature, warmest first */
   removal?: RemovalPoint[];
+  /** a quick run's bed solve, from which the same run with another glue or brim is scored without solving again (WarpSession.rescore) */
+  quickBed?: QuickBed;
+}
+
+/**
+ * What a quick run (one fully bonded solve on the bed) leaves for scoring the same settings with other
+ * bond strengths: the glue stick and the brim only set how much the bonds hold, not how the part moves,
+ * so the same run with either changed gives the same lifts and the same shape after removal.
+ */
+export interface QuickBed {
+  /** lift of each bottom node, mm (FEModel.bottom order) */
+  uz: Float64Array;
+  /** when each piece was done printing, s */
+  doneAt: Float64Array;
+  /** the run's metrics: everything but the peel figures carries over */
+  metrics: Metrics;
 }
 
 /** How flat the part comes out if taken off once the bed has cooled to bedC, coolTime s after the print ends. */
@@ -341,6 +357,8 @@ export type WorkerRequest =
   | { id: number; type: 'simulate'; mesh: MeshData; settings: SimSettings }
   /** one optimizer / sensitivity run: quick mode, metrics only */
   | { id: number; type: 'evaluate'; mesh: MeshData; settings: SimSettings }
+  /** an optimizer run scored from the bed solve of a quick run that differs from it only in glue or brim */
+  | { id: number; type: 'rescore'; mesh: MeshData; settings: SimSettings; from: QuickBed }
   /** a quick-mode run with a removal sweep at these bed temperatures */
   | { id: number; type: 'sweep'; mesh: MeshData; settings: SimSettings; temps: number[] }
   | { id: number; type: 'orient'; mesh: MeshData };
@@ -348,7 +366,7 @@ export type WorkerRequest =
 export type WorkerResponse =
   | { id: number; type: 'progress'; stage: string; fraction: number }
   | { id: number; type: 'simulate'; result: SimResult }
-  | { id: number; type: 'evaluate'; metrics: Metrics }
+  | { id: number; type: 'evaluate'; metrics: Metrics; quickBed?: QuickBed }
   | { id: number; type: 'sweep'; points?: RemovalPoint[] }
   | { id: number; type: 'orient'; result: OrientResult }
   | { id: number; type: 'error'; message: string };

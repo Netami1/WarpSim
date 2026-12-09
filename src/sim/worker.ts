@@ -30,7 +30,10 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       post({ id: req.id, type: 'simulate', result });
     } else if (req.type === 'evaluate') {
       // the optimizer's runs: one of a pool of workers, each with the part loaded (src/main.ts)
-      post({ id: req.id, type: 'evaluate', metrics: s.run(req.settings, undefined, false).metrics });
+      const r = s.run(req.settings, undefined, false);
+      post({ id: req.id, type: 'evaluate', metrics: r.metrics, quickBed: r.quickBed });
+    } else if (req.type === 'rescore') {
+      post({ id: req.id, type: 'evaluate', metrics: s.rescore(req.settings, req.from) });
     } else if (req.type === 'sweep') {
       post({ id: req.id, type: 'sweep', points: s.run(req.settings, progress, false, req.temps).removal });
     }

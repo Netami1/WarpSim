@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import { buildSettings } from '../src/io/bambu';
+import { defaultOn, defaultParams, optimize, type OptContext } from '../src/sim/optimize';
+import type { Metrics, RemovalPoint, SimSettings } from '../src/sim/types';
+
+// The removal sweep starts early, once a round finds nothing better, and is dropped if a later round
+// does. Whatever the timing, the advice must be the sweep of the settings the search ends on.
+describe('the optimizer\'s early removal sweep', () => {
+  const base = () => {
+    const s = buildSettings('X1 Carbon', 'Bambu ABS @BBL X1C', '0.20mm Standard @BBL X1C', 'textured_pei');
+    s.temps.bed = 90; s.process.brimType = 'none'; s.bed.glue = false;
+    return s;
+  };
+  // a bowl in bed temperature and brim, with glue a small help. Brim 6 is best, which the first steps
+  // (0, 4, 8) miss: a round finds nothing, the steps halve, and the next round finds it
+  const metrics = (s: SimSettings): Metrics => {
+    const brim = s.process.brimType === 'none' ? 0 : s.process.brimWidth;
+    const risk = 0.3 + 0.002 * (s.temps.bed - 105) ** 2 + 0.05 * (brim - 6) ** 2 - (s.bed.glue ? 0.05 : 0);
+    return { peelRisk: risk, flatnessAfter: 0.1, maxLiftOnBed: 0, chamberTemp: 30, score: 0.1 + 2 * risk } as Metrics;
+  };
+  const point = (s: SimSettings): RemovalPoint => ({ bedC: s.temps.bed, coolTime: 0, flatnessAfter: s.temps.bed / 1000, rockAfter: 0 });
+
+  function ctx(log: { started: number[]; aborted: number[] }): OptContext {
+    return {
+      parallel: 4,
+      autoBrimWidth: () => 0,
+      evaluate: async (list, onEach) => list.map((s) => { onEach?.(); return metrics(s); }),
+      sweep: (s, _temps, _p, signal) => new Promise((resolve, reject) => {
+        log.started.push(s.temps.bed);
+        signal?.addEventListener('abort', () => { log.aborted.push(s.temps.bed); reject(new Error('Cancelled')); });
+        setTimeout(() => resolve([point(s)]), 5);
+      }),
+    };
+  }
+
+  it('ends with the sweep of the settings it suggests', async () => {
+    const s = base(), log = { started: [] as number[], aborted: [] as number[] };
+    const on = defaultOn(s);
+    const params = defaultParams(s).filter((p) => on.has(p.key) && ['bedTemp', 'brimWidth', 'glue'].includes(p.key));
+    const r = await optimize(ctx(log), s, params, 90);
+    expect(r.values.brimWidth).toBe(6);
+    expect(log.aborted.length).toBeGreaterThan(0); // the early sweep of brim 4 was dropped
+    expect(r.removal?.points.map((p) => p.bedC)).toEqual([r.values.bedTemp]);
+    // every sweep but the last was dropped, and the last is the one for the suggestion
+    expect(log.started.length - log.aborted.length).toBe(1);
+    expect(log.started[log.started.length - 1]).toBe(r.values.bedTemp);
+  });
+});
