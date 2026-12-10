@@ -148,9 +148,6 @@ details.section:not([open]) > summary::after { content: '▸'; }
 .orient-title { font-size: 13px; }
 .orient-row { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
 .orient-row.tight { gap: 4px; }
-.orient-grp { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
-.orient-axis { color: var(--text-secondary); min-width: 10px; }
-button.sm { padding: 3px 7px; font-size: 12px; }
 button.active { border-color: var(--accent); color: var(--accent); }
 
 .viewport { position: relative; background: var(--viewport-bg); min-height: 0; overflow: hidden; }

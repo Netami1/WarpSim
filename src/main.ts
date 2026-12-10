@@ -1184,7 +1184,6 @@ async function autoOrientParts(objs: SceneObject[]) {
     sceneChanged();
   }
 }
-let freeAngle = 45;
 /** the rotate rings are shown round the selected part */
 let rotateOn = false;
 /** resin: a click on a part marks the side to keep clean */
@@ -1223,11 +1222,8 @@ function orientHtml() {
   const turned = !isIdentity(o.rot);
   const L = layout();
   const onPlate = st.objects.filter((q) => placement(q, L).plate === st.plateSel);
-  const axis = (a: string) => `<span class="orient-grp"><span class="orient-axis">${a.toUpperCase()}</span><button class="sm" data-turn="${a},-90" title="Turn −90° about ${a.toUpperCase()}">−90°</button><button class="sm" data-turn="${a},90" title="Turn +90° about ${a.toUpperCase()}">+90°</button></span>`;
   return `<div class="orient">
     <div class="orient-title"><b>Orient</b> <span class="muted">${st.objects.length > 1 ? esc(o.name) : ''}${turned ? '' : `${st.objects.length > 1 ? ' · ' : ''}as in the file`}</span></div>
-    <div class="orient-row">${axis('x')}${axis('y')}${axis('z')}</div>
-    <div class="orient-row tight"><span class="muted">Turn</span><input id="or-angle" type="number" step="any" value="${freeAngle}" style="width:64px"><span class="muted">° about</span>${['x', 'y', 'z'].map((a) => `<button class="sm" data-free="${a}">${a.toUpperCase()}</button>`).join('')}</div>
     <div class="file-row">
       <button id="or-rotate" class="${rotateOn ? 'active' : ''}" title="Show rings round the part: drag one to turn the part about X (red), Y (green) or Z (blue). Shift snaps to 15°. Key R">Rotate</button>
       <button id="or-face" class="${st.faceMode ? 'active' : ''}" title="Click a face of the part in the view to put it down on the bed">${st.faceMode ? 'Click a face…' : 'Lay on face'}</button>
@@ -1235,6 +1231,7 @@ function orientHtml() {
       ${onPlate.length > 1 ? '<button id="or-auto-all" title="Auto-orient every part on this plate">Whole plate</button>' : ''}
       <button id="or-reset" class="link" ${turned ? '' : 'disabled'} title="Back to the file's orientation">Reset</button>
     </div>
+    ${rotateOn ? '<div class="note">Drag a ring to turn the part about X (red), Y (green) or Z (blue), in 1° steps; hold Shift for 15°. R or Esc hides the rings.</div>' : ''}
     ${st.mode === 'resin' ? `<div class="orient-row tight"><span class="muted">Raise off the plate</span><input id="or-lift" type="number" min="0" max="50" step="0.5" value="${o.lift ?? 0}" style="width:64px"><span class="muted">mm</span></div>
     <div class="orient-row tight"><button id="or-clean" class="${cleanOn ? 'active' : ''}" title="Click the part where it must stay free of support marks (a face, a detailed side); click a marked side to unmark it. Auto-orient turns it away from the plate.">${cleanOn ? 'Click the side…' : 'Keep clean'}</button>${o.clean?.length ? `<span class="muted">${mm2(trisArea(o, o.clean))} mm² marked</span><button id="or-clean-clear" class="link">Clear</button>` : '<span class="muted">nothing marked</span>'}</div>
     ${cleanOn ? '<div class="note">Click the part where it must stay free of support marks: a face, or a side of a detailed area (marked in teal). Click a marked side to unmark it. Esc when done. Auto-orient keeps it away from the plate, so the supports go elsewhere; fine detail is kept away on its own.</div>' : ''}
@@ -1246,20 +1243,6 @@ function orientHtml() {
 function wireOrient(host: HTMLElement) {
   const o = selectedPart();
   if (!o || st.sliced?.objId === o.id) return;
-  host.querySelectorAll<HTMLButtonElement>('[data-turn]').forEach((b) => {
-    b.onclick = () => { if (st.busy) return; const [a, d] = b.dataset.turn!.split(','); turnPart(o, axisRotation(a as 'x', +d)); };
-  });
-  const ang = host.querySelector<HTMLInputElement>('#or-angle')!;
-  ang.onchange = () => { const v = parseFloat(ang.value); if (Number.isFinite(v)) freeAngle = v; else ang.value = String(freeAngle); };
-  host.querySelectorAll<HTMLButtonElement>('[data-free]').forEach((b) => {
-    b.onclick = () => {
-      if (st.busy) return;
-      const v = parseFloat(ang.value);
-      if (!Number.isFinite(v) || v === 0) return;
-      freeAngle = v;
-      turnPart(o, axisRotation(b.dataset.free as 'x', v));
-    };
-  });
   host.querySelector<HTMLButtonElement>('#or-face')!.onclick = () => { if (!st.busy) setFaceMode(!st.faceMode); };
   host.querySelector<HTMLButtonElement>('#or-rotate')!.onclick = () => setRotate(!rotateOn);
   const cb = host.querySelector<HTMLButtonElement>('#or-clean');
@@ -1836,7 +1819,7 @@ function plateNotes() {
   const off = pl.filter((p) => p.plate < 0).length;
   if (off) out.push(`<div class="note">${parts(off)} off the plates, not simulated.</div>`);
   if (slicedNote) out.push(slicedNote);
-  out.push(`<div class="note">Drag a part to move it${pl.length > 1 ? ' (and pick it to orient)' : ''}${st.plates > 1 ? '; click a plate to select it' : ''}.</div>`);
+  out.push(`<div class="note">Drag a part to move it${pl.length > 1 ? ' (and pick it to orient)' : ''}; R shows rings to turn it${st.plates > 1 ? '; click a plate to select it' : ''}.</div>`);
   return out.join('');
 }
 function modelSize() {
