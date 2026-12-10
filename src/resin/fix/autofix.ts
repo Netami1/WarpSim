@@ -8,7 +8,7 @@ import { AT_RISK } from '../peel';
 import { resinRun, type ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import type { ColumnHits } from './columns';
-import { bendQueries, buildFixes, columnQueries, layersNeeded, pickBends, planRequests, shortSupports, type Bend, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
+import { bendQueries, buildFixes, columnQueries, layersNeeded, onPartSupports, pickBends, planRequests, shortSupports, type Bend, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
 import { shapesBox, type FixGeom } from './shapes';
 
 export const MAX_ROUNDS = 4;
@@ -125,13 +125,14 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
     if (!plan.supports.length && !plan.holes.length && !plan.side.length && !plan.pads.length) { for (const s of plan.skips) skipOf.set(key(s.for), s); break; }
     step('finding where supports land', 0.25);
     const hits = await env.columns(g, geom, columnQueries(plan.supports, plan.holes));
-    // faces too close above the part for a support straight down: a tilted tip from beside, where one fits
-    const short = shortSupports(g, plan, hits);
+    // faces too close above the part for a support straight down, and supports that would stand on the part:
+    // a tilted tip from beside, where one fits (for the second, only one standing on the plate)
+    const short = shortSupports(g, plan, hits), onPart = onPartSupports(g, plan, hits);
     let bends: Map<number, Bend> | undefined;
-    if (short.length) {
+    if (short.length || onPart.length) {
       step('finding room for tilted tips', 0.32);
-      const bq = bendQueries(g, plan, short);
-      if (bq.cands.length) bends = pickBends(g, bq, await env.columns(g, geom, bq.q));
+      const bq = bendQueries(g, plan, [...short, ...onPart]);
+      if (bq.cands.length) bends = pickBends(g, bq, await env.columns(g, geom, bq.q), new Set(onPart));
     }
     const built = buildFixes(g, plan, hits, fixes.length + 1, round, env.s, bends);
     for (const s of built.skips) skipOf.set(key(s.for), s);

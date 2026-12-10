@@ -39,9 +39,10 @@ export function packQueries(list: { x: number; y: number; r: number; k: number; 
 export function probeColumns(at: (k: number) => Runs, g: Grid, k0: number, k1: number, q: Float64Array): ColumnHits {
   const n = q.length / QSTRIDE, p = g.pitch;
   const solidBelow = new Int32Array(n).fill(-1), emptyBelow = new Int32Array(n).fill(-1), emptyAbove = new Int32Array(n).fill(g.nLayers);
-  // the pixels each query tests: its own first, then every pixel centre within r
-  const pts: Int32Array[] = [];
-  for (let i = 0; i < n; i++) {
+  // the pixels a query tests: its own first, then every pixel centre within r (made when it starts, dropped when
+  // it is done: many short queries are live only for a few layers each)
+  const pts: (Int32Array | null)[] = new Array(n).fill(null);
+  const pixelsOf = (i: number) => {
     const x = q[QSTRIDE * i], y = q[QSTRIDE * i + 1], r = q[QSTRIDE * i + 2];
     const ic = Math.floor((x - g.origin[0]) / p), jc = Math.floor((y - g.origin[1]) / p), a: number[] = [ic, jc];
     if (r > 0) {
@@ -53,21 +54,28 @@ export function probeColumns(at: (k: number) => Runs, g: Grid, k0: number, k1: n
           if (cx * cx + cy * cy <= r * r) a.push(ic + di, jc + dj);
         }
     }
-    pts.push(Int32Array.from(a));
-  }
+    return Int32Array.from(a);
+  };
+  // queries join the live list at their lowest layer, and leave it once nothing above can change their answer
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => q[QSTRIDE * a + 4] - q[QSTRIDE * b + 4]);
+  let next = 0, live: number[] = [];
   const last = Math.min(k1, g.nLayers);
   for (let k = k0; k < last; k++) {
-    const R = at(k);
-    for (let i = 0; i < n; i++) {
-      const kq = q[QSTRIDE * i + 3], P = pts[i];
-      if (k < q[QSTRIDE * i + 4]) continue;
+    while (next < n && q[QSTRIDE * order[next] + 4] <= k) live.push(order[next++]);
+    if (!live.length) { if (next >= n) break; continue; }
+    const R = at(k), keep: number[] = [];
+    for (const i of live) {
+      const kq = q[QSTRIDE * i + 3], P = (pts[i] ??= pixelsOf(i));
       if (k < kq) {
         if (!solidAt(R, P[0], P[1])) emptyBelow[i] = k;
         let hit = false;
         for (let s = 0; s < P.length && !hit; s += 2) hit = solidAt(R, P[s], P[s + 1]);
         if (hit) solidBelow[i] = k;
       } else if (k > kq && emptyAbove[i] === g.nLayers && !solidAt(R, P[0], P[1])) emptyAbove[i] = k;
+      if (k > kq && emptyAbove[i] !== g.nLayers) pts[i] = null;
+      else keep.push(i);
     }
+    live = keep;
   }
   return { solidBelow, emptyBelow, emptyAbove };
 }

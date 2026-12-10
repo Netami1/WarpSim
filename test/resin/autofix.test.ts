@@ -113,6 +113,19 @@ describe('tilted tips', () => {
     }
     expect(pixels(runsOp(sliceOne(t, zr, g, k), fixLayer(f, g, k).add!, 'and'))).toBeGreaterThan(0);
   });
+  it('tilts a support that would stand on a lower step of the part over to the plate, where it can reach', async () => {
+    // a wall, a ledge off it at z 3–4 reaching to x 6, and a slab at z 7–8 reaching to x 12
+    const { r, before } = await fix([[0, 0, 0, 2, 10, 8], [2, 0, 3, 6, 10, 4], [2, 0, 7, 12, 10, 8]]);
+    expect(before.issues.overhangs.length).toBeGreaterThan(0);
+    expect(count(r.after).overhangs).toBe(0);
+    const sup = r.fixes.filter((f) => f.what === 'support'), tilted = sup.filter((f) => f.shapes.some((s) => s.t === 'rod'));
+    expect(tilted.length).toBeGreaterThan(0);
+    // every tilted one (none of these faces is short) stands on the plate
+    for (const f of tilted) expect(Math.min(...f.shapes.map((s) => (s.t === 'cone' ? s.z0 : Infinity)))).toBe(0);
+    // supports straight onto the ledge remain only where no tilted tip reaches past its edge
+    const onLedge = sup.filter((f) => f.shapes.some((s) => s.t === 'cone' && s.z0 > 3.5 && s.z0 < 4.5));
+    for (const f of onLedge) { const c = f.shapes.find((s) => s.t === 'cone') as { x: number }; expect(c.x).toBeLessThan(5); }
+  });
 });
 
 describe('auto-fix', () => {
