@@ -230,6 +230,12 @@ button.active { border-color: var(--accent); color: var(--accent); }
 table.data { border-collapse: collapse; font-size: 12px; }
 table.data th, table.data td { padding: 3px 10px 3px 0; text-align: left; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
 table.data th { color: var(--text-secondary); font-weight: 500; }
+table.fix-table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+table.fix-table th, table.fix-table td { padding: 4px 12px 4px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+table.fix-table th { color: var(--text-secondary); font-weight: 500; white-space: nowrap; }
+table.fix-table td.nw { white-space: nowrap; }
+table.fix-table td.why { min-width: 16em; line-height: 1.4; }
+table.fix-table .status-dot { vertical-align: 0; margin-right: 2px; }
 .warnings { margin: 0; padding-left: 18px; }
 .warnings li { margin: 2px 0; }
 .opt-table td.changed { font-weight: 650; }
