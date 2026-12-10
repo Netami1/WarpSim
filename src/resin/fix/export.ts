@@ -126,7 +126,9 @@ export async function fixedPieces(parts: { name: string; tris: Float32Array; add
 }
 
 function addManifold(M: Top, s: Shape) {
-  if (s.t !== 'slab') return coneManifold(M, s as Cone);
+  if (s.t === 'cone') return coneManifold(M, s);
+  if (s.t === 'rod') return rodManifold(M, s);
+  if (s.t === 'ball') return M.Manifold.sphere(s.r, 16).translate(s.c[0], s.c[1], s.c[2]);
   const T = Float32Array.from(shapeTris(s)), n = T.length / 3;
   return new M.Manifold(new M.Mesh({ numProp: 3, vertProperties: T, triVerts: Uint32Array.from({ length: n }, (_, i) => i) }).merge());
 }
@@ -142,7 +144,7 @@ function rodManifold(M: Top, r: Rod) {
   const v = [w[1] * u[2] - w[2] * u[1], w[2] * u[0] - w[0] * u[2], w[0] * u[1] - w[1] * u[0]];
   // column-major 4×4: columns u, v, w, a
   const m = [u[0], u[1], u[2], 0, v[0], v[1], v[2], 0, w[0], w[1], w[2], 0, r.a[0], r.a[1], r.a[2], 1] as Parameters<ReturnType<Top['Manifold']['cylinder']>['transform']>[0];
-  return M.Manifold.cylinder(L, r.r, r.r, 24).transform(m);
+  return M.Manifold.cylinder(L, r.r, r.r1 ?? r.r, 24).transform(m);
 }
 
 const holeList = (rods: Rod[]) => rods.map((r) => {

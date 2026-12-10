@@ -20,6 +20,7 @@ import { drawLegend } from './ui/legend';
 import { defaultResinSettings } from './resin/settings';
 import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
+import { QSTRIDE } from './resin/fix/columns';
 import { columnsWith, layersWith, scanFileInWorkers, scanInWorkers, scanWith, type LayerInput } from './resin/run';
 import { autoFix, fixableCount, geomOf, recheck, type AutoFix, type FixEnv } from './resin/fix/autofix';
 import { fixLayer, fixedSource, moveGeom, shapesTris, type Shape } from './resin/fix/shapes';
@@ -733,7 +734,7 @@ function fixEnv(input: LayerInput): FixEnv {
     scan: (g, fix, gaps, prog) => scanWith(input, g2(g), reach / g.pitch, gaps, f2(fix), prog, resinAbort?.signal),
     layers: (g, fix, ks) => layersWith(input, g2(g), ks, f2(fix), resinAbort?.signal),
     columns: (g, fix, q) => {
-      if (file) { q = q.slice(); for (let i = 0; i < q.length; i += 4) { q[i] -= o[0]; q[i + 1] -= o[1]; } }
+      if (file) { q = q.slice(); for (let i = 0; i < q.length; i += QSTRIDE) { q[i] -= o[0]; q[i + 1] -= o[1]; } }
       return columnsWith(input, g2(g), q, f2(fix), resinAbort?.signal);
     },
   };

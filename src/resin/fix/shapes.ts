@@ -1,5 +1,6 @@
-// The solids an auto-fix adds or cuts away: upright cones (support tips, shafts, foot pads) and rods (drilled
-// holes, any direction). Each is drawn into a layer the way the slicer would: the pixels whose centre lies
+// The solids an auto-fix adds or cuts away: upright cones (support shafts, foot pads), rods in any direction (a
+// support's tilted tip, tapering; drilled holes), balls (a tip's contact and the joint where a tip bends off its
+// shaft) and slabs (a raft). Each is drawn into a layer the way the slicer would: the pixels whose centre lies
 // inside it at the layer's slicing plane. The same shapes give triangles for the view and for the saved model.
 import { layerZ, runsOp, type Grid, type Runs } from '../layerscan';
 
@@ -7,11 +8,13 @@ export type Vec3 = [number, number, number];
 
 /** An upright cone frustum: radius r0 at z0, r1 at z1 (z0 < z1). */
 export interface Cone { t: 'cone'; x: number; y: number; z0: number; z1: number; r0: number; r1: number }
-/** A cylinder of radius r from a to b, flat ends. */
-export interface Rod { t: 'rod'; a: Vec3; b: Vec3; r: number }
+/** A cylinder of radius r from a to b, flat ends; with r1, a cone frustum narrowing (or widening) to r1 at b. */
+export interface Rod { t: 'rod'; a: Vec3; b: Vec3; r: number; r1?: number }
+/** A sphere of radius r about c. */
+export interface Ball { t: 'ball'; c: Vec3; r: number }
 /** A flat convex slab (a raft): polygon pts (x, y pairs, anticlockwise from above) from z0 to z1. */
 export interface Slab { t: 'slab'; pts: number[]; z0: number; z1: number }
-export type Shape = Cone | Rod | Slab;
+export type Shape = Cone | Rod | Slab | Ball;
 
 /** The shapes switched on, split by what they do. */
 export interface FixGeom { add: Shape[]; cut: Shape[] }
@@ -23,6 +26,7 @@ export const geomEmpty = (f: FixGeom | null | undefined) => !f || (f.add.length 
 export function moveGeom(f: FixGeom, dx: number, dy: number, dz: number): FixGeom {
   const mv = (s: Shape): Shape => s.t === 'cone' ? { ...s, x: s.x + dx, y: s.y + dy, z0: s.z0 + dz, z1: s.z1 + dz }
     : s.t === 'slab' ? { ...s, pts: s.pts.map((v, i) => v + (i % 2 ? dy : dx)), z0: s.z0 + dz, z1: s.z1 + dz }
+    : s.t === 'ball' ? { ...s, c: [s.c[0] + dx, s.c[1] + dy, s.c[2] + dz] }
     : { ...s, a: [s.a[0] + dx, s.a[1] + dy, s.a[2] + dz], b: [s.b[0] + dx, s.b[1] + dy, s.b[2] + dz] };
   return { add: f.add.map(mv), cut: f.cut.map(mv) };
 }
@@ -30,7 +34,8 @@ export function moveGeom(f: FixGeom, dx: number, dy: number, dz: number): FixGeo
 /** z extent of a shape, mm. */
 export function zSpan(s: Shape): [number, number] {
   if (s.t === 'cone' || s.t === 'slab') return [s.z0, s.z1];
-  const d = s.b.map((v, i) => v - s.a[i]), L = Math.hypot(d[0], d[1], d[2]) || 1, hz = s.r * Math.sqrt(Math.max(0, 1 - (d[2] / L) ** 2));
+  if (s.t === 'ball') return [s.c[2] - s.r, s.c[2] + s.r];
+  const d = s.b.map((v, i) => v - s.a[i]), L = Math.hypot(d[0], d[1], d[2]) || 1, hz = Math.max(s.r, s.r1 ?? s.r) * Math.sqrt(Math.max(0, 1 - (d[2] / L) ** 2));
   return [Math.min(s.a[2], s.b[2]) - hz, Math.max(s.a[2], s.b[2]) + hz];
 }
 
@@ -100,6 +105,18 @@ function drawShape(s: Shape, z: number, F: Frame, out: Spans, atLeastOne: boolea
     }
     return;
   }
+  if (s.t === 'ball') {
+    const dz = z - s.c[2], r2 = s.r * s.r - dz * dz;
+    if (r2 < 0) return;
+    const r = Math.sqrt(r2);
+    for (let j = jLo(s.c[1] - r), j1 = jHi(s.c[1] + r); j <= j1; j++) {
+      const dy = oy + (j + 0.5) * py - s.c[1], w2 = r2 - dy * dy;
+      if (w2 < 0) continue;
+      const w = Math.sqrt(w2);
+      out.push(j, iLo(s.c[0] - w), iHi(s.c[0] + w));
+    }
+    return;
+  }
   if (s.t === 'slab') {
     if (z < s.z0 || z > s.z1) return;
     const P = s.pts, n = P.length / 2;
@@ -120,23 +137,36 @@ function drawShape(s: Shape, z: number, F: Frame, out: Spans, atLeastOne: boolea
     }
     return;
   }
-  // rod: per pixel row, the x interval inside the infinite cylinder, cut by the two end planes
+  // rod: per pixel row, the x interval inside the infinite cylinder (or cone), cut by the two end planes
   const d = [s.b[0] - s.a[0], s.b[1] - s.a[1], s.b[2] - s.a[2]], L = Math.hypot(d[0], d[1], d[2]);
   if (L < 1e-9) return;
   d[0] /= L; d[1] /= L; d[2] /= L;
   const [zl, zh] = zSpan(s);
   if (z < zl || z > zh) return;
-  const Z = z - s.a[2], A = 1 - d[0] * d[0];
-  for (let j = jLo(Math.min(s.a[1], s.b[1]) - s.r), j1 = jHi(Math.max(s.a[1], s.b[1]) + s.r); j <= j1; j++) {
+  // radius along the axis: r + k·t at distance t from a
+  const k = ((s.r1 ?? s.r) - s.r) / L, rMax = Math.max(s.r, s.r1 ?? s.r);
+  const Z = z - s.a[2], A = 1 - d[0] * d[0] * (1 + k * k);
+  for (let j = jLo(Math.min(s.a[1], s.b[1]) - rMax), j1 = jHi(Math.max(s.a[1], s.b[1]) + rMax); j <= j1; j++) {
     const Y = oy + (j + 0.5) * py - s.a[1], c = Y * d[1] + Z * d[2];
-    // inside the cylinder: A X² − 2 d0 c X + (Y² + Z² − c² − r²) ≤ 0, with X = x − a.x
-    const C = Y * Y + Z * Z - c * c - s.r * s.r;
+    // inside: |P − a|² − t² ≤ (r + k t)², t = d0 X + c, X = x − a.x: A X² + 2 B X + C ≤ 0
+    const rc = s.r + k * c, C = Y * Y + Z * Z - c * c - rc * rc;
     let lo = -Infinity, hi = Infinity;
-    if (A > 1e-12) {
-      const B = -d[0] * c, disc = B * B - A * C;
+    if (A > 1e-9) {
+      const B = -d[0] * (c + k * rc), disc = B * B - A * C;
       if (disc < 0) continue;
       const sq = Math.sqrt(disc);
       lo = (-B - sq) / A; hi = (-B + sq) / A;
+    } else if (k !== 0) {
+      // a cone lying nearly along x (never a support tip): test the row's pixels one by one
+      const x0 = Math.min(s.a[0], s.b[0]) - rMax, x1 = Math.max(s.a[0], s.b[0]) + rMax;
+      let a = -1, b = -2;
+      for (let i = iLo(x0); i <= iHi(x1); i++) {
+        const X = ox + (i + 0.5) * px - s.a[0], t = d[0] * X + c, rr = s.r + k * t;
+        const inside = t >= 0 && t <= L && rr > 0 && X * X + Y * Y + Z * Z - t * t <= rr * rr;
+        if (inside) { if (b !== i - 1) { if (b >= a) out.push(j, a, b); a = i; } b = i; }
+      }
+      if (b >= a) out.push(j, a, b);
+      continue;
     } else if (C > 0) continue;
     // between the ends: 0 ≤ X d0 + c ≤ L
     if (Math.abs(d[0]) > 1e-12) {
@@ -181,6 +211,20 @@ export function shapeTris(s: Shape, seg = 24): number[] {
   const out: number[] = [];
   const tri = (a: number[], b: number[], c: number[]) => out.push(...a, ...b, ...c);
   // a frame around the axis: centre points and radii at both ends
+  if (s.t === 'ball') {
+    // a UV sphere: rings of latitude, poles single points
+    const nl = Math.max(4, Math.round(seg / 2)), pt = (i: number, q: number): number[] => {
+      const th = (Math.PI * i) / nl, ph = (2 * Math.PI * q) / seg;
+      return [s.c[0] + s.r * Math.sin(th) * Math.cos(ph), s.c[1] + s.r * Math.sin(th) * Math.sin(ph), s.c[2] + s.r * Math.cos(th)];
+    };
+    for (let i = 0; i < nl; i++)
+      for (let q = 0; q < seg; q++) {
+        const a = pt(i, q), b = pt(i + 1, q), c = pt(i + 1, q + 1), e = pt(i, q + 1);
+        if (i > 0) tri(a, b, e);
+        if (i < nl - 1) tri(e, b, c);
+      }
+    return out;
+  }
   if (s.t === 'slab') {
     const P = s.pts, n = P.length / 2;
     let cx = 0, cy = 0;
@@ -198,7 +242,7 @@ export function shapeTris(s: Shape, seg = 24): number[] {
   if (s.t === 'cone') {
     c0 = [s.x, s.y, s.z0]; c1 = [s.x, s.y, s.z1]; r0 = s.r0; r1 = s.r1; u = [1, 0, 0]; v = [0, 1, 0];
   } else {
-    c0 = s.a; c1 = s.b; r0 = r1 = s.r;
+    c0 = s.a; c1 = s.b; r0 = s.r; r1 = s.r1 ?? s.r;
     const d = [s.b[0] - s.a[0], s.b[1] - s.a[1], s.b[2] - s.a[2]], L = Math.hypot(d[0], d[1], d[2]) || 1;
     const w: Vec3 = [d[0] / L, d[1] / L, d[2] / L];
     const h: Vec3 = Math.abs(w[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
@@ -241,7 +285,8 @@ export function shapesBox(list: Shape[]): [number, number, number, number, numbe
   for (const s of list) {
     if (s.t === 'cone') { const r = Math.max(s.r0, s.r1); grow(s.x, s.y, s.z0, 0); grow(s.x, s.y, s.z1, 0); b[0] = Math.min(b[0], s.x - r); b[1] = Math.min(b[1], s.y - r); b[3] = Math.max(b[3], s.x + r); b[4] = Math.max(b[4], s.y + r); }
     else if (s.t === 'slab') { for (let i = 0; i < s.pts.length; i += 2) { grow(s.pts[i], s.pts[i + 1], s.z0, 0); grow(s.pts[i], s.pts[i + 1], s.z1, 0); } }
-    else { grow(...s.a, s.r); grow(...s.b, s.r); }
+    else if (s.t === 'ball') grow(...s.c, s.r);
+    else { grow(...s.a, s.r); grow(...s.b, s.r1 ?? s.r); }
   }
   return b as [number, number, number, number, number, number];
 }

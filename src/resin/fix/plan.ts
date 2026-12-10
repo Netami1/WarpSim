@@ -16,7 +16,10 @@
 // - a body whose bottom grips the plate too weakly for its worst layer (a part raised on supports stands on a few
 //   small feet) gets a thin raft: the convex outline of its feet, grown until the grip holds the pull.
 // Supports go straight down to whatever is under them (or the plate); where they land is found by probing the
-// layers (fix/columns.ts), so planning happens in two steps: requests, then fixes once the probe is back.
+// layers (fix/columns.ts), so planning happens in two steps: requests, then fixes once the probe is back. A face
+// too close above the part for a support straight down (MIN_SUPPORT_L) gets one standing beside it instead, its
+// tip tilted to reach the face, where a third probe finds a clear path for the tip. Every tip ends in a ball
+// half sunk into the face: the contact is a round neck of the tip's diameter, whichever way the tip comes in.
 import { complement, labelRuns, layerParts, overhangSpans, runsOp, slopeReach, slopeSpans, slopeWindow, type Grid, type LayerFacts, type Runs } from '../layerscan';
 import type { ResinRun } from '../result';
 import type { ResinSettings } from '../types';
@@ -24,7 +27,7 @@ import type { At } from '../issues';
 import { AT_RISK, PLATE_GRIP } from '../peel';
 import { bleedDepth } from '../cure';
 import { solidAt, packQueries, type ColumnHits } from './columns';
-import type { Shape } from './shapes';
+import type { Shape, Vec3 } from './shapes';
 
 /** Contact diameter of a support tip, and of the thicker tips added for weak spots, mm. */
 export const TIP_D = 0.4;
@@ -43,6 +46,16 @@ export const FOOT_H = 0.4;
  * than this to the part below (or the plate) gets none: a stub that short fuses both faces and cannot be removed.
  */
 export const MIN_SUPPORT_L = 1.0;
+/**
+ * Tilted tips, for faces too close above the part for a support straight down: the tilts tried (degrees from
+ * vertical; no more than 45, so the tip's own underside stays steeper than SLOPE_DEG), the tip lengths tried
+ * (mm), and the directions around the face tried.
+ */
+export const BEND_DEG = [30, 45];
+export const BEND_L = [1.5, 2.5];
+const BEND_DIRS = 12;
+/** Room kept between a tilted tip and the part, beyond the tip's own radius, mm. */
+const BEND_CLEAR = 0.1;
 /** Drilled holes: diameter (at most), smallest worth drilling, deepest drill, thickest wall drilled sideways, mm. */
 export const HOLE_D = 1.6;
 export const HOLE_MIN_D = 0.8;
@@ -574,15 +587,16 @@ export function columnQueries(supports: SupportReq[], holes: HoleReq[]) {
 
 /**
  * A support from face layer k down to layer L (−1: the plate): a tip of diameter d touching the face, a shaft,
- * and a foot on the plate or a tip into the part below. Its top reaches a little into the face's layer and its
- * bottom into layer L, so the slicer joins both.
+ * and a foot on the plate or a tip into the part below. With `ball`, the tip ends at the face in a ball of its
+ * own diameter, half sunk into the part; without, it reaches a little into the face's layer. Its bottom reaches
+ * into layer L, so the slicer joins both.
  */
-export function supportShapes(g: Grid, x: number, y: number, k: number, L: number, d: number): Shape[] {
-  const h = g.layerHeight, top = g.z0 + (k + 0.3) * h, onPlate = L < 0;
+export function supportShapes(g: Grid, x: number, y: number, k: number, L: number, d: number, ball = false): Shape[] {
+  const h = g.layerHeight, top = g.z0 + (ball ? k : k + 0.3) * h, onPlate = L < 0;
   const bot = onPlate ? 0 : g.z0 + (L + 0.4) * h, H = top - bot, rt = d / 2, rs = Math.max(rt, SHAFT_D / 2);
   if (H <= 0) return [];
-  if (H < 2 * h || rs === rt) return [{ t: 'cone', x, y, z0: bot, z1: top, r0: rs, r1: rt }];
-  const shapes: Shape[] = [];
+  const shapes: Shape[] = ball ? [{ t: 'ball', c: [x, y, top], r: rt }] : [];
+  if (H < 2 * h || rs === rt) return [...shapes, { t: 'cone', x, y, z0: bot, z1: top, r0: rs, r1: rt }];
   const cone = Math.min(CONE_L, H * 0.4);
   shapes.push({ t: 'cone', x, y, z0: top - cone, z1: top, r0: rs, r1: rt });
   let shaftBot = bot;
@@ -599,24 +613,113 @@ export function supportShapes(g: Grid, x: number, y: number, k: number, L: numbe
   return shapes;
 }
 
-/** Step 3: fixes from the requests and what the probe found. */
-export function buildFixes(g: Grid, plan: ReturnType<typeof planRequests>, hits: ColumnHits, nextId: number, round: number, s?: ResinSettings): { fixes: Fix[]; skips: Skip[] } {
+/** The empty height under support request i's face, mm: down to the part, or to the plate. */
+const gapUnder = (g: Grid, r: SupportReq, L: number) => (L < 0 ? g.z0 + r.k * g.layerHeight : (r.k - L - 1) * g.layerHeight);
+/** Can request i's tip end in a ball? The part over the contact must be thicker than the ball reaches into it. */
+const ballFits = (g: Grid, r: SupportReq, hits: ColumnHits, i: number) => (hits.emptyAbove[i] - r.k) * g.layerHeight >= r.d / 2 + g.layerHeight;
+
+/** The supports whose face is too close above the part (or plate) for one straight down. */
+export const shortSupports = (g: Grid, plan: { supports: SupportReq[] }, hits: ColumnHits) =>
+  plan.supports.flatMap((r, i) => (gapUnder(g, r, hits.solidBelow[i]) < MIN_SUPPORT_L ? [i] : []));
+
+/** A tilted tip: from joint j (on top of a shaft) up to contact c at the face, landing at layer L (−1: plate). */
+export interface Bend { j: Vec3; c: Vec3; L: number; deg: number; len: number }
+interface BendCand { i: number; j: Vec3; c: Vec3; deg: number; len: number; q0: number; nq: number }
+
+/**
+ * Step 2b: for each short support, tilted tips from every direction, tilt and length, as column queries: the tip's
+ * path in short stretches (each must be clear of the part, its radius plus BEND_CLEAR around it, over its own
+ * layers), then the shaft straight down from the joint (where it lands).
+ */
+export function bendQueries(g: Grid, plan: { supports: SupportReq[] }, short: number[]) {
+  const h = g.layerHeight, list: { x: number; y: number; r: number; k: number; kMin: number }[] = [], cands: BendCand[] = [];
+  const layerOf = (z: number) => Math.floor((z - g.z0) / h);
+  for (const i of short) {
+    const r = plan.supports[i], rt = r.d / 2, rs = Math.max(rt, SHAFT_D / 2), c: Vec3 = [r.x, r.y, g.z0 + r.k * h];
+    for (const deg of BEND_DEG)
+      for (const len of BEND_L)
+        for (let a = 0; a < BEND_DIRS; a++) {
+          const th = (deg * Math.PI) / 180, ph = (2 * Math.PI * a) / BEND_DIRS;
+          const u: Vec3 = [Math.sin(th) * Math.cos(ph), Math.sin(th) * Math.sin(ph), Math.cos(th)];
+          const j: Vec3 = [c[0] - len * u[0], c[1] - len * u[1], c[2] - len * u[2]];
+          // the shaft needs room for its foot, and the tip must stay on the screen
+          if (j[2] < FOOT_H + rs) continue;
+          const q0 = list.length, n = Math.max(2, Math.ceil((len * u[2]) / 0.15));
+          for (let m = 0; m < n; m++) {
+            const t0 = (len * m) / n, t1 = (len * (m + 1)) / n, tm = (t0 + t1) / 2;
+            const rad = rt + ((rs - rt) * t1) / len + ((t1 - t0) * Math.sin(th)) / 2 + BEND_CLEAR;
+            const zTop = c[2] - t0 * u[2], zBot = c[2] - t1 * u[2] - (m === n - 1 ? rs : 0);
+            list.push({ x: c[0] - tm * u[0], y: c[1] - tm * u[1], r: rad, k: Math.min(r.k, layerOf(zTop) + 1), kMin: Math.max(0, layerOf(zBot)) });
+          }
+          list.push({ x: j[0], y: j[1], r: 0, k: layerOf(j[2] - rs), kMin: 0 });
+          cands.push({ i, j, c, deg, len, q0, nq: list.length - q0 });
+        }
+  }
+  return { cands, q: packQueries(list) };
+}
+
+/**
+ * The tilted tip chosen for each short support (by index), from the probe of bendQueries: a clear path whose
+ * shaft lands on the plate before one landing on the part (support marks stay off the part), then the least
+ * tilt, then the shortest tip.
+ */
+export function pickBends(g: Grid, b: ReturnType<typeof bendQueries>, hits: ColumnHits): Map<number, Bend> {
+  const best = new Map<number, { s: number; bend: Bend }>();
+  for (const cd of b.cands) {
+    let clear = true;
+    for (let q = cd.q0; q < cd.q0 + cd.nq - 1 && clear; q++) clear = hits.solidBelow[q] < 0;
+    if (!clear) continue;
+    const L = hits.solidBelow[cd.q0 + cd.nq - 1];
+    const s = (L >= 0 ? 1000 : 0) + cd.deg + cd.len;
+    const o = best.get(cd.i);
+    if (!o || s < o.s) best.set(cd.i, { s, bend: { j: cd.j, c: cd.c, L, deg: cd.deg, len: cd.len } });
+  }
+  return new Map([...best].map(([i, o]) => [i, o.bend]));
+}
+
+/** A support standing beside the face, its tip tilted up to it: shaft and foot (or base), joint, tip, ball. */
+export function bentShapes(g: Grid, b: Bend, d: number, ball: boolean): Shape[] {
+  const h = g.layerHeight, rt = d / 2, rs = Math.max(rt, SHAFT_D / 2), [x, y, zj] = b.j;
+  const bot = b.L < 0 ? 0 : g.z0 + (b.L + 0.4) * h, H = zj - bot, out: Shape[] = [];
+  if (H > 0) {
+    if (b.L < 0) {
+      const fh = Math.min(FOOT_H, H * 0.5);
+      out.push({ t: 'cone', x, y, z0: 0, z1: fh, r0: FOOT_D / 2, r1: rs });
+      if (zj > fh) out.push({ t: 'cone', x, y, z0: fh, z1: zj, r0: rs, r1: rs });
+    } else {
+      const c2 = Math.min(CONE_L, H * 0.6);
+      out.push({ t: 'cone', x, y, z0: bot, z1: bot + c2, r0: rt, r1: rs });
+      if (zj > bot + c2) out.push({ t: 'cone', x, y, z0: bot + c2, z1: zj, r0: rs, r1: rs });
+    }
+  }
+  out.push({ t: 'ball', c: b.j, r: rs });
+  // without a ball the tip runs on a little into the face's layer
+  const u = [b.c[0] - b.j[0], b.c[1] - b.j[1], b.c[2] - b.j[2]], ext = ball ? 0 : (0.3 * h) / (u[2] / b.len);
+  const end: Vec3 = [b.c[0] + (u[0] / b.len) * ext, b.c[1] + (u[1] / b.len) * ext, b.c[2] + (u[2] / b.len) * ext];
+  out.push({ t: 'rod', a: b.j, b: end, r: rs, r1: rt });
+  if (ball) out.push({ t: 'ball', c: b.c, r: rt });
+  return out;
+}
+
+/** Step 3: fixes from the requests and what the probe found (and the tilted tips found for short supports). */
+export function buildFixes(g: Grid, plan: ReturnType<typeof planRequests>, hits: ColumnHits, nextId: number, round: number, s?: ResinSettings, bends?: Map<number, Bend>): { fixes: Fix[]; skips: Skip[] } {
   const fixes: Fix[] = [], skips = [...plan.skips], h = g.layerHeight, short = new Set<string>();
   plan.supports.forEach((r, i) => {
-    const L = hits.solidBelow[i];
-    // the gap under the face: empty layers down to the part, or down to the plate
-    const gap = L < 0 ? g.z0 + r.k * h : (r.k - L - 1) * h;
+    const L = hits.solidBelow[i], ball = ballFits(g, r, hits, i);
+    const gap = gapUnder(g, r, L);
     if (gap < MIN_SUPPORT_L) {
+      const b = bends?.get(i);
+      if (b) { fixes.push({ id: nextId++, op: 'add', what: 'support', shapes: bentShapes(g, b, r.d, ball), for: r.for, round, on: true }); return; }
       const key = `${r.for.kind}|${r.for.layer}|${r.for.at.join(',')}`;
       if (short.has(key)) return;
       short.add(key);
       const fills = s && L >= 0 && gap <= bleedDepth(s, r.k, g.nLayers);
-      skips.push({ for: r.for, why: `the gap under it is only ${gap.toFixed(2)} mm, too short for a support (auto-fix makes none under ${MIN_SUPPORT_L} mm)${
+      skips.push({ for: r.for, why: `the gap under it is only ${gap.toFixed(2)} mm, too short for a support (auto-fix makes none under ${MIN_SUPPORT_L} mm), and a tilted tip finds no room to reach it from the side${
         fills ? ': light bleeding through fills a gap this thin, so it fuses to the part below instead'
           : L < 0 ? ': raise the part further off the plate' : ': close the gap in the model, or leave it to hang'}` });
       return;
     }
-    const shapes = supportShapes(g, r.x, r.y, r.k, L, r.d);
+    const shapes = supportShapes(g, r.x, r.y, r.k, L, r.d, ball);
     if (shapes.length) fixes.push({ id: nextId++, op: 'add', what: 'support', shapes, for: r.for, round, on: true });
   });
   const off = plan.supports.length;

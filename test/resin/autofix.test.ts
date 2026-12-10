@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { gapLayers } from '../../src/resin/cure';
 import { overhangReach } from '../../src/resin/issues';
-import { gridFor, LayerSweep, scanLayers, sliceOne, zRanges, type Grid, type Tris } from '../../src/resin/layerscan';
+import { gridFor, LayerSweep, runsOp, scanLayers, sliceOne, zRanges, type Grid, type Runs, type Tris } from '../../src/resin/layerscan';
 import { findResinPrinter } from '../../src/resin/printers';
 import { resinRun } from '../../src/resin/result';
 import { defaultResinSettings } from '../../src/resin/settings';
 import { autoFix, geomOf, recheck, type FixEnv } from '../../src/resin/fix/autofix';
+import { packQueries } from '../../src/resin/fix/columns';
 import { probeColumns } from '../../src/resin/fix/columns';
-import { MIN_SUPPORT_L } from '../../src/resin/fix/plan';
+import { bendQueries, bentShapes, MIN_SUPPORT_L, pickBends, shortSupports, type SupportReq } from '../../src/resin/fix/plan';
 import { fixedSource, fixLayer, withFixes, type FixGeom } from '../../src/resin/fix/shapes';
 import { boxes, cone } from './shapes';
 
@@ -34,6 +35,8 @@ async function fix(list: Box[] | Tris) {
   const before = resinRun(facts, g, e.s, e.reach, gaps);
   return { before, r: await autoFix(e, g, before, facts), e, g };
 }
+
+const columnQueriesOf = (list: SupportReq[]) => packQueries(list.map((r) => ({ x: r.x, y: r.y, r: 0, k: r.k })));
 
 const count = (r: ReturnType<typeof resinRun>) => ({
   islands: r.issues.islands.filter((i) => !i.minor).length, overhangs: r.issues.overhangs.length, cups: r.issues.cups.length, traps: r.issues.traps.length,
@@ -65,6 +68,50 @@ describe('fix shapes in the layers', () => {
     // a tip finer than a pixel still gets one
     const tiny = fixLayer({ add: [{ t: 'cone', x: 5.03, y: 5.03, z0: 0, z1: 5, r0: 0.01, r1: 0.01 }], cut: [] }, g, 10);
     expect(tiny.add!.x0.length).toBe(1);
+  });
+});
+
+const pixels = (R: Runs | null) => { let n = 0; if (R) for (let q = 0; q < R.x0.length; q++) n += R.x1[q] - R.x0[q] + 1; return n; };
+
+describe('balls and tapered tilted rods', () => {
+  const g: Grid = { pitch: 0.02, nx: 500, ny: 500, origin: [0, 0], z0: 0, layerHeight: 0.05, nLayers: 200 };
+  it('draws a ball as discs that shrink away from its centre', () => {
+    const f: FixGeom = { add: [{ t: 'ball', c: [5, 5, 5.025], r: 1 }], cut: [] };
+    expect(pixels(fixLayer(f, g, 100).add) * 4e-4).toBeCloseTo(Math.PI, 1);
+    // 0.6 mm above the centre: radius 0.8
+    expect(pixels(fixLayer(f, g, 112).add) * 4e-4).toBeCloseTo(Math.PI * 0.64, 1);
+    expect(fixLayer(f, g, 130).add).toBeNull();
+  });
+  it('draws a tilted tapering rod as ellipses of its radius there, stretched by the tilt', () => {
+    // 45° from vertical, radius 0.5 at the bottom to 0.1 at the top, 4 mm long
+    const L = 4, c = Math.SQRT1_2, f: FixGeom = { add: [{ t: 'rod', a: [3, 5, 2], b: [3 + L * c, 5, 2 + L * c], r: 0.5, r1: 0.1 }], cut: [] };
+    const k = Math.round((2 + L * c * 0.5) / 0.05 - 0.5), z = (k + 0.5) * 0.05, t = (z - 2) / c, r = 0.5 - (0.4 * t) / L;
+    expect(pixels(fixLayer(f, g, k).add) * 4e-4).toBeCloseTo(Math.PI * r * r * Math.SQRT2, 1);
+  });
+});
+
+describe('tilted tips', () => {
+  // a slab held by a wall at one end, hanging 0.8 mm over a thin pin standing on the plate
+  const part = (): Tris => { const m = boxes([[0, 0, 0, 2, 10, 6], [0, 0, 5, 20, 10, 6], [9.8, 4.8, 0, 10.2, 5.2, 4.2]]); return { P: m.positions, I: m.indices }; };
+  it('reaches a face too close above the part from beside it, clear of the part on every layer', async () => {
+    const t = part(), e = env(t), g = gridFor(t, P, e.s.layerHeight), h = g.layerHeight, k = Math.round((5 - g.z0) / h);
+    const req: SupportReq = { x: 10, y: 5, k, d: 0.4, for: { kind: 'overhang', at: [10, 5, 5], layer: k } };
+    const plan = { supports: [req] }, none: FixGeom = { add: [], cut: [] };
+    const hits = await e.columns(g, none, columnQueriesOf([req]));
+    expect(shortSupports(g, plan, hits)).toEqual([0]);
+    const bq = bendQueries(g, plan, [0]), bends = pickBends(g, bq, await e.columns(g, none, bq.q));
+    const b = bends.get(0)!;
+    expect(b).toBeDefined();
+    expect(b.L).toBe(-1); // its shaft stands on the plate, not on the pin
+    expect(b.deg).toBeLessThanOrEqual(45);
+    const shapes = bentShapes(g, b, 0.4, false), zr = zRanges(t), f: FixGeom = { add: shapes, cut: [] };
+    // above the foot, the support never touches the part, and it reaches the face's layer
+    for (let kk = Math.ceil(0.5 / h); kk < k; kk++) {
+      const add = fixLayer(f, g, kk).add;
+      expect(pixels(add)).toBeGreaterThan(0);
+      expect(pixels(runsOp(sliceOne(t, zr, g, kk), add!, 'and'))).toBe(0);
+    }
+    expect(pixels(runsOp(sliceOne(t, zr, g, k), fixLayer(f, g, k).add!, 'and'))).toBeGreaterThan(0);
   });
 });
 

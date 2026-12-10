@@ -3,7 +3,9 @@
 // the answers merge by taking the highest (below) or lowest (above) layer found.
 import type { Grid, Runs } from '../layerscan';
 
-/** Per query (x, y, r, k): see probeColumns. */
+/** Numbers per packed query: x, y, r, k, and the lowest layer looked at (0: all the way down). */
+export const QSTRIDE = 5;
+/** Per query (x, y, r, k, kMin): see probeColumns. */
 export interface ColumnHits { solidBelow: Int32Array; emptyBelow: Int32Array; emptyAbove: Int32Array }
 
 /** Is pixel (i, j) cured in R? */
@@ -17,37 +19,48 @@ export function solidAt(R: Runs, i: number, j: number) {
   return false;
 }
 
-/** Packs queries: (x, y) plate mm, r the footprint radius (mm) tested for solid below, k the layer to look from. */
-export function packQueries(list: { x: number; y: number; r: number; k: number }[]) {
-  const q = new Float64Array(4 * list.length);
-  list.forEach((p, i) => q.set([p.x, p.y, p.r, p.k], 4 * i));
+/**
+ * Packs queries: (x, y) plate mm, r the footprint radius (mm) tested for solid below, k the layer to look from,
+ * kMin the lowest layer worth looking at (a short stretch of a tilted path: anything lower is another stretch's).
+ */
+export function packQueries(list: { x: number; y: number; r: number; k: number; kMin?: number }[]) {
+  const q = new Float64Array(QSTRIDE * list.length);
+  list.forEach((p, i) => q.set([p.x, p.y, p.r, p.k, p.kMin ?? 0], QSTRIDE * i));
   return q;
 }
 
 /**
  * For each query, over layers k0 … k1 − 1 of `at` (called with k going up):
- * - solidBelow: the highest layer under k with anything cured at the point or 8 points around it at radius r
- *   (−1 when none: the column reaches the plate);
+ * - solidBelow: the highest layer under k (and not under kMin) with anything cured at the point or anywhere
+ *   within radius r of it (−1 when none: the column reaches the plate, or nothing from kMin up);
  * - emptyBelow: the highest layer under k empty at the point (−1 when none);
  * - emptyAbove: the lowest layer over k empty at the point (g.nLayers when none: the top is open).
  */
 export function probeColumns(at: (k: number) => Runs, g: Grid, k0: number, k1: number, q: Float64Array): ColumnHits {
-  const n = q.length / 4, p = g.pitch;
+  const n = q.length / QSTRIDE, p = g.pitch;
   const solidBelow = new Int32Array(n).fill(-1), emptyBelow = new Int32Array(n).fill(-1), emptyAbove = new Int32Array(n).fill(g.nLayers);
-  // the pixels each query tests: its own first, then the ring
+  // the pixels each query tests: its own first, then every pixel centre within r
   const pts: Int32Array[] = [];
   for (let i = 0; i < n; i++) {
-    const x = q[4 * i], y = q[4 * i + 1], r = q[4 * i + 2], a: number[] = [];
-    const add = (px: number, py: number) => a.push(Math.floor((px - g.origin[0]) / p), Math.floor((py - g.origin[1]) / p));
-    add(x, y);
-    if (r > 0) for (let s = 0; s < 8; s++) add(x + r * Math.cos((s * Math.PI) / 4), y + r * Math.sin((s * Math.PI) / 4));
+    const x = q[QSTRIDE * i], y = q[QSTRIDE * i + 1], r = q[QSTRIDE * i + 2];
+    const ic = Math.floor((x - g.origin[0]) / p), jc = Math.floor((y - g.origin[1]) / p), a: number[] = [ic, jc];
+    if (r > 0) {
+      const m = Math.ceil(r / p) + 1;
+      for (let dj = -m; dj <= m; dj++)
+        for (let di = -m; di <= m; di++) {
+          if (!di && !dj) continue;
+          const cx = g.origin[0] + (ic + di + 0.5) * p - x, cy = g.origin[1] + (jc + dj + 0.5) * p - y;
+          if (cx * cx + cy * cy <= r * r) a.push(ic + di, jc + dj);
+        }
+    }
     pts.push(Int32Array.from(a));
   }
   const last = Math.min(k1, g.nLayers);
   for (let k = k0; k < last; k++) {
     const R = at(k);
     for (let i = 0; i < n; i++) {
-      const kq = q[4 * i + 3], P = pts[i];
+      const kq = q[QSTRIDE * i + 3], P = pts[i];
+      if (k < q[QSTRIDE * i + 4]) continue;
       if (k < kq) {
         if (!solidAt(R, P[0], P[1])) emptyBelow[i] = k;
         let hit = false;

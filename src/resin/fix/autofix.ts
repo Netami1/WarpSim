@@ -8,7 +8,7 @@ import { AT_RISK } from '../peel';
 import { resinRun, type ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import type { ColumnHits } from './columns';
-import { buildFixes, columnQueries, layersNeeded, planRequests, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
+import { bendQueries, buildFixes, columnQueries, layersNeeded, pickBends, planRequests, shortSupports, type Bend, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
 import { shapesBox, type FixGeom } from './shapes';
 
 export const MAX_ROUNDS = 4;
@@ -125,7 +125,15 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
     if (!plan.supports.length && !plan.holes.length && !plan.side.length && !plan.pads.length) { for (const s of plan.skips) skipOf.set(key(s.for), s); break; }
     step('finding where supports land', 0.25);
     const hits = await env.columns(g, geom, columnQueries(plan.supports, plan.holes));
-    const built = buildFixes(g, plan, hits, fixes.length + 1, round, env.s);
+    // faces too close above the part for a support straight down: a tilted tip from beside, where one fits
+    const short = shortSupports(g, plan, hits);
+    let bends: Map<number, Bend> | undefined;
+    if (short.length) {
+      step('finding room for tilted tips', 0.32);
+      const bq = bendQueries(g, plan, short);
+      if (bq.cands.length) bends = pickBends(g, bq, await env.columns(g, geom, bq.q));
+    }
+    const built = buildFixes(g, plan, hits, fixes.length + 1, round, env.s, bends);
     for (const s of built.skips) skipOf.set(key(s.for), s);
     if (!built.fixes.length) break;
     fixes.push(...built.fixes);

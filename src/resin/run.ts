@@ -5,7 +5,7 @@ import type { MeshData } from '../sim/types';
 import { firstSliced, layerZ, slopeWindow, zRanges, type Grid, type LayerFacts, type Runs } from './layerscan';
 import { fileLayers, type SlicedFile } from './formats/sliced';
 import { geomEmpty, geomFor, type FixGeom } from './fix/shapes';
-import { mergeHits, type ColumnHits } from './fix/columns';
+import { mergeHits, QSTRIDE, type ColumnHits } from './fix/columns';
 import type { CoarseLayer, LayerFrom, ScanReply, ScanRequest } from './worker';
 
 const POOL = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
@@ -126,7 +126,7 @@ export async function layersWith(input: LayerInput, g: Grid, ks: Iterable<number
 
 /** probeColumns (fix/columns.ts) over the whole print, on the pool. */
 export async function columnsWith(input: LayerInput, g: Grid, q: Float64Array, fix: FixGeom | null, signal?: AbortSignal): Promise<ColumnHits> {
-  const n = q.length / 4;
+  const n = q.length / QSTRIDE;
   const hits: ColumnHits = { solidBelow: new Int32Array(n).fill(-1), emptyBelow: new Int32Array(n).fill(-1), emptyAbove: new Int32Array(n).fill(g.nLayers) };
   if (!n) return hits;
   await pool(g.nLayers, (k0, k1, id) => {
