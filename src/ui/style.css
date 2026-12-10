@@ -183,7 +183,19 @@ button.active { border-color: var(--accent); color: var(--accent); }
   position: absolute; right: 10px; bottom: 10px; background: color-mix(in srgb, var(--surface-1) 92%, transparent);
   border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-width: 200px;
 }
-.legend .title { font-weight: 600; margin-bottom: 6px; }
+.legend .title { font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; gap: 10px; }
+/* minimizing the boxes over the view (ui/overlay.ts) */
+.ov-min { background: none; border: 0; padding: 0 2px; margin-left: auto; color: var(--text-secondary); font-size: 12px; line-height: 1; cursor: pointer; }
+.ov-min:hover { color: var(--text-primary); }
+.legend .ov-min::before { content: '▾'; }
+.legend.min { min-width: 0; padding: 5px 10px; cursor: pointer; }
+.legend.min > :not(.title) { display: none; }
+.legend.min .title { margin-bottom: 0; }
+.legend.min .ov-min::before { content: '▴'; }
+.view-controls .ov-min { margin-left: 0; }
+.view-controls .ov-min::before { content: '◂'; }
+.view-controls.min > :not(.vc-keep):not(.ov-min) { display: none; }
+.view-controls.min .ov-min::before { content: '▸'; }
 /* notes wrap to the width the title and scale set, rather than widening the box */
 .legend .note { width: 0; min-width: 100%; }
 .legend .bar { height: 10px; border-radius: 3px; }
