@@ -4,6 +4,7 @@
 // everything else (the slicer's grey edges) as it was.
 import { zipSync, zlibSync, type Zippable } from 'fflate';
 import type { MeshData } from '../../sim/types';
+import { meshSoup, stlBytes, type Piece } from '../../io/exportPlate';
 import { entryBytes, pngRows, zipEntries, type ScreenMap, type SlicedFile } from '../formats/sliced';
 import type { Runs } from '../layerscan';
 import type { LayerInput } from '../run';
@@ -26,28 +27,8 @@ export async function saveFixed(input: LayerInput, geom: FixGeom, name: string, 
 
 // ------------------------------------------------------------------ STL
 
-/** Binary STL from plain xyz triangles. */
-export function stlBytes(P: Float32Array): Uint8Array {
-  const n = P.length / 9, out = new Uint8Array(84 + 50 * n), v = new DataView(out.buffer);
-  out.set(new TextEncoder().encode('WarpSim auto-fix'.padEnd(80, ' ')));
-  v.setUint32(80, n, true);
-  for (let t = 0; t < n; t++) {
-    const o = 84 + 50 * t, a = 9 * t;
-    const ux = P[a + 3] - P[a], uy = P[a + 4] - P[a + 1], uz = P[a + 5] - P[a + 2], wx = P[a + 6] - P[a], wy = P[a + 7] - P[a + 1], wz = P[a + 8] - P[a + 2];
-    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
-    const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
-    v.setFloat32(o, nx, true); v.setFloat32(o + 4, ny, true); v.setFloat32(o + 8, nz, true);
-    for (let i = 0; i < 9; i++) v.setFloat32(o + 12 + 4 * i, P[a + i], true);
-  }
-  return out;
-}
-
-/** A mesh's triangles as plain xyz. */
-function soup(m: MeshData) {
-  const out = new Float32Array(m.indices.length * 3);
-  for (let i = 0; i < m.indices.length; i++) { const v = m.indices[i] * 3; out[3 * i] = m.positions[v]; out[3 * i + 1] = m.positions[v + 1]; out[3 * i + 2] = m.positions[v + 2]; }
-  return out;
-}
+export { stlBytes };
+const soup = (m: MeshData) => meshSoup(m);
 const cat = (a: Float32Array, b: Float32Array) => { const o = new Float32Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
 
 type MF = typeof import('manifold-3d');
@@ -71,18 +52,13 @@ export async function fixedStl(mesh: MeshData, geom: FixGeom): Promise<{ stl: Ui
   const adds = shapesTris(geom.add, 16);
   if (!geom.cut.length) return { stl: stlBytes(cat(soup(mesh), adds)) };
   const M = await manifold();
-  const P = soup(mesh), n = P.length / 3;
+  const P = soup(mesh);
   const made: { delete(): void }[] = [];
   const keep = <T extends { delete(): void }>(x: T) => { made.push(x); return x; };
   try {
     let part;
     try {
-      const m = new M.Mesh({ numProp: 3, vertProperties: P, triVerts: Uint32Array.from({ length: n }, (_, i) => i) }).merge();
-      part = keep(new M.Manifold(m));
-      // separate shells that overlap (supports pushed into the part, a raft) are joined first
-      const parts = part.decompose();
-      parts.forEach(keep);
-      if (parts.length > 1) part = keep(M.Manifold.union(parts));
+      part = solidOf(M, P, keep);
     } catch {
       return { stl: stlBytes(cat(P, adds)), note: `The model is not a closed solid, so the ${geom.cut.length} hole${geom.cut.length === 1 ? '' : 's'} could not be cut into it: the saved file has the supports only. Drill them in your slicer:\n${holeList(geom.cut as Rod[])}` };
     }
@@ -91,10 +67,59 @@ export async function fixedStl(mesh: MeshData, geom: FixGeom): Promise<{ stl: Ui
     if (sup.length) part = keep(M.Manifold.union([part, ...sup]));
     const holes = geom.cut.map((r) => keep(rodManifold(M, r as Rod)));
     part = keep(part.subtract(keep(M.Manifold.union(holes))));
-    const out = part.getMesh(), tv = out.triVerts, vp = out.vertProperties, np = out.numProp;
-    const T = new Float32Array(tv.length * 3);
-    for (let i = 0; i < tv.length; i++) { const v = tv[i] * np; T[3 * i] = vp[v]; T[3 * i + 1] = vp[v + 1]; T[3 * i + 2] = vp[v + 2]; }
-    return { stl: stlBytes(T) };
+    return { stl: stlBytes(trisOf(part)) };
+  } finally {
+    for (const x of made) { try { x.delete(); } catch { /* already gone */ } }
+  }
+}
+
+type Keep = <T extends { delete(): void }>(x: T) => T;
+/** Plain triangles as one manifold solid; separate shells that overlap (supports pushed into the part, a raft) joined. Throws when not closed. */
+function solidOf(M: Top, P: Float32Array, keep: Keep) {
+  const n = P.length / 3;
+  const m = new M.Mesh({ numProp: 3, vertProperties: P, triVerts: Uint32Array.from({ length: n }, (_, i) => i) }).merge();
+  let part = keep(new M.Manifold(m));
+  const parts = part.decompose();
+  parts.forEach(keep);
+  if (parts.length > 1) part = keep(M.Manifold.union(parts));
+  return part;
+}
+function trisOf(part: { getMesh(): { triVerts: Uint32Array; vertProperties: Float32Array; numProp: number } }) {
+  const out = part.getMesh(), tv = out.triVerts, vp = out.vertProperties, np = out.numProp;
+  const T = new Float32Array(tv.length * 3);
+  for (let i = 0; i < tv.length; i++) { const v = tv[i] * np; T[3 * i] = vp[v]; T[3 * i + 1] = vp[v + 1]; T[3 * i + 2] = vp[v + 2]; }
+  return T;
+}
+
+/**
+ * The plate's parts with their fixes, each part and its supports (and raft) as separate pieces, the holes cut out
+ * of both (with manifold-3d). A part that is not a closed solid keeps no holes; the note says which and where.
+ */
+export async function fixedPieces(parts: { name: string; tris: Float32Array; add: Shape[] }[], cut: Shape[]): Promise<{ pieces: Piece[]; note?: string }> {
+  if (!cut.length) {
+    const pieces: Piece[] = [];
+    for (const p of parts) {
+      pieces.push({ name: p.name, tris: p.tris });
+      if (p.add.length) pieces.push({ name: `${p.name} supports`, tris: shapesTris(p.add, 16) });
+    }
+    return { pieces };
+  }
+  const M = await manifold();
+  const made: { delete(): void }[] = [];
+  const keep: Keep = (x) => { made.push(x); return x; };
+  const open: string[] = [];
+  try {
+    const holes = keep(M.Manifold.union(cut.map((r) => keep(rodManifold(M, r as Rod)))));
+    const pieces: Piece[] = [];
+    for (const p of parts) {
+      try { pieces.push({ name: p.name, tris: trisOf(keep(solidOf(M, p.tris, keep).subtract(holes))) }); } catch { open.push(p.name); pieces.push({ name: p.name, tris: p.tris }); }
+      if (p.add.length) {
+        // holes are cut through the supports too, as in the check (a support across a drain does not plug it)
+        const sup = keep(M.Manifold.union(p.add.map((c) => keep(addManifold(M, c)))));
+        pieces.push({ name: `${p.name} supports`, tris: trisOf(keep(sup.subtract(holes))) });
+      }
+    }
+    return { pieces, note: open.length ? `${open.join(', ')} ${open.length === 1 ? 'is' : 'are'} not a closed solid, so the holes could not be cut into ${open.length === 1 ? 'it' : 'them'}. Drill them in your slicer:\n${holeList(cut as Rod[])}` : undefined };
   } finally {
     for (const x of made) { try { x.delete(); } catch { /* already gone */ } }
   }

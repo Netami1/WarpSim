@@ -22,8 +22,9 @@ import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
 import { columnsWith, layersWith, scanFileInWorkers, scanInWorkers, scanWith, type LayerInput } from './resin/run';
 import { autoFix, fixableCount, geomOf, recheck, type AutoFix, type FixEnv } from './resin/fix/autofix';
-import { fixLayer, fixedSource, moveGeom, shapesTris } from './resin/fix/shapes';
-import { saveFixed } from './resin/fix/export';
+import { fixLayer, fixedSource, moveGeom, shapesTris, type Shape } from './resin/fix/shapes';
+import { fixedPieces, saveFixed } from './resin/fix/export';
+import { meshSoup, piecesStl, threeMfBytes, type Piece } from './io/exportPlate';
 import { cleanRegion, DEFAULT_LIFT, pickResinOrient, shortlist, type MeshScore, type ResinOrientResult, type SliceScore } from './resin/orient';
 import { fixTabHtml, fixTileHtml } from './resin/fixpanel';
 import { gapLayers } from './resin/cure';
@@ -780,17 +781,106 @@ async function recheckFixes() {
     renderViewControls(); renderMetrics(); renderTabs();
   }
 }
-/** Saves the fixed part: the mesh as STL, a sliced file in its own format. */
-async function saveFixedPart() {
+// ------------------------------------------------------------------ Export
+
+/** The Export box: shown, the file type, and the changes switched off (all are on unless unticked). */
+let expOpen = false;
+let expFmt: 'stl' | '3mf' = 'stl';
+const expOff = new Set<string>();
+interface ExpItem { key: string; label: string; hint?: string; off?: string }
+type FixWhat = 'support' | 'raft' | 'holes';
+const fixGroup = (w: string): FixWhat => (w === 'support' ? 'support' : w === 'raft' ? 'raft' : 'holes');
+
+/** What the plate shown has that the loaded file did not, each a change that can be left out of the export. */
+function exportItems(): ExpItem[] {
+  const L = layout(), on = st.objects.filter((o) => placement(o, L).plate === st.plateSel), sliced = !!(slicedOnPlate() && st.fix && 'file' in st.fix.input);
+  const items: ExpItem[] = [];
+  if (on.length > 1) for (const o of on) items.push({ key: `part:${o.id}`, label: esc(o.name) });
+  if (!sliced && on.some((o) => !isIdentity(o.rot))) items.push({ key: 'turn', label: on.length > 1 ? 'Parts turned from the file' : 'Turned from the file', hint: 'Untick to save as the file had it, sitting on the plate where it is now.' });
+  const lift = st.mode === 'resin' && !sliced ? Math.max(0, ...on.map((o) => o.lift ?? 0)) : 0;
+  if (lift > 0) items.push({ key: 'lift', label: `Raised ${+lift.toFixed(2)} mm off the plate` });
   const fx = st.fix;
-  if (!fx || st.busy) return;
+  if (fx) {
+    // the fixes were made for the part as turned and raised: without those they would be in the wrong place
+    const moved = items.some((x) => (x.key === 'turn' || x.key === 'lift') && expOff.has(x.key));
+    const n = { support: 0, raft: 0, holes: 0 }, offInTab = fx.r.fixes.filter((f) => !f.on).length;
+    for (const f of fx.r.fixes) if (f.on) n[fixGroup(f.what)]++;
+    const why = moved ? 'made for the part as turned and raised' : undefined;
+    if (n.support) items.push({ key: 'support', label: `Supports from Auto-fix (${n.support.toLocaleString()})`, off: why });
+    if (n.raft) items.push({ key: 'raft', label: 'Raft from Auto-fix', off: why });
+    if (n.holes) items.push({ key: 'holes', label: `Vent and drain holes (${n.holes})`, off: why });
+    if (offInTab) items.push({ key: '', label: '', hint: `${offInTab} fix${offInTab === 1 ? ' is' : 'es are'} switched off in the Fixes tab and stay out.` });
+  }
+  return items;
+}
+const expOn = (it: ExpItem) => !it.off && !expOff.has(it.key);
+
+function exportHtml() {
+  const items = exportItems(), sliced = slicedOnPlate() && st.fix && 'file' in st.fix.input ? st.sliced!.model.file : null;
+  const rows = items.map((it) => it.key
+    ? `<label class="exp-row${it.off ? ' muted' : ''}" ${it.hint ? `title="${it.hint}"` : ''}><input type="checkbox" data-exp="${it.key}" ${expOn(it) ? 'checked' : ''} ${it.off ? 'disabled' : ''}> ${it.label}${it.off ? ` <span class="muted">(${it.off})</span>` : ''}</label>`
+    : `<div class="note">${it.hint}</div>`).join('');
+  return `<div class="orient">
+    <div class="orient-title"><b>Export</b> <span class="muted">${st.plates > 1 ? `plate ${st.plateSel + 1}, ` : ''}as it is now</span></div>
+    ${items.some((it) => it.key) ? `<div class="note">Everything below goes in; untick what to leave out.</div>${rows}` : `<div class="note">Nothing changed from the file: the part${st.objects.length > 1 ? 's' : ''} as loaded, placed on the plate.</div>${rows}`}
+    ${sliced ? `<div class="note">Saved as .${sliced.codec === 'goo' ? 'goo' : 'sl1'}, the sliced file's own format, with the fixes drawn into its layers.</div>`
+      : `<div class="orient-row tight"><label class="exp-row"><input type="radio" name="exp-fmt" value="stl" ${expFmt === 'stl' ? 'checked' : ''}> STL</label><label class="exp-row"><input type="radio" name="exp-fmt" value="3mf" ${expFmt === '3mf' ? 'checked' : ''}> 3MF</label></div>
+    <div class="note">${expFmt === 'stl' ? `One STL with every part${st.fix ? ' and support' : ''} in it.` : `A 3MF with each part${st.fix ? ", and each part's supports," : ''} as its own object, where it sits on the plate.`}</div>`}
+    <div class="file-row"><button id="exp-save" class="primary">Save…</button><button id="exp-close" class="link">Close</button></div>
+  </div>`;
+}
+function wireExport(host: HTMLElement) {
+  host.querySelectorAll<HTMLInputElement>('input[data-exp]').forEach((cb) => {
+    cb.onchange = () => { if (cb.checked) expOff.delete(cb.dataset.exp!); else expOff.add(cb.dataset.exp!); renderSidebar(); };
+  });
+  host.querySelectorAll<HTMLInputElement>('input[name="exp-fmt"]').forEach((r) => { r.onchange = () => { expFmt = r.value as 'stl' | '3mf'; renderSidebar(); }; });
+  const sv = host.querySelector<HTMLButtonElement>('#exp-save');
+  if (sv) sv.onclick = () => void exportPlate();
+  const cl = host.querySelector<HTMLButtonElement>('#exp-close');
+  if (cl) cl.onclick = () => { expOpen = false; renderSidebar(); };
+}
+/** Opens the Export box and brings it into view. */
+function openExport() {
+  expOpen = true;
+  renderSidebar();
+  document.getElementById('exp-save')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+/** Saves the plate shown, with the changes that are ticked: STL or 3MF, or a sliced file in its own format. */
+async function exportPlate() {
+  if (st.busy || !st.objects.length) return;
+  const items = exportItems(), isOn = (k: string) => { const it = items.find((x) => x.key === k); return !it || expOn(it); };
+  const L = layout(), [ox, oy] = plateOrigin(st.plateSel, L), fx = st.fix;
+  const on = st.objects.filter((o) => placement(o, L).plate === st.plateSel);
+  const fixes = fx ? fx.r.fixes.filter((f) => f.on && isOn(fixGroup(f.what))) : [];
+  const name = (st.modelName || 'part').replace(/\.[^.]+$/, '') || 'part', tag = fixes.length ? 'fixed' : 'warpsim';
   setBusy(true);
-  showProgress('Saving the fixed part', null, false);
+  showProgress('Saving', null, false);
   try {
     await nextFrame();
-    const o = st.resinOff;
-    const geom = 'file' in fx.input ? moveGeom(geomOf(fx.r.fixes), -o[0], -o[1], -o[2]) : geomOf(fx.r.fixes);
-    const out = await saveFixed(fx.input, geom, st.modelName || 'part', (f) => showProgress('Saving the fixed part', f, false));
+    let out: { blob: Blob; name: string; note?: string };
+    const sl = slicedOnPlate();
+    if (sl && fx && 'file' in fx.input) {
+      const o = st.resinOff;
+      out = await saveFixed(fx.input, moveGeom(geomOf(fixes), -o[0], -o[1], -o[2]), st.modelName || 'part', (f) => showProgress('Saving', f, false));
+    } else {
+      const parts = on.filter((o) => isOn(`part:${o.id}`)).map((o) => {
+        const m = isOn('turn') ? o.mesh : toObject(o.base, o.id, o.name).mesh;
+        return { o, name: o.name, tris: meshSoup(m, o.x - ox, o.y - oy, st.mode === 'resin' && isOn('lift') ? (o.lift ?? 0) : 0), add: [] as Shape[] };
+      });
+      // each added fix goes with the part it was made for: the one nearest the issue it answers
+      const cut: Shape[] = [];
+      for (const f of fixes) {
+        if (f.op === 'cut') { cut.push(...f.shapes); continue; }
+        const [x, y] = f.for.at, d = (o: SceneObject) => Math.hypot(Math.max(0, Math.abs(x - (o.x - ox)) - o.half[0]), Math.max(0, Math.abs(y - (o.y - oy)) - o.half[1]));
+        const own = on.reduce((b, o) => (d(o) < d(b) ? o : b), on[0]);
+        parts.find((p) => p.o === own)?.add.push(...f.shapes);
+      }
+      if (!parts.length) { alert('Nothing to save: every part is unticked.'); return; }
+      const r = fixes.length ? await fixedPieces(parts, cut) : { pieces: parts.map((p): Piece => ({ name: p.name, tris: p.tris })) };
+      const bytes = expFmt === '3mf' ? threeMfBytes(r.pieces) : piecesStl(r.pieces);
+      out = { blob: new Blob([bytes as BlobPart], { type: expFmt === '3mf' ? 'model/3mf' : 'model/stl' }), name: `${name}-${tag}.${expFmt}`, note: r.note };
+    }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(out.blob);
     a.download = out.name;
@@ -1593,6 +1683,7 @@ function renderSidebar() {
   ], true, `
     <div class="file-row">
       <button id="btn-open">${st.mode === 'resin' ? 'Open model or slice…' : 'Open model…'}</button>
+      <button id="btn-export" ${st.objects.length ? '' : 'disabled'} title="Save the plate as it is now: turned, raised, with Auto-fix's supports and holes. Each change can be left out.">Export…</button>
       <button id="btn-import"${st.mode === 'resin' ? ' hidden' : ''}>Import Bambu settings…</button>
       <input id="file-model" type="file" accept="${st.mode === 'resin' ? '.stl,.3mf,.obj,.ply,.goo,.sl1,.sl1s' : '.stl,.3mf,.obj,.ply'}" hidden>
       <input id="file-cfg" type="file" accept=".json,.3mf,.config" hidden>
@@ -1600,9 +1691,12 @@ function renderSidebar() {
     ${st.modelName ? `<div class="note"><b>${st.modelName}</b>${modelSize()}</div>` : `<div class="note">${st.mode === 'resin' ? 'STL, 3MF, OBJ or PLY in millimetres, with the supports in it; or a sliced file (.goo, .sl1, .sl1s), checked layer by layer as it will print.' : 'STL, 3MF (Bambu projects bring their settings), OBJ or PLY, in millimetres.'}</div>`}
     ${plateNotes()}
     ${st.notes.map((n) => `<div class="note">${n}</div>`).join('')}
-    ${orientHtml()}`);
+    ${orientHtml()}
+    ${expOpen && st.objects.length ? exportHtml() : ''}`);
   sb.appendChild(model);
   wireOrient(model);
+  wireExport(model);
+  ($('btn-export') as HTMLButtonElement).onclick = () => { if (expOpen) { expOpen = false; renderSidebar(); } else openExport(); };
   ($('btn-open') as HTMLButtonElement).onclick = () => $('file-model').click();
   ($('btn-import') as HTMLButtonElement).onclick = () => $('file-cfg').click();
   ($('file-model') as HTMLInputElement).onchange = (e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) loadFile(f); };
@@ -1879,7 +1973,7 @@ function renderMetrics() {
       b.onclick = () => { st.fixShow = b.dataset.fixshow as 'after' | 'before'; showResinLayer(); renderViewControls(); renderMetrics(); renderTabs(); };
     });
     const sv = document.getElementById('fix-save');
-    if (sv) sv.onclick = () => void saveFixedPart();
+    if (sv) sv.onclick = () => openExport();
     return;
   }
   const r = st.result;
@@ -1944,7 +2038,7 @@ function renderTabs() {
       body.querySelectorAll<HTMLElement>('tr[data-outcome]').forEach((tr) => { tr.onclick = () => goToZ(fx.r.outcomes[+tr.dataset.outcome!].at[2]); });
       const rc = document.getElementById('fix-recheck');
       if (rc) rc.onclick = () => void recheckFixes();
-      $('fix-save2').onclick = () => void saveFixedPart();
+      $('fix-save2').onclick = () => openExport();
       $('fix-drop').onclick = () => { dropFix(); showResinLayer(); renderViewControls(); renderMetrics(); renderTabs(); updateRunButtons(); };
       return;
     }

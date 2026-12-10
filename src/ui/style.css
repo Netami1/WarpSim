@@ -148,6 +148,8 @@ details.section:not([open]) > summary::after { content: '▸'; }
 .orient-title { font-size: 13px; }
 .orient-row { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
 .orient-row.tight { gap: 4px; }
+.exp-row { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.exp-row input { margin: 0; }
 button.active { border-color: var(--accent); color: var(--accent); }
 
 .viewport { position: relative; background: var(--viewport-bg); min-height: 0; overflow: hidden; }
