@@ -159,6 +159,57 @@ export class LayerSweep {
   }
 }
 
+/** Boolean of two layers' runs, row by row: 'and', 'or', or 'sub' (A without B). */
+export function runsOp(A: Runs, B: Runs, op: 'and' | 'or' | 'sub'): Runs {
+  const ny = A.start.length - 1, start = new Int32Array(ny + 1), x0: number[] = [], x1: number[] = [];
+  const keep = op === 'and' ? (a: boolean, b: boolean) => a && b : op === 'or' ? (a: boolean, b: boolean) => a || b : (a: boolean, b: boolean) => a && !b;
+  for (let j = 0; j < ny; j++) {
+    start[j] = x0.length;
+    let a = A.start[j], b = B.start[j];
+    const aEnd = A.start[j + 1], bEnd = B.start[j + 1];
+    // walk the edges of both (half-open [x0, x1 + 1)) in x
+    let inA = false, inB = false, from = 0, on = false;
+    while (a < aEnd || b < bEnd || inA || inB) {
+      const ea = inA ? A.x1[a] + 1 : a < aEnd ? A.x0[a] : Infinity;
+      const eb = inB ? B.x1[b] + 1 : b < bEnd ? B.x0[b] : Infinity;
+      const x = Math.min(ea, eb);
+      if (ea === x) { if (inA) { inA = false; a++; } else inA = true; }
+      if (eb === x) { if (inB) { inB = false; b++; } else inB = true; }
+      const now = keep(inA, inB);
+      if (now && !on) from = x;
+      else if (!now && on) {
+        const last = x0.length - 1;
+        if (last >= start[j] && x1[last] === from - 1) x1[last] = x - 1; else { x0.push(from); x1.push(x - 1); }
+      }
+      on = now;
+    }
+  }
+  start[ny] = x0.length;
+  return { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) };
+}
+
+/** Runs grown by d pixels in x and y (a square around each pixel). */
+export function dilateRuns(R: Runs, d: number): Runs {
+  const ny = R.start.length - 1, start = new Int32Array(ny + 1), x0: number[] = [], x1: number[] = [];
+  const lo: number[] = [], hi: number[] = [];
+  for (let j = 0; j < ny; j++) {
+    start[j] = x0.length;
+    lo.length = 0; hi.length = 0;
+    for (let jj = Math.max(0, j - d); jj <= Math.min(ny - 1, j + d); jj++)
+      for (let q = R.start[jj]; q < R.start[jj + 1]; q++) { lo.push(R.x0[q] - d); hi.push(R.x1[q] + d); }
+    if (!lo.length) continue;
+    const order = Array.from(lo.keys()).sort((a, b) => lo[a] - lo[b]);
+    let a = lo[order[0]], b = hi[order[0]];
+    for (let i = 1; i < order.length; i++) {
+      const o = order[i];
+      if (lo[o] <= b + 1) b = Math.max(b, hi[o]); else { x0.push(a); x1.push(b); a = lo[o]; b = hi[o]; }
+    }
+    x0.push(a); x1.push(b);
+  }
+  start[ny] = x0.length;
+  return { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) };
+}
+
 /** Per-triangle z ranges of a mesh, for slicing single layers out of order (kept per mesh by the caller). */
 export function zRanges(t: Tris) {
   const n = triCount(t), zlo = new Float32Array(n), zhi = new Float32Array(n);
@@ -397,6 +448,10 @@ export interface LayerFacts {
   holeOwner: Int32Array;
   /** (hole, empty region below, shared pixels) triples, -1 for the empty space outside the part */
   holeLinks: Int32Array;
+  /** per solid component: pixels of its downward face with a gap under it short enough to fill in, and their centre sums */
+  fuse: Float64Array;
+  fsx: Float64Array;
+  fsy: Float64Array;
 }
 
 /** A layer's solid and empty components: holes numbered from 0, the outside as -1. */
@@ -419,7 +474,7 @@ export function layerParts(C: Runs, nx: number) {
 export type LayerParts = ReturnType<typeof layerParts>;
 
 /** The facts of layer C, given the layer below (null on layer 0) and the overhang reach in pixels. */
-export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | null, nx: number, reach: number) {
+export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | null, nx: number, reach: number, under: Runs | null = null, margin = 1) {
   const parts = layerParts(C, nx);
   const { sl, E, hl, nHoles } = parts;
   const solid = compStats(C, sl.label, sl.count);
@@ -446,25 +501,64 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
       while (q < C.start[j + 1] && C.x1[q] < E.x0[e] - 1) q++;
       if (q < C.start[j + 1] && C.x1[q] === E.x0[e] - 1) holeOwner[hh] = sl.label[q];
     }
-  const facts: LayerFacts = { px: runPixels(C), solid, unsup, usx, usy, solidLinks, hole, holeOwner, holeLinks };
+  // downward-face pixels over a gap that fills in: farther than `margin` from anything cured on the layer below
+  // (closer, the gap is narrower than it is tall: a corner the bleed rounds off, such as around a support tip or a
+  // wall's pixel steps, not a slot), and over something cured on one of the few layers under that
+  const fuse = new Float64Array(sl.count), fsx = new Float64Array(sl.count), fsy = new Float64Array(sl.count);
+  if (below && under) {
+    const F = fuseSpans(C, below.runs, under, margin);
+    for (let j = 0, q = 0; j < C.start.length - 1; j++)
+      for (let e = F.start[j]; e < F.start[j + 1]; e++) {
+        q = Math.max(q, C.start[j]);
+        while (C.x1[q] < F.x0[e]) q++;
+        const c = sl.label[q], len = F.x1[e] - F.x0[e] + 1;
+        fuse[c] += len; fsx[c] += ((F.x0[e] + F.x1[e] + 1) / 2) * len; fsy[c] += (j + 0.5) * len;
+      }
+  }
+  const facts: LayerFacts = { px: runPixels(C), solid, unsup, usx, usy, solidLinks, hole, holeOwner, holeLinks, fuse, fsx, fsy };
   return { facts, parts };
+}
+
+/** The pixels of C over a gap that fills in: see scanLayer. */
+export function fuseSpans(C: Runs, below: Runs, under: Runs, margin: number) {
+  return runsOp(runsOp(C, dilateRuns(below, margin), 'sub'), under, 'and');
 }
 
 /** The typed arrays inside a LayerFacts, for transferring it between threads. */
 export function factBuffers(f: LayerFacts): ArrayBuffer[] {
-  return [f.solid.area, f.solid.sx, f.solid.sy, f.solid.box, f.unsup, f.usx, f.usy, f.solidLinks, f.hole.area, f.hole.sx, f.hole.sy, f.hole.box, f.holeOwner, f.holeLinks]
+  return [f.solid.area, f.solid.sx, f.solid.sy, f.solid.box, f.unsup, f.usx, f.usy, f.solidLinks, f.hole.area, f.hole.sx, f.hole.sy, f.hole.box, f.holeOwner, f.holeLinks, f.fuse, f.fsx, f.fsy]
     .map((a) => a.buffer as ArrayBuffer);
 }
 
-/** Scans layers [k0, k1) in this thread (workers each run one range); the layer below k0 is sliced for links. */
-export function scanStack(t: Tris, g: Grid, reach: number, k0 = 0, k1 = g.nLayers): LayerFacts[] {
+/** How far (pixels) from the layer below a filled gap must be to count: as wide as it is tall, at least 1. */
+export const gapMargin = (g: Grid, layers: number) => Math.max(1, Math.round((layers * g.layerHeight) / g.pitch));
+
+/** The first layer a scan of [k0, …) must slice: the one below k0, and the gap layers under that. */
+export const firstSliced = (k0: number, gaps?: Uint8Array) => {
+  let lo = Math.max(0, k0 - 1);
+  if (gaps) for (let k = k0; k < Math.min(gaps.length, k0 + 64); k++) lo = Math.min(lo, Math.max(0, k - 1 - gaps[k]));
+  return lo;
+};
+
+/**
+ * Scans layers [k0, k1) in this thread (workers each run one range); the layers below k0 are sliced for links.
+ * `gaps[k]`, when given, is how many empty layers under a downward face of layer k fill in (from the cure).
+ */
+export function scanStack(t: Tris, g: Grid, reach: number, k0 = 0, k1 = g.nLayers, gaps?: Uint8Array): LayerFacts[] {
   const sweep = new LayerSweep(t, g);
   const out: LayerFacts[] = [];
+  const hist = new Map<number, Runs>();
   let below: { runs: Runs; parts: LayerParts } | null = null;
-  for (let k = Math.max(0, k0 - 1); k < k1; k++) {
+  for (let k = firstSliced(k0, gaps); k < k1; k++) {
     const runs = sweep.at(k);
-    if (k < k0) { below = { runs, parts: layerParts(runs, g.nx) }; continue; }
-    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach);
+    hist.set(k, runs);
+    hist.delete(k - 1 - (gaps ? 64 : 1));
+    if (k < k0) { if (k === k0 - 1) below = { runs, parts: layerParts(runs, g.nx) }; continue; }
+    // the layers 2 … m+1 under this one, merged: where this layer's downward face finds one of them, the gap fills in
+    let under: Runs | null = null;
+    const m = gaps ? gaps[k] : 0;
+    for (let i = 2; i <= m + 1 && k - i >= 0; i++) { const r = hist.get(k - i)!; under = under ? runsOp(under, r, 'or') : r; }
+    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach, under, gapMargin(g, m));
     out.push(r.facts);
     below = { runs, parts: r.parts };
   }

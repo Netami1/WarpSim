@@ -17,6 +17,8 @@ export interface ResinPrinter {
   liftSpeed: number;
   /** where the numbers come from */
   source: string;
+  /** a known-good exposure profile for this printer, with the resin it is for; applied when the printer is picked */
+  profile?: Partial<Pick<ResinSettings, 'layerHeight' | 'bottomLayers' | 'bottomExposure' | 'secondExposure' | 'transition' | 'exposure' | 'supportExtra' | 'irradiance'>> & { resin?: string; note: string };
 }
 
 export interface ResinMaterial {
@@ -51,6 +53,14 @@ export interface ResinSettings {
   /** exposure per layer and for the bottom layers, s */
   exposure: number;
   bottomExposure: number;
+  /**
+   * the exposure the transition starts from, s (0 = the bottom exposure), and how tall the transition is, mm:
+   * after the bottom layers the exposure steps down evenly from this to the normal exposure over that height
+   */
+  secondExposure: number;
+  transition: number;
+  /** extra exposure on supports, s (some slicers cure supports longer) */
+  supportExtra: number;
   /** screen irradiance at the vat floor, mW/cm² */
   irradiance: number;
   liftDistance: number;

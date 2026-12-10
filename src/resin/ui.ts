@@ -2,6 +2,7 @@
 import { formSection, type Field } from '../ui/form';
 import { findResinPrinter, RESIN_PRINTERS } from './printers';
 import { findResin, RELEASE, RESINS } from './resins';
+import { applyProfile } from './settings';
 import type { ReleaseKind, ResinSettings } from './types';
 
 /**
@@ -14,12 +15,8 @@ export function resinSections(s: ResinSettings, onChange: (rebuild: boolean) => 
   return [
     sec('Printer & resin', [
       { label: 'Printer', kind: 'select', options: RESIN_PRINTERS.map((p) => ({ value: p.id, label: p.name })), get: () => s.printer.id, rebuild: true,
-        hint: s.printer.source,
-        set: (v) => {
-          const p = findResinPrinter(v);
-          if (!p) return;
-          s.printer = p; s.release = p.release; s.liftDistance = p.liftDistance; s.liftSpeed = p.liftSpeed;
-        } },
+        hint: s.printer.source + (s.printer.profile ? `. ${s.printer.profile.note} Picking the printer sets these.` : ''),
+        set: (v) => { const p = findResinPrinter(v); if (p) applyProfile(s, p); } },
       { label: 'Resin', kind: 'select', options: RESINS.map((r) => ({ value: r.id, label: r.name })), get: () => s.material.id, rebuild: true,
         hint: s.material.note, set: (v) => { s.material = findResin(v) ?? s.material; } },
       { label: 'Release', kind: 'select', options: (Object.keys(RELEASE) as ReleaseKind[]).map((k) => ({ value: k, label: RELEASE[k].label })), get: () => s.release,
@@ -30,6 +27,12 @@ export function resinSections(s: ResinSettings, onChange: (rebuild: boolean) => 
       { label: 'Exposure (s)', kind: 'number', min: 0.1, max: 60, step: 0.1, get: () => s.exposure, set: (v) => { s.exposure = v; } },
       { label: 'Bottom layers', kind: 'number', min: 0, max: 50, step: 1, get: () => s.bottomLayers, set: (v) => { s.bottomLayers = Math.round(v); } },
       { label: 'Bottom exposure (s)', kind: 'number', min: 0.1, max: 200, step: 0.5, get: () => s.bottomExposure, set: (v) => { s.bottomExposure = v; } },
+      { label: 'Transition starts at (s)', kind: 'number', min: 0, max: 200, step: 0.5, get: () => s.secondExposure, set: (v) => { s.secondExposure = v; },
+        hint: 'The exposure of the first layer after the bottom layers (a "second layer exposure"); 0 = the bottom exposure. From there it steps down to the normal exposure over the transition.' },
+      { label: 'Transition (mm)', kind: 'number', min: 0, max: 10, step: 0.1, get: () => s.transition, set: (v) => { s.transition = v; },
+        hint: 'How tall the step-down from the bottom exposure to the normal one is. 0 = straight to the normal exposure.' },
+      { label: 'Support extra exposure (s)', kind: 'number', min: 0, max: 20, step: 0.1, get: () => s.supportExtra, set: (v) => { s.supportExtra = v; },
+        hint: 'Added on supports by slicers that cure them longer. A mesh with supports merged in does not say which parts are supports, so WarpSim uses this only to tell how deep supports cure.' },
       { label: 'Light at the vat (mW/cm²)', kind: 'number', min: 0.5, max: 50, step: 0.5, get: () => s.irradiance, set: (v) => { s.irradiance = v; },
         hint: 'The screen\'s irradiance at the vat floor. With the exposure time it sets the dose, and so how deep each layer cures.' },
     ]),

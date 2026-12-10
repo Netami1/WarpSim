@@ -8,19 +8,21 @@
 // - an enclosed empty region is a suction cup at a layer when the empty space printed so far does not join it to
 //   the open vat: closed toward the plate, open toward the film;
 // - an enclosed void that is still sealed when the print ends is a resin trap.
+import { strutThickness } from './cure';
 import type { Grid, LayerFacts } from './layerscan';
 import { RELEASE } from './resins';
 import type { ResinSettings } from './types';
 
 /**
  * How far (mm) a fresh layer may reach out past the layer below without support. The overhanging strip is a
- * cantilever of the layer's own thickness h, loaded by the film's peel stress σ as it lifts. It fails when its root
- * bending stress, 3σL²/h², reaches the green strength S, and it sags more than a layer when its tip deflection,
- * 1.5σL⁴/(E h³), passes h. The reach is the shorter of those two lengths.
+ * cantilever of thickness t, loaded by the film's peel stress σ as it lifts. Nothing is under it, so it is as
+ * thick as the well-cured part of the cure depth, but at least the layer (see strutThickness). It fails when its
+ * root bending stress, 3σL²/t², reaches the green strength S, and it sags more than a layer when its tip
+ * deflection, 1.5σL⁴/(E t³), passes t. The reach is the shorter of those two lengths.
  */
 export function overhangReach(s: ResinSettings) {
-  const h = s.layerHeight, sig = RELEASE[s.release].peelStress, m = s.material;
-  return h * Math.min(Math.sqrt(m.strengthGreen / (3 * sig)), (m.eGreen / (1.5 * sig)) ** 0.25);
+  const t = strutThickness(s), sig = RELEASE[s.release].peelStress, m = s.material;
+  return t * Math.min(Math.sqrt(m.strengthGreen / (3 * sig)), (m.eGreen / (1.5 * sig)) ** 0.25);
 }
 
 /** Below these sizes a finding is mesh noise or too small to matter (mm², mm³). */

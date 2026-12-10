@@ -1,31 +1,36 @@
 // Resin mode's cards, advice and issue list, as HTML for the results panel.
+import { BOND_FAIL, BOND_WEAK, type CureStep, type Gap } from './cure';
 import { MINOR_ISLAND_LAYERS, type Issue as GeoIssue } from './issues';
 import { AT_RISK, PLATE_GRIP, type WeakSpot } from './peel';
 
-export type Issue = GeoIssue | WeakSpot;
+/** Layers whose cure barely reaches, or does not reach, into the layer before. */
+export interface Bond { kind: 'bond'; start: number; end: number; step: CureStep }
+export type Issue = GeoIssue | WeakSpot | Gap | Bond;
 import type { ResinRun } from './result';
 import type { ResinSettings } from './types';
 
-export const ISSUE_COLORS: Record<Issue['kind'], string> = { island: '#dc3c3d', overhang: '#fbb315', cup: '#9b6cf0', trap: '#e85aad', weak: '#ff6b2c' };
+export const ISSUE_COLORS: Record<Issue['kind'], string> = { island: '#dc3c3d', overhang: '#fbb315', cup: '#9b6cf0', trap: '#e85aad', weak: '#ff6b2c', gap: '#f0f0f0', bond: '#dc3c3d' };
 
 const mm = (run: ResinRun, k: number) => run.grid.z0 + (k + 1) * run.grid.layerHeight;
 const f1 = (v: number) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
 
 /** The layer an issue is shown at: where it starts, or an overhang's worst layer. */
-export const issueLayer = (i: Issue) => (i.kind === 'overhang' || i.kind === 'weak' ? i.peak : i.start);
+export const issueLayer = (i: Issue) => (i.kind === 'overhang' || i.kind === 'weak' || i.kind === 'gap' ? i.peak : i.start);
 export const issueSpans = (i: Issue, k: number) => k >= i.start && k <= i.end;
 
 /**
- * Worst first: breaking pieces and islands nothing reaches, traps, longer islands and pieces at risk, cups by
- * size, overhangs by size, then minor islands.
+ * Worst first: layers that will not bond, breaking pieces and islands nothing reaches, traps, weak bonds, longer
+ * islands and pieces at risk, cups by size, gaps that fill in, overhangs by size, then minor islands.
  */
 export function issueList(run: ResinRun): Issue[] {
   const iss = run.issues;
+  const bonds: Bond[] = run.cure.steps.filter((c) => c.ratio < BOND_WEAK).map((c) => ({ kind: 'bond', start: c.layers[0], end: c.layers[1], step: c }));
   const rank = (i: Issue) =>
-    i.kind === 'weak' ? (i.ratio >= 1 ? 0 : 2)
-      : i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 5 : 2) : i.kind === 'trap' ? 1 : i.kind === 'cup' ? 3 : 4;
-  const size = (i: Issue) => (i.kind === 'trap' ? i.volume : i.kind === 'weak' ? i.ratio * 1e4 : i.area);
-  return [...run.loads.weak, ...iss.islands, ...iss.traps, ...iss.cups, ...iss.overhangs].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
+    i.kind === 'bond' ? (i.step.ratio < BOND_FAIL ? 0 : 2)
+      : i.kind === 'weak' ? (i.ratio >= 1 ? 0 : 2)
+      : i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 6 : 2) : i.kind === 'trap' ? 1 : i.kind === 'cup' ? 3 : i.kind === 'gap' ? 4 : 5;
+  const size = (i: Issue) => (i.kind === 'trap' ? i.volume : i.kind === 'weak' ? i.ratio * 1e4 : i.kind === 'bond' ? -i.step.ratio : i.area);
+  return [...bonds, ...run.loads.weak, ...iss.islands, ...iss.traps, ...iss.cups, ...run.gaps, ...iss.overhangs].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
 }
 
 const layers = (run: ResinRun, a: number, b: number) =>
@@ -38,6 +43,8 @@ export function issueTitle(i: Issue) {
     case 'cup': return i.sealed ? 'Suction cup, then a resin trap' : 'Suction cup';
     case 'trap': return 'Resin trap';
     case 'weak': return i.ratio >= 1 ? 'Too weak for the peel' : 'Close to its limit in the peel';
+    case 'gap': return 'Gap fills in';
+    case 'bond': return i.step.ratio < BOND_FAIL ? 'Layers will not bond' : 'Weak bond between layers';
   }
 }
 
@@ -67,6 +74,15 @@ export function issueText(i: Issue, run: ResinRun) {
         (i.ratio >= 1 ? 'Expect the supports there to snap or the piece to stay on the film. ' : 'A little more pull (a faster lift, cold resin) could break it. ') +
         (own ? 'Thicken it or support it from below.' : 'Add supports or use thicker tips at that spot, or lift slower.');
     }
+    case 'gap':
+      return `At ${layers(run, i.start, i.end)}, up to ${f1(i.area)} mm² of downward face (worst at layer ${i.peak + 1}, near x ${i.at[0].toFixed(1)}, y ${i.at[1].toFixed(1)}) sits over a gap no taller than ${i.upTo.toFixed(2)} mm. `
+        + 'The light of this layer and the next ones shines through the face and cures the resin under it, so the gap closes up: a slot, a hinge clearance or a fine vent there prints solid. Make it taller, or lower the exposure.';
+    case 'bond': {
+      const c = i.step;
+      return `${c.label} (${layers(run, i.start, i.end)}): ${c.exposure.toFixed(2)} s at ${(c.dose / c.exposure).toFixed(2)} mW/cm² is ${c.dose.toFixed(1)} mJ/cm², which cures ${c.depth.toFixed(3)} mm, `
+        + (c.ratio < BOND_FAIL ? `less than the ${h} mm layer: the layers will not join, and the print comes apart or stays on the film. Raise the exposure.`
+          : `only ${((c.ratio - 1) * 100).toFixed(0)}% of a layer into the one before. The joint is weak and the peel can split the layers. A little more exposure makes it safe.`);
+    }
   }
 }
 
@@ -92,18 +108,30 @@ export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean
     tile('Overhangs', String(iss.overhangs.length), iss.overhangs.length ? `worst ${f1(worstOver)} mm² past ${run.reach.toFixed(2)} mm` : `none past ${run.reach.toFixed(2)} mm`),
     tile('Suction cups', String(iss.cups.length), iss.cups.length ? `largest ${f1(bigCup)} mm²` : 'none', iss.cups.length > 0),
     tile('Resin traps', String(iss.traps.length), iss.traps.length ? `${f1(trapVol)} mm³ sealed in` : 'none', iss.traps.length > 0),
+    cureTile(run, tile),
     tile('Print time (est.)', fmtTime(run.printTime), `${g.nLayers.toLocaleString()} layers of ${s.layerHeight} mm, checked at ${(g.pitch * 1000).toFixed(0)} µm`),
     stale ? '<div class="tile" style="align-self:center;border-style:dashed"><div class="k">Settings changed</div><div class="s">Press Simulate to update</div></div>' : '',
   ].join('');
+}
+
+function cureTile(run: ResinRun, tile: (k: string, v: string, sub: string, bad?: boolean) => string) {
+  const c = run.cure, n = c.normal, w = c.weakest;
+  const verdict = c.verdict === 'fails' ? "Won't bond" : c.verdict === 'weak' ? 'Weak bond' : 'Bonds';
+  const weakNote = w !== n ? `; ${w.label.toLowerCase()} ${w.depth.toFixed(2)} mm` : '';
+  const sup = c.steps.find((x) => x.label === 'Supports');
+  return tile('Cure depth', `${n.depth.toFixed(2)} mm · ${verdict}`,
+    `${n.ratio.toFixed(1)} layers${weakNote}${sup ? `; supports ${sup.depth.toFixed(2)} mm` : ''}. Down faces grow ${c.bleed.toFixed(2)} mm${run.gaps.length ? `, ${run.gaps.length} gap${run.gaps.length > 1 ? 's' : ''} fill in` : ''}`,
+    c.verdict !== 'bonds' || run.gaps.length > 0);
 }
 
 export function resinSummaryHtml(run: ResinRun) {
   const list = issueList(run);
   const top = list.slice(0, 6).map((i) => `<li><b>${issueTitle(i)}.</b> ${issueText(i, run)}</li>`).join('');
   const none = !list.length
-    ? `<p>No islands, unsupported overhangs, suction cups or resin traps found at ${(run.grid.pitch * 1000).toFixed(0)} µm pixels.</p>` : '';
+    ? `<p>No cure problems, islands, unsupported overhangs, suction cups, resin traps or gaps that fill in found at ${(run.grid.pitch * 1000).toFixed(0)} µm pixels.</p>` : '';
   return `${none}${top ? `<h4>What to fix first</h4><ul class="warnings">${top}</ul>${list.length > 6 ? `<p class="muted">${list.length - 6} more on the Issues tab.</p>` : ''}` : ''}
     <p class="note">Checked layer by layer at ${(run.grid.pitch * 1000).toFixed(0)} µm pixels, from the plate up as the print grows. Supports in the model are part of the geometry, so a supported spot is not flagged. The overhang reach (${run.reach.toFixed(2)} mm) is how far a fresh layer can hang past the one below before the peel bends or breaks it, from the layer height, the film's peel stress and the green resin's stiffness and strength (estimates until calibrated).</p>
+    <p class="note">Cure: each layer's dose (light × time) cures ${run.cure.normal.depth.toFixed(3)} mm on normal layers, from the resin's penetration depth and critical dose (Dp·ln(dose ÷ Ec)); it must reach well into the layer before for the layers to bond. Under a downward face the light goes on into the resin, and the later layers shine through too: the face grows ${run.cure.bleed.toFixed(2)} mm down${run.cure.bleedBottom > run.cure.bleed ? ` (${run.cure.bleedBottom.toFixed(2)} mm in the bottom layers)` : ''}, and shorter gaps under it fill in. The resin's cure numbers are estimates until a cure test.</p>
     <p class="note">Peel: each piece of each layer is pulled by the film (${run.loads.peelStress.toFixed(3)} MPa for this film, lift speed and resin temperature) plus the suction of any open cup it rings. That pull must pass through the narrowest section between it and the plate, and parallel supports share it; the strength is that section times the green resin's strength. The plate grip (${PLATE_GRIP} MPa over the bottom layers) is checked for each separate body. The peel and grip numbers are estimates until the calibration prints.</p>`;
 }
 

@@ -1,7 +1,8 @@
 // What a resin run gives the UI, and the Layers view's picture of one layer.
+import { cureReport, findGaps, layerExposure, type CureReport, type Gap } from './cure';
 import { findIssues, type ResinIssues } from './issues';
 import { AT_RISK, findLoads, type ResinLoads } from './peel';
-import { layerParts, sliceOne, unsupportedSpans, type Grid, type LayerFacts, type Tris } from './layerscan';
+import { fuseSpans, gapMargin, layerParts, runsOp, sliceOne, unsupportedSpans, type Grid, type LayerFacts, type Runs, type Tris } from './layerscan';
 import type { ResinSettings } from './types';
 
 export interface ResinRun {
@@ -13,24 +14,28 @@ export interface ResinRun {
   /** the layer with the largest cured area */
   peakLayer: number;
   printTime: number;
+  cure: CureReport;
+  /** gap heights (layers) that fill in under each layer's downward faces, and the gaps found */
+  gapLayers: Uint8Array;
+  gaps: Gap[];
 }
 
 /** Seconds per layer: settle, expose, lift and come back down. */
-export function layerTime(s: ResinSettings, bottom: boolean) {
+export function layerTime(s: ResinSettings, k: number) {
   const travel = s.liftDistance > 0 ? (s.liftDistance / Math.max(1, s.liftSpeed) + s.liftDistance / Math.max(1, s.retractSpeed)) * 60 : 2;
-  return s.waitBefore + (bottom ? s.bottomExposure : s.exposure) + travel;
+  return s.waitBefore + layerExposure(s, k) + travel;
 }
 
-export function resinRun(facts: LayerFacts[], g: Grid, s: ResinSettings, reach: number): ResinRun {
+export function resinRun(facts: LayerFacts[], g: Grid, s: ResinSettings, reach: number, gapLayers: Uint8Array): ResinRun {
   const issues = findIssues(facts, g);
   const loads = findLoads(facts, issues, g, s);
   const area = issues.perLayer.area;
   let peakLayer = 0, printTime = 0;
   for (let k = 0; k < area.length; k++) {
     if (area[k] > area[peakLayer]) peakLayer = k;
-    printTime += layerTime(s, k < s.bottomLayers);
+    printTime += layerTime(s, k);
   }
-  return { grid: g, issues, loads, reach, peakLayer, printTime };
+  return { grid: g, issues, loads, reach, peakLayer, printTime, cure: cureReport(s, g.nLayers), gapLayers, gaps: findGaps(facts, g, gapLayers) };
 }
 
 export const LAYER_COLORS = {
@@ -39,6 +44,7 @@ export const LAYER_COLORS = {
   island: [220, 60, 61],
   cup: [155, 108, 240],
   trap: [232, 90, 173],
+  gap: [240, 240, 240],
 } as const;
 const hex = (c: readonly number[]) => `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 export const LAYER_LEGEND = {
@@ -49,6 +55,7 @@ export const LAYER_LEGEND = {
     { color: hex(LAYER_COLORS.island), label: 'Island: not joined to the plate yet' },
     { color: hex(LAYER_COLORS.cup), label: 'Suction cup: sealed toward the plate, open to the film' },
     { color: hex(LAYER_COLORS.trap), label: 'Resin trap: a void that stays sealed' },
+    { color: hex(LAYER_COLORS.gap), label: 'Gap fills in: light shining through cures the short gap under this face' },
   ],
 };
 
@@ -104,8 +111,16 @@ export function layerImage(t: Tris, zr: { zlo: Float32Array; zhi: Float32Array }
     }
   }
   if (k > 0) {
-    const u = unsupportedSpans(C, parts.sl.label, sliceOne(t, zr, g, k - 1), run.reach / g.pitch);
+    const B = sliceOne(t, zr, g, k - 1);
+    const u = unsupportedSpans(C, parts.sl.label, B, run.reach / g.pitch);
     for (let s = 0; s < u.row.length; s++) if (!sFlags?.[u.comp[s]]) paint(u.row[s], u.x0[s], u.x1[s], LAYER_COLORS.overhang, 245);
+    // the downward face over a gap that fills in (as the scan found it)
+    let under: Runs | null = null;
+    for (let i = 2; i <= run.gapLayers[k] + 1 && k - i >= 0; i++) { const r = sliceOne(t, zr, g, k - i); under = under ? runsOp(under, r, 'or') : r; }
+    if (under) {
+      const F = fuseSpans(C, B, under, gapMargin(g, run.gapLayers[k]));
+      for (let j = 0; j < g.ny; j++) for (let q = F.start[j]; q < F.start[j + 1]; q++) paint(j, F.x0[q], F.x1[q], LAYER_COLORS.gap, 250);
+    }
   }
   /** plate mm the picture covers (a whole number of analysis pixels per picture pixel) */
   const size: [number, number] = [w * f * g.pitch, h * f * g.pitch];

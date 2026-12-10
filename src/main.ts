@@ -21,6 +21,7 @@ import { defaultResinSettings } from './resin/settings';
 import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
 import { scanInWorkers } from './resin/run';
+import { gapLayers } from './resin/cure';
 import { gridFor, zRanges, type Tris } from './resin/layerscan';
 import { layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
 import { overhangReach } from './resin/issues';
@@ -558,9 +559,10 @@ async function simulateResin() {
   showProgress('Checking each layer', 0);
   resinAbort = new AbortController();
   try {
-    const facts = await scanInWorkers(mesh, g, reach / pitch, (f) => showProgress('Checking each layer', f), resinAbort.signal);
+    const gaps = gapLayers(s, g.nLayers);
+    const facts = await scanInWorkers(mesh, g, reach / pitch, gaps, (f) => showProgress('Checking each layer', f), resinAbort.signal);
     if (mesh !== st.mesh) return;
-    st.resinRun = resinRun(facts, g, s, reach);
+    st.resinRun = resinRun(facts, g, s, reach, gaps);
     const first = issueList(st.resinRun)[0];
     st.resinLayer = first ? issueLayer(first) : st.resinRun.peakLayer;
     lastRun.resin = key;
@@ -587,7 +589,7 @@ function showResinLayer() {
   // Peel load: the narrowest sections of the weak spots on this layer; Layers: every issue on it
   const marks = peel
     ? r.loads.weak.filter((w) => issueSpans(w, k)).map((w) => ({ at: w.neckAt, color: ISSUE_COLORS.weak }))
-    : issueList(r).filter((i) => issueSpans(i, k)).map((i) => ({ at: i.at, color: ISSUE_COLORS[i.kind] }));
+    : issueList(r).flatMap((i) => (i.kind !== 'bond' && issueSpans(i, k) ? [{ at: i.at, color: ISSUE_COLORS[i.kind] }] : []));
   viewer.setMarkers(marks, Math.max(0.4, Math.max(g.nx, g.ny) * g.pitch / 120));
   viewer.refresh();
   renderLegend(peel ? PEEL_LEGEND : LAYER_LEGEND);

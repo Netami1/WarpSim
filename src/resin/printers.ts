@@ -4,7 +4,9 @@ import type { ResinPrinter } from './types';
 // typical values, not each maker's own profile: the sliced file or the user's settings override them.
 export const RESIN_PRINTERS: ResinPrinter[] = [
   { id: 'heygears-reflex-rs', name: 'HeyGears UltraCraft Reflex RS', build: [222, 122, 230], pixelUm: [29.7, 29.7], release: 'fep', liftDistance: 6, liftSpeed: 90,
-    source: 'Build volume and 29.7 µm pixels as given in reviews; release type not checked' },
+    source: 'Build volume and 29.7 µm pixels as given in reviews; release type not checked',
+    profile: { resin: 'sunlu-abs-like', irradiance: 1.7, layerHeight: 0.05, bottomLayers: 1, bottomExposure: 10, secondExposure: 8, transition: 1.2, exposure: 1.9, supportExtra: 0.8,
+      note: 'Exposure as HeyGears Blueprint sets it for Sunlu ABS-Like resin: 17 W/m², first layer 10 s, second 8 s, 1.2 mm transition, 1.9 s, +0.8 s on supports.' } },
   { id: 'elegoo-saturn4-ultra-16k', name: 'Elegoo Saturn 4 Ultra 16K', build: [211.7, 118.4, 220], pixelUm: [14, 19], release: 'tilt', liftDistance: 6, liftSpeed: 90,
     source: 'Build volume and 15120 × 6230 px screen as reviewed; tilting vat' },
   { id: 'anycubic-m7-pro', name: 'Anycubic Photon Mono M7 Pro', build: [223, 126, 230], pixelUm: [16.8, 24.8], release: 'fep', liftDistance: 6, liftSpeed: 90,

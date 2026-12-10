@@ -7,9 +7,19 @@ export const RESINS: ResinMaterial[] = [
     id: 'standard', name: 'Standard resin (generic)',
     shrinkPrint: 0.07, shrinkPostCure: 0.02,
     eGreen: 1200, eCured: 2500, strengthGreen: 25,
-    penetrationDepth: 0.1, criticalDose: 20,
+    penetrationDepth: 0.12, criticalDose: 4,
     viscosity25: 250, viscosityPerC: 0.03, density: 1.12,
-    note: 'Estimates from typical datasheets for standard acrylate resins; not yet checked against prints.',
+    note: 'Estimates from typical datasheets for standard acrylate resins; not yet checked against prints. Cure: 2.5 s at 4 mW/cm² cures about two layers of 0.05 mm.',
+  },
+  {
+    id: 'sunlu-abs-like', name: 'Sunlu ABS-Like',
+    shrinkPrint: 0.06, shrinkPostCure: 0.02,
+    eGreen: 1100, eCured: 2200, strengthGreen: 25,
+    // Ec chosen so the Reflex RS profile (1.7 mW/cm² × 1.9 s) cures 2.5 layers of 0.05 mm with this Dp:
+    // a working profile is taken to bond with some margin. Only meaningful on the same printer's light reading.
+    penetrationDepth: 0.12, criticalDose: 1.14,
+    viscosity25: 300, viscosityPerC: 0.03, density: 1.1,
+    note: 'Estimates: cure fitted to the HeyGears Reflex RS profile for this resin (taken to cure about 2.5 layers), mechanics as a standard resin. Not yet checked against prints.',
   },
 ];
 
