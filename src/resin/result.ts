@@ -5,6 +5,41 @@ import { AT_RISK, findLoads, type ResinLoads } from './peel';
 import { fuseSpans, gapMargin, layerParts, needSpans, runsOp, SLOPE_DEG, slopeReach, slopeWindow, type Grid, type LayerFacts, type Runs } from './layerscan';
 import type { ResinSettings } from './types';
 
+/**
+ * A sudden jump in a layer's area: a piece that adds at least JUMP_MM2 in one layer, over twice the area it sits on
+ * (a large flat face parallel to the film, on a few supports or a thin stem). The film pulls on all of it at its
+ * first lift, through what holds it. Calibration run 1 tore three 800 mm² plates off 32 tips this way, where the
+ * load path called them safe: until the peel and tip strength are calibrated, this flags the shape itself.
+ */
+export interface Jump {
+  kind: 'jump';
+  start: number;
+  end: number;
+  /** the area added in that layer, the piece's whole area there, and what it sits on, mm² */
+  area: number;
+  total: number;
+  under: number;
+  at: [number, number, number];
+}
+export const JUMP_MM2 = 25;
+export const JUMP_RATIO = 2;
+
+/** The jumps in area: per layer (above the first, which the plate holds), each piece's area not over the layer below. */
+export function findJumps(facts: LayerFacts[], g: Grid): Jump[] {
+  const px2 = g.pitch * g.pitch, out: Jump[] = [];
+  for (let k = 1; k < facts.length; k++) {
+    const f = facts[k], S = f.solid, under = new Float64Array(S.n), L = f.solidLinks;
+    for (let o = 0; o < L.length; o += 3) under[L[o]] += L[o + 2];
+    for (let c = 0; c < S.n; c++) {
+      const a = S.area[c], add = (a - under[c]) * px2;
+      if (add >= JUMP_MM2 && add >= JUMP_RATIO * under[c] * px2)
+        out.push({ kind: 'jump', start: k, end: k, area: add, total: a * px2, under: under[c] * px2,
+          at: [g.origin[0] + (S.sx[c] / a) * g.pitch, g.origin[1] + (S.sy[c] / a) * g.pitch, g.z0 + (k + 0.5) * g.layerHeight] });
+    }
+  }
+  return out;
+}
+
 export interface ResinRun {
   grid: Grid;
   issues: ResinIssues;
@@ -18,6 +53,8 @@ export interface ResinRun {
   /** gap heights (layers) that fill in under each layer's downward faces, and the gaps found */
   gapLayers: Uint8Array;
   gaps: Gap[];
+  /** sudden jumps in a layer's area */
+  jumps: Jump[];
 }
 
 /** Seconds per layer: settle, expose, lift and come back down. */
@@ -35,7 +72,7 @@ export function resinRun(facts: LayerFacts[], g: Grid, s: ResinSettings, reach: 
     if (area[k] > area[peakLayer]) peakLayer = k;
     printTime += layerTime(s, k);
   }
-  return { grid: g, issues, loads, reach, peakLayer, printTime, cure: cureReport(s, g.nLayers), gapLayers, gaps: findGaps(facts, g, gapLayers) };
+  return { grid: g, issues, loads, reach, peakLayer, printTime, cure: cureReport(s, g.nLayers), gapLayers, gaps: findGaps(facts, g, gapLayers), jumps: findJumps(facts, g) };
 }
 
 export const LAYER_COLORS = {

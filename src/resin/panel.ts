@@ -6,12 +6,12 @@ import { AT_RISK, PLATE_GRIP, type WeakSpot } from './peel';
 
 /** Layers whose cure barely reaches, or does not reach, into the layer before. */
 export interface Bond { kind: 'bond'; start: number; end: number; step: CureStep }
-export type Issue = GeoIssue | WeakSpot | Gap | Bond;
+export type Issue = GeoIssue | WeakSpot | Gap | Bond | Jump;
 import type { CurlResult } from './curl';
-import type { ResinRun } from './result';
+import type { Jump, ResinRun } from './result';
 import type { ResinSettings } from './types';
 
-export const ISSUE_COLORS: Record<Issue['kind'], string> = { island: '#dc3c3d', overhang: '#fbb315', cup: '#9b6cf0', trap: '#e85aad', weak: '#ff6b2c', gap: '#f0f0f0', bond: '#dc3c3d' };
+export const ISSUE_COLORS: Record<Issue['kind'], string> = { island: '#dc3c3d', overhang: '#fbb315', cup: '#9b6cf0', trap: '#e85aad', weak: '#ff6b2c', gap: '#f0f0f0', bond: '#dc3c3d', jump: '#22c3d6' };
 
 const mm = (run: ResinRun, k: number) => run.grid.z0 + (k + 1) * run.grid.layerHeight;
 const f1 = (v: number) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
@@ -30,9 +30,9 @@ export function issueList(run: ResinRun): Issue[] {
   const rank = (i: Issue) =>
     i.kind === 'bond' ? (i.step.ratio < BOND_FAIL ? 0 : 2)
       : i.kind === 'weak' ? (i.ratio >= 1 ? 0 : 2)
-      : i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 6 : 2) : i.kind === 'trap' ? 1 : i.kind === 'cup' ? 3 : i.kind === 'gap' ? 4 : 5;
+      : i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 6 : 2) : i.kind === 'jump' ? 2 : i.kind === 'trap' ? 1 : i.kind === 'cup' ? 3 : i.kind === 'gap' ? 4 : 5;
   const size = (i: Issue) => (i.kind === 'trap' ? i.volume : i.kind === 'weak' ? i.ratio * 1e4 : i.kind === 'bond' ? -i.step.ratio : i.area);
-  return [...bonds, ...run.loads.weak, ...iss.islands, ...iss.traps, ...iss.cups, ...run.gaps, ...iss.overhangs].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
+  return [...bonds, ...run.loads.weak, ...iss.islands, ...run.jumps, ...iss.traps, ...iss.cups, ...run.gaps, ...iss.overhangs].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
 }
 
 const layers = (run: ResinRun, a: number, b: number) =>
@@ -46,6 +46,7 @@ export function issueTitle(i: Issue) {
     case 'trap': return 'Resin trap';
     case 'weak': return i.ratio >= 1 ? 'Too weak for the peel' : 'Close to its limit in the peel';
     case 'gap': return 'Gap fills in';
+    case 'jump': return 'Sudden large layer';
     case 'bond': return i.step.ratio < BOND_FAIL ? 'Layers will not bond' : 'Weak bond between layers';
   }
 }
@@ -76,6 +77,10 @@ export function issueText(i: Issue, run: ResinRun) {
         (i.ratio >= 1 ? 'Expect the supports there to snap or the piece to stay on the film. ' : 'A little more pull (a faster lift, cold resin) could break it. ') +
         (own ? 'Thicken it or support it from below.' : 'Add supports or use thicker tips at that spot, or lift slower.');
     }
+    case 'jump':
+      return `At ${layers(run, i.start, i.start)} a piece grows to ${f1(i.total)} mm² at once, ${f1(i.area)} mm² of it new, standing on only ${f1(i.under)} mm² of the layer below (near x ${i.at[0].toFixed(1)}, y ${i.at[1].toFixed(1)}). `
+        + 'On its first lift the film pulls on all of that through what holds it. A large flat face parallel to the film is a common cause of failed prints: it tears off its supports and stays on the film. '
+        + 'Tilt the part 30–45° so the face builds up a strip at a time, or support it much more densely. (WarpSim\'s peel and tip strength are not yet calibrated for this, so the peel risk may not show it.)';
     case 'gap':
       return `At ${layers(run, i.start, i.end)}, up to ${f1(i.area)} mm² of downward face (worst at layer ${i.peak + 1}, near x ${i.at[0].toFixed(1)}, y ${i.at[1].toFixed(1)}) sits over a gap no taller than ${i.upTo.toFixed(2)} mm. `
         + 'The light of this layer and the next ones shines through the face and cures the resin under it, so the gap closes up: a slot, a hinge clearance or a fine vent there prints solid. Make it taller, or lower the exposure.';
