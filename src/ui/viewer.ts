@@ -181,6 +181,8 @@ export class Viewer {
   private overlay: THREE.Mesh | null = null;
   private overlayClip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
   private overlayOn = false;
+  private markerGroup = new THREE.Group();
+  private markerGeo = new THREE.SphereGeometry(1, 16, 12);
   private stencilGeo: THREE.BufferGeometry | null = null;
   private cap: { h: number; layer: number; vals: Float32Array } | null = null;
   /** the simulated mesh, for telling whether a point of the cut is inside the part */
@@ -577,6 +579,20 @@ export class Viewer {
       const m = mesh.material as THREE.MeshStandardMaterial;
       m.clippingPlanes = this.overlayOn ? [this.overlayClip] : null;
       m.needsUpdate = true;
+    }
+  }
+
+/** Small dots at plate positions (e.g. resin issues), drawn through the part; an empty list removes them. */
+  setMarkers(list: { at: [number, number, number]; color: string }[], radius = 0.8) {
+    for (const m of this.markerGroup.children) ((m as THREE.Mesh).material as THREE.Material).dispose();
+    this.markerGroup.clear();
+    if (!this.markerGroup.parent) this.resultGroup.add(this.markerGroup);
+    for (const { at, color } of list) {
+      const dot = new THREE.Mesh(this.markerGeo, new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.95 }));
+      dot.position.set(at[0], at[1], at[2]);
+      dot.scale.setScalar(radius);
+      dot.renderOrder = 6;
+      this.markerGroup.add(dot);
     }
   }
 

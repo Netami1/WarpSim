@@ -1,0 +1,453 @@
+// Layers as run-length rows, and what one layer says about itself and the layer below it.
+//
+// A layer is stored as runs: for each pixel row, the cured spans [x0, x1] (inclusive pixel indices). Memory
+// follows the outline rather than the area, so whole prints can be checked at the printer's own pixel.
+// Pixels are cured when their centre is inside the part; the cross-section is taken at the middle of the
+// layer and filled by the nonzero winding rule, as slicers do: shells that overlap (supports pushed into the
+// model, a raft under them) add up, and an inner shell facing inward (a hollow) takes away.
+//
+// Connectivity: cured pixels connect to their 8 neighbours (light bleeds across a pixel corner), empty pixels
+// to their 4 neighbours, the usual pairing that keeps the two from crossing each other.
+
+/** The pixel grid every layer of a print shares. Plate mm: pixel (i, j) covers origin + [i, i+1) × pitch. */
+export interface Grid {
+  pitch: number;
+  nx: number;
+  ny: number;
+  origin: [number, number];
+  /** z of layer 0's bottom, mm */
+  z0: number;
+  layerHeight: number;
+  nLayers: number;
+}
+
+/** One layer: row j's runs are x0/x1[start[j] .. start[j+1]), sorted and not touching. */
+export interface Runs {
+  start: Int32Array;
+  x0: Int32Array;
+  x1: Int32Array;
+}
+
+/** Triangles as plain xyz (9 floats each, `I` null) or as positions with an index buffer. */
+export interface Tris {
+  P: Float32Array;
+  I: Uint32Array | null;
+}
+export const triCount = (t: Tris) => (t.I ? t.I.length / 3 : t.P.length / 9);
+const vtx = (t: Tris, tri: number, c: number) => (t.I ? t.I[3 * tri + c] * 3 : 9 * tri + 3 * c);
+
+/** The grid over the triangles' box at `pitch` × `layerHeight`, two empty pixels of margin all round. */
+export function gridFor(t: Tris, pitch: number, layerHeight: number): Grid {
+  const n = triCount(t);
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let tri = 0; tri < n; tri++)
+    for (let c = 0; c < 3; c++) {
+      const o = vtx(t, tri, c);
+      for (let a = 0; a < 3; a++) { const v = t.P[o + a]; if (v < lo[a]) lo[a] = v; if (v > hi[a]) hi[a] = v; }
+    }
+  if (!(hi[0] >= lo[0])) return { pitch, nx: 1, ny: 1, origin: [0, 0], z0: 0, layerHeight, nLayers: 0 };
+  const z0 = Math.max(0, lo[2]);
+  return {
+    pitch, layerHeight, z0,
+    nx: Math.ceil((hi[0] - lo[0]) / pitch) + 4,
+    ny: Math.ceil((hi[1] - lo[1]) / pitch) + 4,
+    origin: [lo[0] - 2 * pitch, lo[1] - 2 * pitch],
+    nLayers: Math.max(0, Math.ceil((hi[2] - z0) / layerHeight - 1e-6)),
+  };
+}
+
+/** The slicing plane of layer k: its middle, nudged off round values so it never runs exactly through a vertex. */
+export const layerZ = (g: Grid, k: number) => g.z0 + (k + 0.5) * g.layerHeight + 1.37e-7;
+
+/**
+ * Row crossings of one layer, split by direction: where scanning toward +x enters a shell (`into`) and where it
+ * leaves one (`outOf`), by the triangle's facing.
+ */
+interface RowCross { into: number[][]; outOf: number[][] }
+const rowCross = (ny: number): RowCross => ({ into: Array.from({ length: ny }, () => []), outOf: Array.from({ length: ny }, () => []) });
+
+/** Pushes the row crossings of triangle `tri` with the plane at `z`. */
+function crossRows(t: Tris, tri: number, z: number, g: Grid, rows: RowCross) {
+  const P = t.P, a = vtx(t, tri, 0), b = vtx(t, tri, 1), c = vtx(t, tri, 2);
+  let n = 0, xa = 0, ya = 0, xb = 0, yb = 0;
+  const edge = (u: number, v: number) => {
+    const zu = P[u + 2], zv = P[v + 2];
+    if ((zu < z) === (zv < z)) return;
+    const f = (z - zu) / (zv - zu), x = P[u] + f * (P[v] - P[u]), y = P[u + 1] + f * (P[v + 1] - P[u + 1]);
+    if (n === 0) { xa = x; ya = y; } else { xb = x; yb = y; }
+    n++;
+  };
+  edge(a, b); edge(b, c); edge(c, a);
+  if (n !== 2) return;
+  // the outward normal's x part says which way the boundary runs: facing +x the solid is behind (leaving)
+  const nx = (P[b + 1] - P[a + 1]) * (P[c + 2] - P[a + 2]) - (P[b + 2] - P[a + 2]) * (P[c + 1] - P[a + 1]);
+  if (nx === 0) return;
+  const list = nx > 0 ? rows.outOf : rows.into;
+  const p = g.pitch, oy = g.origin[1];
+  // crossings with pixel-row centres, half-open in y so a shared end counts once
+  const j0 = Math.max(0, Math.ceil((Math.min(ya, yb) - oy) / p - 0.5));
+  const j1 = Math.min(g.ny - 1, Math.ceil((Math.max(ya, yb) - oy) / p - 0.5) - 1);
+  for (let j = j0; j <= j1; j++) list[j].push(xa + ((oy + (j + 0.5) * p - ya) / (yb - ya)) * (xb - xa));
+}
+
+const byValue = (u: number, v: number) => u - v;
+
+/** Turns each row's crossings into runs (pixels whose centre has nonzero winding), merging runs that touch. */
+function rowsToRuns(rows: RowCross, g: Grid): Runs {
+  const start = new Int32Array(g.ny + 1);
+  const x0: number[] = [], x1: number[] = [];
+  const p = g.pitch, ox = g.origin[0];
+  const push = (j: number, a: number, b: number) => {
+    const i0 = Math.max(0, Math.ceil((a - ox) / p - 0.5));
+    const i1 = Math.min(g.nx - 1, Math.ceil((b - ox) / p - 0.5) - 1);
+    if (i1 < i0) return;
+    const last = x0.length - 1;
+    if (last >= start[j] && i0 <= x1[last] + 1) { if (i1 > x1[last]) x1[last] = i1; }
+    else { x0.push(i0); x1.push(i1); }
+  };
+  for (let j = 0; j < g.ny; j++) {
+    start[j] = x0.length;
+    const up = rows.into[j], down = rows.outOf[j];
+    if (up.length + down.length >= 2) {
+      up.sort(byValue); down.sort(byValue);
+      // sweep both lists in x; a span is solid while the winding number is not zero
+      let a = 0, b = 0, wind = 0, from = 0;
+      while (a < up.length || b < down.length) {
+        const enter = b >= down.length || (a < up.length && up[a] <= down[b]);
+        const x = enter ? up[a++] : down[b++];
+        const was = wind;
+        wind += enter ? 1 : -1;
+        if (was === 0 && wind !== 0) from = x;
+        else if (was !== 0 && wind === 0) push(j, from, x);
+      }
+    }
+    up.length = 0; down.length = 0;
+  }
+  start[g.ny] = x0.length;
+  return { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) };
+}
+
+/**
+ * Slices layers in increasing order with an active-triangle sweep: build once per range of layers, then call
+ * `at(k)` with k never going down.
+ */
+export class LayerSweep {
+  private order: Int32Array;
+  private zlo: Float32Array;
+  private zhi: Float32Array;
+  private next = 0;
+  private active: number[] = [];
+  private rows: RowCross;
+  constructor(private t: Tris, private g: Grid) {
+    const n = triCount(t);
+    this.zlo = new Float32Array(n); this.zhi = new Float32Array(n);
+    for (let tri = 0; tri < n; tri++) {
+      const a = t.P[vtx(t, tri, 0) + 2], b = t.P[vtx(t, tri, 1) + 2], c = t.P[vtx(t, tri, 2) + 2];
+      this.zlo[tri] = Math.min(a, b, c); this.zhi[tri] = Math.max(a, b, c);
+    }
+    const zlo = this.zlo;
+    this.order = Int32Array.from({ length: n }, (_, i) => i).sort((p, q) => zlo[p] - zlo[q]);
+    this.rows = rowCross(g.ny);
+  }
+  at(k: number): Runs {
+    const z = layerZ(this.g, k), n = this.order.length;
+    while (this.next < n && this.zlo[this.order[this.next]] <= z) this.active.push(this.order[this.next++]);
+    const zhi = this.zhi;
+    this.active = this.active.filter((t) => zhi[t] >= z);
+    for (const tri of this.active) crossRows(this.t, tri, z, this.g, this.rows);
+    return rowsToRuns(this.rows, this.g);
+  }
+}
+
+/** Per-triangle z ranges of a mesh, for slicing single layers out of order (kept per mesh by the caller). */
+export function zRanges(t: Tris) {
+  const n = triCount(t), zlo = new Float32Array(n), zhi = new Float32Array(n);
+  for (let tri = 0; tri < n; tri++) {
+    const a = t.P[vtx(t, tri, 0) + 2], b = t.P[vtx(t, tri, 1) + 2], c = t.P[vtx(t, tri, 2) + 2];
+    zlo[tri] = Math.min(a, b, c); zhi[tri] = Math.max(a, b, c);
+  }
+  return { zlo, zhi };
+}
+
+/** Slices one layer by testing every triangle: for showing a single layer. */
+export function sliceOne(t: Tris, z: { zlo: Float32Array; zhi: Float32Array }, g: Grid, k: number): Runs {
+  const rows = rowCross(g.ny);
+  const zz = layerZ(g, k);
+  for (let tri = 0; tri < z.zlo.length; tri++) if (z.zlo[tri] <= zz && z.zhi[tri] >= zz) crossRows(t, tri, zz, g, rows);
+  return rowsToRuns(rows, g);
+}
+
+export function runPixels(r: Runs) {
+  let n = 0;
+  for (let q = 0; q < r.x0.length; q++) n += r.x1[q] - r.x0[q] + 1;
+  return n;
+}
+
+/** The empty spans of every row: the layer's complement. */
+export function complement(r: Runs, nx: number): Runs {
+  const ny = r.start.length - 1;
+  const start = new Int32Array(ny + 1), x0: number[] = [], x1: number[] = [];
+  for (let j = 0; j < ny; j++) {
+    start[j] = x0.length;
+    let x = 0;
+    for (let q = r.start[j]; q < r.start[j + 1]; q++) {
+      if (r.x0[q] > x) { x0.push(x); x1.push(r.x0[q] - 1); }
+      x = r.x1[q] + 1;
+    }
+    if (x <= nx - 1) { x0.push(x); x1.push(nx - 1); }
+  }
+  start[ny] = x0.length;
+  return { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) };
+}
+
+function find(par: Int32Array, a: number) {
+  while (par[a] !== a) { par[a] = par[par[a]]; a = par[a]; }
+  return a;
+}
+
+/**
+ * Connected components of a layer's runs: `label` per run, numbered in the order components first appear
+ * (row by row), so the same layer always gets the same numbers. `gap` 1 joins runs touching at a corner
+ * (8-connected), 0 needs them to share an edge (4-connected).
+ */
+export function labelRuns(r: Runs, gap: 0 | 1) {
+  const n = r.x0.length, ny = r.start.length - 1;
+  const par = Int32Array.from({ length: n }, (_, i) => i);
+  for (let j = 0; j + 1 < ny; j++) {
+    let a = r.start[j], b = r.start[j + 1];
+    const aEnd = r.start[j + 1], bEnd = r.start[j + 2];
+    while (a < aEnd && b < bEnd) {
+      if (r.x0[b] <= r.x1[a] + gap && r.x0[a] <= r.x1[b] + gap) {
+        const ra = find(par, a), rb = find(par, b);
+        if (ra !== rb) par[Math.max(ra, rb)] = Math.min(ra, rb);
+      }
+      if (r.x1[a] < r.x1[b]) a++; else b++;
+    }
+  }
+  const label = new Int32Array(n), id = new Int32Array(n).fill(-1);
+  let count = 0;
+  for (let q = 0; q < n; q++) {
+    const root = find(par, q);
+    if (id[root] < 0) id[root] = count++;
+    label[q] = id[root];
+  }
+  return { label, count };
+}
+
+/** Area (pixels), pixel-centre sums and box of each component. */
+export interface CompStats {
+  n: number;
+  area: Float64Array;
+  sx: Float64Array;
+  sy: Float64Array;
+  /** minI, minJ, maxI, maxJ per component */
+  box: Int32Array;
+}
+
+function compStats(r: Runs, label: Int32Array, n: number, skip?: (c: number) => boolean): CompStats {
+  const area = new Float64Array(n), sx = new Float64Array(n), sy = new Float64Array(n), box = new Int32Array(4 * n);
+  for (let c = 0; c < n; c++) { box[4 * c] = box[4 * c + 1] = 2 ** 30; box[4 * c + 2] = box[4 * c + 3] = -1; }
+  const ny = r.start.length - 1;
+  for (let j = 0; j < ny; j++)
+    for (let q = r.start[j]; q < r.start[j + 1]; q++) {
+      const c = label[q];
+      if (c < 0 || skip?.(c)) continue;
+      const len = r.x1[q] - r.x0[q] + 1;
+      area[c] += len;
+      sx[c] += ((r.x0[q] + r.x1[q] + 1) / 2) * len; // pixel centres sit at i + 0.5
+      sy[c] += (j + 0.5) * len;
+      const b = 4 * c;
+      if (r.x0[q] < box[b]) box[b] = r.x0[q];
+      if (j < box[b + 1]) box[b + 1] = j;
+      if (r.x1[q] > box[b + 2]) box[b + 2] = r.x1[q];
+      if (j > box[b + 3]) box[b + 3] = j;
+    }
+  return { n, area, sx, sy, box };
+}
+
+/**
+ * Pixels shared by two layers, by pair of components: (a, b, pixels) triples. Labels may be -1 (the empty
+ * space outside the part); pairs where both are -1 are left out.
+ */
+export function overlapPairs(A: Runs, la: Int32Array, B: Runs, lb: Int32Array): Int32Array {
+  const acc = new Map<number, number>();
+  const ny = A.start.length - 1;
+  const W = 2 ** 21;
+  for (let j = 0; j < ny; j++) {
+    let a = A.start[j], b = B.start[j];
+    const aEnd = A.start[j + 1], bEnd = B.start[j + 1];
+    while (a < aEnd && b < bEnd) {
+      const lo = Math.max(A.x0[a], B.x0[b]), hi = Math.min(A.x1[a], B.x1[b]);
+      if (hi >= lo && (la[a] >= 0 || lb[b] >= 0)) {
+        const key = (la[a] + 1) * W + (lb[b] + 1);
+        acc.set(key, (acc.get(key) ?? 0) + hi - lo + 1);
+      }
+      if (A.x1[a] < B.x1[b]) a++; else b++;
+    }
+  }
+  const out = new Int32Array(3 * acc.size);
+  let o = 0;
+  for (const [key, v] of acc) { out[o++] = Math.floor(key / W) - 1; out[o++] = (key % W) - 1; out[o++] = v; }
+  return out;
+}
+
+/**
+ * Solid components of two layers that touch: share a pixel or sit diagonally or side by side one pixel apart.
+ * A one-pixel step is bridged by light bleed and over-cure, so it holds like an overlap. (a, b, shared pixels)
+ * triples, shared counting only direct overlap.
+ */
+export function touchPairs(A: Runs, la: Int32Array, B: Runs, lb: Int32Array): Int32Array {
+  const acc = new Map<number, number>();
+  const ny = A.start.length - 1, W = 2 ** 21;
+  for (let j = 0; j < ny; j++)
+    for (let jj = Math.max(0, j - 1); jj <= Math.min(ny - 1, j + 1); jj++) {
+      let a = A.start[j], b = B.start[jj];
+      const aEnd = A.start[j + 1], bEnd = B.start[jj + 1];
+      while (a < aEnd && b < bEnd) {
+        if (B.x0[b] <= A.x1[a] + 1 && A.x0[a] <= B.x1[b] + 1) {
+          const key = la[a] * W + lb[b];
+          const shared = jj === j ? Math.max(0, Math.min(A.x1[a], B.x1[b]) - Math.max(A.x0[a], B.x0[b]) + 1) : 0;
+          acc.set(key, (acc.get(key) ?? 0) + shared);
+        }
+        if (A.x1[a] < B.x1[b]) a++; else b++;
+      }
+    }
+  const out = new Int32Array(3 * acc.size);
+  let o = 0;
+  for (const [key, v] of acc) { out[o++] = Math.floor(key / W); out[o++] = key % W; out[o++] = v; }
+  return out;
+}
+
+/**
+ * Cured pixels of `C` with no cured pixel of the layer below (`B`) within `reach` pixels: what hangs out
+ * past what holds it. Returned as spans (row, x0, x1) with the component (`lc`) each belongs to.
+ */
+export function unsupportedSpans(C: Runs, lc: Int32Array, B: Runs, reach: number) {
+  const ny = C.start.length - 1, r = Math.max(0, Math.floor(reach));
+  const row: number[] = [], x0: number[] = [], x1: number[] = [], comp: number[] = [];
+  const half = Array.from({ length: r + 1 }, (_, dy) => Math.floor(Math.sqrt(r * r - dy * dy)));
+  const ivs: number[] = [];
+  for (let j = 0; j < ny; j++) {
+    if (C.start[j] === C.start[j + 1]) continue;
+    // quick test: does this row have any pixel the layer below does not cover directly?
+    let fresh = false;
+    for (let q = C.start[j], b = B.start[j]; q < C.start[j + 1] && !fresh; q++) {
+      let x = C.x0[q];
+      while (b < B.start[j + 1] && B.x1[b] < x) b++;
+      while (x <= C.x1[q]) {
+        if (b >= B.start[j + 1] || B.x0[b] > x) { fresh = true; break; }
+        x = B.x1[b] + 1;
+        while (b < B.start[j + 1] && B.x1[b] < x) b++;
+      }
+    }
+    if (!fresh) continue;
+    // the layer below grown by a disk of radius r, on this row: merged intervals
+    ivs.length = 0;
+    for (let dy = -r; dy <= r; dy++) {
+      const jj = j + dy;
+      if (jj < 0 || jj >= ny) continue;
+      const w = half[Math.abs(dy)];
+      for (let b = B.start[jj]; b < B.start[jj + 1]; b++) ivs.push(B.x0[b] - w, B.x1[b] + w);
+    }
+    const m = ivs.length / 2;
+    const idx = Array.from({ length: m }, (_, i) => i).sort((p, q) => ivs[2 * p] - ivs[2 * q]);
+    const cov: number[] = [];
+    for (const i of idx) {
+      const lo = ivs[2 * i], hi = ivs[2 * i + 1];
+      if (cov.length && lo <= cov[cov.length - 1] + 1) { if (hi > cov[cov.length - 1]) cov[cov.length - 1] = hi; }
+      else cov.push(lo, hi);
+    }
+    // this row's cured spans minus the cover
+    let c = 0;
+    for (let q = C.start[j]; q < C.start[j + 1]; q++) {
+      let x = C.x0[q];
+      const end = C.x1[q];
+      while (x <= end) {
+        while (c < cov.length && cov[c + 1] < x) c += 2;
+        if (c >= cov.length || cov[c] > end) { row.push(j); x0.push(x); x1.push(end); comp.push(lc[q]); break; }
+        if (cov[c] > x) { row.push(j); x0.push(x); x1.push(cov[c] - 1); comp.push(lc[q]); }
+        x = cov[c + 1] + 1;
+      }
+    }
+  }
+  return { row: Int32Array.from(row), x0: Int32Array.from(x0), x1: Int32Array.from(x1), comp: Int32Array.from(comp) };
+}
+
+/** Everything the cross-layer checks need from one layer, small enough to keep for a whole print. */
+export interface LayerFacts {
+  /** cured pixels */
+  px: number;
+  /** cured components (8-connected) */
+  solid: CompStats;
+  /** per solid component: unsupported pixels and their centre sums */
+  unsup: Float64Array;
+  usx: Float64Array;
+  usy: Float64Array;
+  /** (component, component below it that it touches, shared pixels) triples; empty on layer 0, which sits on the plate */
+  solidLinks: Int32Array;
+  /** enclosed empty regions in this layer (4-connected, not reaching the edge of the grid) */
+  hole: CompStats;
+  /** (hole, empty region below, shared pixels) triples, -1 for the empty space outside the part */
+  holeLinks: Int32Array;
+}
+
+/** A layer's solid and empty components: holes numbered from 0, the outside as -1. */
+export function layerParts(C: Runs, nx: number) {
+  const sl = labelRuns(C, 1);
+  const E = complement(C, nx);
+  const el = labelRuns(E, 0);
+  // components reaching the grid's edge are the outside (the margin makes that one region)
+  const ny = C.start.length - 1, outside = new Uint8Array(el.count);
+  for (let j = 0; j < ny; j++)
+    for (let q = E.start[j]; q < E.start[j + 1]; q++)
+      if (j === 0 || j === ny - 1 || E.x0[q] === 0 || E.x1[q] === nx - 1) outside[el.label[q]] = 1;
+  const remap = new Int32Array(el.count);
+  let nh = 0;
+  for (let c = 0; c < el.count; c++) remap[c] = outside[c] ? -1 : nh++;
+  const hl = el.label.map((c) => remap[c]);
+  return { sl, E, hl, nHoles: nh };
+}
+
+export type LayerParts = ReturnType<typeof layerParts>;
+
+/** The facts of layer C, given the layer below (null on layer 0) and the overhang reach in pixels. */
+export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | null, nx: number, reach: number) {
+  const parts = layerParts(C, nx);
+  const { sl, E, hl, nHoles } = parts;
+  const solid = compStats(C, sl.label, sl.count);
+  const hole = compStats(E, hl, nHoles);
+  const unsup = new Float64Array(sl.count), usx = new Float64Array(sl.count), usy = new Float64Array(sl.count);
+  let solidLinks: Int32Array = new Int32Array(0), holeLinks: Int32Array = new Int32Array(0);
+  if (below) {
+    solidLinks = touchPairs(C, sl.label, below.runs, below.parts.sl.label);
+    holeLinks = overlapPairs(E, hl, below.parts.E, below.parts.hl);
+    const u = unsupportedSpans(C, sl.label, below.runs, reach);
+    for (let s = 0; s < u.row.length; s++) {
+      const len = u.x1[s] - u.x0[s] + 1, c = u.comp[s];
+      unsup[c] += len; usx[c] += ((u.x0[s] + u.x1[s] + 1) / 2) * len; usy[c] += (u.row[s] + 0.5) * len;
+    }
+  }
+  const facts: LayerFacts = { px: runPixels(C), solid, unsup, usx, usy, solidLinks, hole, holeLinks };
+  return { facts, parts };
+}
+
+/** The typed arrays inside a LayerFacts, for transferring it between threads. */
+export function factBuffers(f: LayerFacts): ArrayBuffer[] {
+  return [f.solid.area, f.solid.sx, f.solid.sy, f.solid.box, f.unsup, f.usx, f.usy, f.solidLinks, f.hole.area, f.hole.sx, f.hole.sy, f.hole.box, f.holeLinks]
+    .map((a) => a.buffer as ArrayBuffer);
+}
+
+/** Scans layers [k0, k1) in this thread (workers each run one range); the layer below k0 is sliced for links. */
+export function scanStack(t: Tris, g: Grid, reach: number, k0 = 0, k1 = g.nLayers): LayerFacts[] {
+  const sweep = new LayerSweep(t, g);
+  const out: LayerFacts[] = [];
+  let below: { runs: Runs; parts: LayerParts } | null = null;
+  for (let k = Math.max(0, k0 - 1); k < k1; k++) {
+    const runs = sweep.at(k);
+    if (k < k0) { below = { runs, parts: layerParts(runs, g.nx) }; continue; }
+    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach);
+    out.push(r.facts);
+    below = { runs, parts: r.parts };
+  }
+  return out;
+}

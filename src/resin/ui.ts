@@ -44,7 +44,7 @@ export function resinSections(s: ResinSettings, onChange: (rebuild: boolean) => 
     ], false),
     sec('Analysis', [
       { label: 'Pixel size (mm, 0 = auto)', kind: 'number', min: 0, max: 1, step: 0.01, get: () => s.pitch, set: (v) => { s.pitch = v; },
-        hint: "The size of a pixel in WarpSim's layer images. Auto uses the printer's own pixel, made coarser when a large part would not fit in memory." },
+        hint: "The pixel WarpSim checks each layer at. Auto uses the printer's own pixel, but no finer than 0.05 mm: finer finds nothing new about supports and takes longer." },
     ], false),
   ];
 }

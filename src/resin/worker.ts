@@ -1,15 +1,11 @@
-// Resin worker: slices a range of layers of a mesh into bitmaps.
-import type { MeshData } from '../sim/types';
-import { sliceLayers } from './slice';
-import type { LayerStack } from './types';
+// Resin worker: slices a range of layers at the analysis pixel and returns what each layer says (LayerFacts).
+import { factBuffers, scanStack, type Grid, type LayerFacts } from './layerscan';
 
-export interface SliceRequest { id: number; mesh: MeshData; stack: Omit<LayerStack, 'layers'>; nLayers: number; k0: number; k1: number }
-export interface SliceReply { id: number; k0: number; layers: Uint32Array[] }
+export interface ScanRequest { id: number; soup: Float32Array; grid: Grid; reach: number; k0: number; k1: number }
+export interface ScanReply { id: number; k0: number; facts: LayerFacts[] }
 
-self.onmessage = (ev: MessageEvent<SliceRequest>) => {
-  const { id, mesh, stack, nLayers, k0, k1 } = ev.data;
-  const s: LayerStack = { ...stack, layers: new Array(nLayers) };
-  sliceLayers(mesh, s, k0, k1);
-  const layers = s.layers.slice(k0, k1);
-  (self as unknown as Worker).postMessage({ id, k0, layers } satisfies SliceReply, layers.map((l) => l.buffer));
+self.onmessage = (ev: MessageEvent<ScanRequest>) => {
+  const { id, soup, grid, reach, k0, k1 } = ev.data;
+  const facts = scanStack({ P: soup, I: null }, grid, reach, k0, k1);
+  (self as unknown as Worker).postMessage({ id, k0, facts } satisfies ScanReply, facts.flatMap(factBuffers));
 };

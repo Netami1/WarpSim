@@ -20,10 +20,11 @@ import { drawLegend } from './ui/legend';
 import { defaultResinSettings } from './resin/settings';
 import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
-import { sliceInWorkers } from './resin/run';
-import { choosePitch } from './resin/slice';
-import { layerRGBA, resinRun, type ResinRun } from './resin/result';
-import { meshBounds } from './sim/voxelize';
+import { scanInWorkers } from './resin/run';
+import { gridFor, zRanges, type Tris } from './resin/layerscan';
+import { layerImage, resinRun, LAYER_LEGEND, type ResinRun } from './resin/result';
+import { overhangReach } from './resin/issues';
+import { issueLayer, issueList, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
 import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 
 // ------------------------------------------------------------------ state
@@ -81,6 +82,7 @@ interface State {
   resinRun: ResinRun | null;
   /** the layer the resin Layer view shows */
   resinLayer: number;
+  resinTab: 'summary' | 'issues';
 }
 
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
@@ -102,7 +104,7 @@ const st: State = {
   tab: 'summary',
   busy: false,
   slicer: '', server: null, local: null, localHandle: null, localMsg: '', pickExplain: false,
-  mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinLayer: 0,
+  mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinLayer: 0, resinTab: 'summary',
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
@@ -240,8 +242,8 @@ const RESIN_VIEW_MODES: { id: ViewMode; label: string }[] = [
 ];
 /** The Layer slider's readout: which layer, its height and its cured area. */
 function resinLayerLabel() {
-  const r = st.resinRun!, k = st.resinLayer, S = r.stack;
-  return `${k + 1} / ${S.layers.length} · ${(S.z0 + (k + 1) * S.layerHeight).toFixed(2)} mm · ${r.areas[k].toFixed(0)} mm²`;
+  const r = st.resinRun!, k = st.resinLayer, g = r.grid;
+  return `${k + 1} / ${g.nLayers} · ${(g.z0 + (k + 1) * g.layerHeight).toFixed(2)} mm · ${r.issues.perLayer.area[k].toFixed(0)} mm²`;
 }
 
 const plateCount = (i: number) => { const L = layout(); return st.objects.filter((o) => placement(o, L).plate === i).length; };
@@ -252,7 +254,7 @@ function renderViewControls() {
   const snaps = r?.snapshots ?? [];
   host.innerHTML = `
     <label>View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? st.resinRun : r) && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
-    ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${st.resinRun.stack.layers.length}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
+    ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${st.resinRun.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
     ${r && ['onbed', 'after', 'bed', 'strain'].includes(viewer.mode) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && (viewer.mode === 'onbed' || viewer.mode === 'after') ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
@@ -275,7 +277,7 @@ function renderViewControls() {
   };
   $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; if (st.mode === 'resin') showResinLayer(); else viewer.refresh(); renderViewControls(); };
   const ly = document.getElementById('vc-layer') as HTMLInputElement | null;
-  if (ly) ly.oninput = () => { st.resinLayer = +ly.value - 1; $('vc-layerv').textContent = resinLayerLabel(); showResinLayer(); };
+  if (ly) ly.oninput = () => { st.resinLayer = +ly.value - 1; $('vc-layerv').textContent = resinLayerLabel(); showResinLayerSoon(); };
   const ex = document.getElementById('vc-ex') as HTMLInputElement | null;
   if (ex) ex.oninput = () => { viewer.exaggeration = +ex.value; $('vc-exv').textContent = `×${ex.value}`; viewer.refresh(); };
   const tt = document.getElementById('vc-t') as HTMLInputElement | null;
@@ -535,21 +537,30 @@ async function simulate() {
   } finally { poolStop(); setBusy(false); }
 }
 
-/** Resin: slices the plate into layer images on the worker pool and shows the top layer. */
+/** The plate mesh as slicer input, with per-triangle z ranges, kept per mesh for the Layers view. */
+const resinTris = new WeakMap<MeshData, { t: Tris; zr: ReturnType<typeof zRanges> }>();
+function trisOf(m: MeshData) {
+  let v = resinTris.get(m);
+  if (!v) { const t: Tris = { P: m.positions, I: m.indices }; resinTris.set(m, (v = { t, zr: zRanges(t) })); }
+  return v;
+}
+
+/** Resin: slices every layer at the analysis pixel on the worker pool and checks it, then shows the worst issue. */
 async function simulateResin() {
   if (!st.mesh || st.busy) return;
   const s = st.resin, mesh = st.mesh, key = resinKey();
-  const b = meshBounds(mesh);
-  const size: [number, number, number] = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - Math.max(0, b.min[2])];
-  const pitch = s.pitch > 0 ? s.pitch : choosePitch(size, s.layerHeight, (s.printer.pixelUm[0] + s.printer.pixelUm[1]) / 2000);
+  // the printer's pixel, but no finer than 50 µm unless asked: finer finds nothing new for supports and costs time
+  const pitch = s.pitch > 0 ? s.pitch : Math.max(0.05, (s.printer.pixelUm[0] + s.printer.pixelUm[1]) / 2000);
+  const g = gridFor(trisOf(mesh).t, pitch, s.layerHeight), reach = overhangReach(s);
   setBusy(true);
-  showProgress('Slicing into layers', 0);
+  showProgress('Checking each layer', 0);
   resinAbort = new AbortController();
   try {
-    const stack = await sliceInWorkers(mesh, s.layerHeight, pitch, (f) => showProgress('Slicing into layers', f), resinAbort.signal);
+    const facts = await scanInWorkers(mesh, g, reach / pitch, (f) => showProgress('Checking each layer', f), resinAbort.signal);
     if (mesh !== st.mesh) return;
-    st.resinRun = resinRun(stack, s);
-    st.resinLayer = st.resinRun.peakLayer;
+    st.resinRun = resinRun(facts, g, s, reach);
+    const first = issueList(st.resinRun.issues)[0];
+    st.resinLayer = first ? issueLayer(first) : st.resinRun.peakLayer;
     lastRun.resin = key;
     st.stale = false;
     viewer.mode = 'layer';
@@ -562,13 +573,24 @@ async function simulateResin() {
     renderViewControls(); renderMetrics(); renderTabs();
   }
 }
-/** Draws the chosen layer over the part in the Layer view (and nothing in the other views). */
+/** Draws the chosen layer, coloured by issue, over the part in the Layers view (nothing in the other views). */
 function showResinLayer() {
   const r = st.resinRun;
-  if (!r || viewer.mode !== 'layer') { viewer.setLayerOverlay(null); viewer.refresh(); return; }
-  const k = Math.max(0, Math.min(r.stack.layers.length - 1, st.resinLayer)), S = r.stack;
-  viewer.setLayerOverlay({ rgba: layerRGBA(S, k), w: S.nx, h: S.ny, origin: S.origin, size: [S.nx * S.pitch, S.ny * S.pitch], z: S.z0 + (k + 1) * S.layerHeight });
+  if (!r || !st.mesh || viewer.mode !== 'layer') { viewer.setLayerOverlay(null); viewer.setMarkers([]); viewer.refresh(); return; }
+  const g = r.grid, k = Math.max(0, Math.min(g.nLayers - 1, st.resinLayer));
+  const { t, zr } = trisOf(st.mesh);
+  const img = layerImage(t, zr, r, k);
+  viewer.setLayerOverlay({ rgba: img.rgba, w: img.w, h: img.h, origin: g.origin, size: img.size, z: g.z0 + (k + 1) * g.layerHeight });
+  const marks = issueList(r.issues).filter((i) => issueSpans(i, k)).map((i) => ({ at: i.at, color: ISSUE_COLORS[i.kind] }));
+  viewer.setMarkers(marks, Math.max(0.4, Math.max(g.nx, g.ny) * g.pitch / 120));
   viewer.refresh();
+  renderLegend(LAYER_LEGEND);
+}
+let layerFrame = 0;
+/** showResinLayer at most once a frame, for the slider. */
+function showResinLayerSoon() {
+  if (layerFrame) return;
+  layerFrame = requestAnimationFrame(() => { layerFrame = 0; showResinLayer(); });
 }
 
 function activeParams(): ParamSpec[] {
@@ -706,6 +728,7 @@ function sceneChanged(reframe = false) {
   st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
   st.resinRun = null;
   viewer.setLayerOverlay(null);
+  viewer.setMarkers([]);
   updateRunButtons();
   renderOptBanner();
   viewer.mode = 'model';
@@ -1429,18 +1452,9 @@ function renderMetrics() {
   const host = $('metrics');
   if (st.mode === 'resin') {
     const rr = st.resinRun;
-    if (!rr) {
-      host.innerHTML = st.mesh
-        ? `<p class="muted">Ready. Press <b>Simulate</b> to slice the print into layers. Resin mode is being built: the layer checks come next.</p>`
-        : `<p class="muted">Load a model (or pick a sample part on the left), choose the printer and resin, then press <b>Simulate</b>.</p>`;
-      return;
-    }
-    const S = rr.stack;
-    host.innerHTML = `
-    <div class="tile"><div class="k">Layers</div><div class="v">${S.layers.length.toLocaleString()}</div><div class="s muted">${st.resin.layerHeight} mm each</div></div>
-    <div class="tile"><div class="k">Largest layer</div><div class="v">${rr.areas[rr.peakLayer].toFixed(0)} mm²</div><div class="s muted">layer ${rr.peakLayer + 1}, ${(S.z0 + (rr.peakLayer + 1) * S.layerHeight).toFixed(1)} mm up</div></div>
-    <div class="tile"><div class="k">Print time (est.)</div><div class="v">${fmtTime(rr.printTime)}</div><div class="s muted">${S.nx}×${S.ny} px at ${(S.pitch * 1000).toFixed(0)} µm</div></div>
-    ${st.stale ? '<div class="tile" style="align-self:center;border-style:dashed"><div class="k">Settings changed</div><div class="s">Press Simulate to update</div></div>' : ''}`;
+    host.innerHTML = rr ? resinMetricsHtml(rr, st.resin, st.stale, fmtTime)
+      : st.mesh ? '<p class="muted">Ready. Press <b>Simulate</b> to check each layer for islands, overhangs, suction cups and resin traps.</p>'
+        : '<p class="muted">Load a model (with its supports, if it has them), choose the printer and resin, then press <b>Simulate</b>.</p>';
     return;
   }
   const r = st.result;
@@ -1475,8 +1489,25 @@ function renderMetrics() {
 
 function renderTabs() {
   if (st.mode === 'resin') {
-    $('tabs').innerHTML = '<button class="active">Summary</button>';
-    $('tab-body').innerHTML = `<p class="muted">WarpSim's resin mode will simulate bottom-up resin prints layer by layer: the peel force on each layer against what holds the part to the plate, islands and overhangs that need supports, suction cups and resin traps, supports too thin for the peel, and curl from cure shrinkage.</p>`;
+    const rt: { id: State['resinTab']; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'issues', label: 'Issues' }];
+    const th = $('tabs');
+    th.innerHTML = rt.map((t) => `<button data-tab="${t.id}" class="${st.resinTab === t.id ? 'active' : ''}">${t.label}</button>`).join('');
+    th.querySelectorAll('button').forEach((b) => { (b as HTMLButtonElement).onclick = () => { st.resinTab = b.dataset.tab as State['resinTab']; renderTabs(); }; });
+    const body = $('tab-body'), rr = st.resinRun;
+    if (!rr) {
+      body.innerHTML = `<p class="muted">WarpSim's resin mode checks a bottom-up resin print layer by layer, from the plate up as it grows: islands with nothing under them, overhangs reaching too far past the layer below, suction cups (cavities closed toward the plate and open to the film) and resin traps. Load the model with its supports to check them too.</p>`;
+      return;
+    }
+    if (st.resinTab === 'summary') { body.innerHTML = resinSummaryHtml(rr); return; }
+    const list = issueList(rr.issues);
+    body.innerHTML = resinIssuesHtml(rr, list);
+    body.querySelectorAll<HTMLElement>('tr[data-issue]').forEach((tr) => {
+      tr.onclick = () => {
+        st.resinLayer = issueLayer(list[+tr.dataset.issue!]);
+        viewer.mode = 'layer';
+        showResinLayer(); renderViewControls();
+      };
+    });
     return;
   }
   const tabs: { id: State['tab']; label: string }[] = [

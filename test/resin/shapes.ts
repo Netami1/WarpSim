@@ -3,7 +3,7 @@ import type { MeshData } from '../../src/sim/types';
 
 type Box = [number, number, number, number, number, number];
 
-/** Closed boxes, each its own shell. Boxes that overlap cancel under the even-odd rule: keep them apart or nested. */
+/** Closed boxes, each its own outward-facing shell. Overlapping boxes add up (nonzero rule); for a hollow, flip the inner one. */
 export function boxes(list: Box[]): MeshData {
   const pos: number[] = [], idx: number[] = [];
   for (const [x0, y0, z0, x1, y1, z1] of list) {
@@ -43,4 +43,11 @@ export function sphere(r: number, seg = 96, rings = 64): MeshData {
       idx.push(p, u, q, q, u, v);
     }
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) };
+}
+
+/** The same shells facing inward: a cavity when nested inside another shell. */
+export function inward(m: MeshData): MeshData {
+  const indices = m.indices.slice();
+  for (let t = 0; t < indices.length; t += 3) { const a = indices[t + 1]; indices[t + 1] = indices[t + 2]; indices[t + 2] = a; }
+  return { positions: m.positions, indices };
 }

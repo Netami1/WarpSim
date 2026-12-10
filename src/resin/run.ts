@@ -1,25 +1,39 @@
-// Runs resin work on a pool of workers: slicing is split into layer ranges, one range per worker at a time.
+// Runs the resin layer scan on a pool of workers. The layers are split into short ranges; each worker gets only
+// the triangles that reach into its range (as plain xyz), slices them, and sends back the per-layer facts.
 import type { MeshData } from '../sim/types';
-import { stackFor } from './slice';
-import type { LayerStack } from './types';
-import type { SliceReply, SliceRequest } from './worker';
+import { layerZ, zRanges, type Grid, type LayerFacts } from './layerscan';
+import type { ScanReply, ScanRequest } from './worker';
 
-const POOL = Math.max(1, Math.min(8, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+const POOL = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
+
+/** The triangles crossing any slicing plane from layer k0−1 to k1−1, as 9 floats each. */
+function soupFor(mesh: MeshData, zr: { zlo: Float32Array; zhi: Float32Array }, g: Grid, k0: number, k1: number) {
+  const lo = layerZ(g, Math.max(0, k0 - 1)), hi = layerZ(g, k1 - 1);
+  const P = mesh.positions, I = mesh.indices, n = zr.zlo.length;
+  let count = 0;
+  for (let t = 0; t < n; t++) if (zr.zhi[t] >= lo && zr.zlo[t] <= hi) count++;
+  const soup = new Float32Array(9 * count);
+  let o = 0;
+  for (let t = 0; t < n; t++) {
+    if (!(zr.zhi[t] >= lo && zr.zlo[t] <= hi)) continue;
+    for (let c = 0; c < 3; c++) { const v = I[3 * t + c] * 3; soup[o++] = P[v]; soup[o++] = P[v + 1]; soup[o++] = P[v + 2]; }
+  }
+  return soup;
+}
 
 /**
- * Slices `mesh` at `pitch` × `layerHeight` across up to POOL workers. `onProgress` gets the fraction done;
- * aborting `signal` stops the workers and rejects.
+ * Scans every layer of `mesh` on `g` across the worker pool. `reach` is the overhang reach in pixels.
+ * `onProgress` gets the fraction done; aborting `signal` stops the workers and rejects.
  */
-export async function sliceInWorkers(mesh: MeshData, layerHeight: number, pitch: number, onProgress: (f: number) => void, signal?: AbortSignal): Promise<LayerStack> {
-  const stack = stackFor(mesh, pitch, layerHeight);
-  const n = stack.layers.length;
-  const { layers: _unused, ...meta } = stack;
-  // ranges small enough that the workers finish close together and progress moves
-  const chunk = Math.max(8, Math.ceil(n / (POOL * 6)));
+export async function scanInWorkers(mesh: MeshData, g: Grid, reach: number, onProgress: (f: number) => void, signal?: AbortSignal): Promise<LayerFacts[]> {
+  const n = g.nLayers;
+  const facts: LayerFacts[] = new Array(n);
+  if (!n) return facts;
+  const zr = zRanges({ P: mesh.positions, I: mesh.indices });
+  const chunk = Math.max(4, Math.ceil(n / (POOL * 8)));
   const ranges: [number, number][] = [];
   for (let k = 0; k < n; k += chunk) ranges.push([k, Math.min(n, k + chunk)]);
   const workers = Array.from({ length: Math.min(POOL, ranges.length) }, () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }));
-  const stop = () => workers.forEach((w) => w.terminate());
   let done = 0, next = 0, id = 0;
   try {
     await new Promise<void>((resolve, reject) => {
@@ -28,21 +42,22 @@ export async function sliceInWorkers(mesh: MeshData, layerHeight: number, pitch:
       const feed = (w: Worker) => {
         if (next >= ranges.length) return;
         const [k0, k1] = ranges[next++];
-        w.postMessage({ id: id++, mesh, stack: meta, nLayers: n, k0, k1 } satisfies SliceRequest);
+        const soup = soupFor(mesh, zr, g, k0, k1);
+        w.postMessage({ id: id++, soup, grid: g, reach, k0, k1 } satisfies ScanRequest, [soup.buffer]);
       };
       for (const w of workers) {
-        w.onmessage = (ev: MessageEvent<SliceReply>) => {
-          ev.data.layers.forEach((l, i) => { stack.layers[ev.data.k0 + i] = l; });
-          done += ev.data.layers.length;
+        w.onmessage = (ev: MessageEvent<ScanReply>) => {
+          ev.data.facts.forEach((f, i) => { facts[ev.data.k0 + i] = f; });
+          done += ev.data.facts.length;
           onProgress(done / n);
           if (done >= n) resolve(); else feed(w);
         };
-        w.onerror = (e) => reject(new Error(e.message || 'Slicing failed'));
+        w.onerror = (e) => reject(new Error(e.message || 'Layer scan failed'));
         feed(w);
       }
     });
   } finally {
-    stop();
+    workers.forEach((w) => w.terminate());
   }
-  return stack;
+  return facts;
 }

@@ -1,12 +1,14 @@
-// What a resin run gives the UI: the layer stack and per-layer numbers drawn from it.
-import { layerArea } from './slice';
-import type { LayerStack, ResinSettings } from './types';
+// What a resin run gives the UI, and the Layers view's picture of one layer.
+import { findIssues, type ResinIssues } from './issues';
+import { layerParts, sliceOne, unsupportedSpans, type Grid, type LayerFacts, type Tris } from './layerscan';
+import type { ResinSettings } from './types';
 
 export interface ResinRun {
-  stack: LayerStack;
-  /** cured area of each layer, mm² */
-  areas: Float64Array;
-  /** the layer with the largest area */
+  grid: Grid;
+  issues: ResinIssues;
+  /** overhang reach, mm */
+  reach: number;
+  /** the layer with the largest cured area */
   peakLayer: number;
   printTime: number;
 }
@@ -17,27 +19,72 @@ export function layerTime(s: ResinSettings, bottom: boolean) {
   return s.waitBefore + (bottom ? s.bottomExposure : s.exposure) + travel;
 }
 
-export function resinRun(stack: LayerStack, s: ResinSettings): ResinRun {
-  const n = stack.layers.length;
-  const areas = new Float64Array(n);
+export function resinRun(facts: LayerFacts[], g: Grid, s: ResinSettings, reach: number): ResinRun {
+  const issues = findIssues(facts, g);
+  const area = issues.perLayer.area;
   let peakLayer = 0, printTime = 0;
-  for (let k = 0; k < n; k++) {
-    areas[k] = layerArea(stack, k);
-    if (areas[k] > areas[peakLayer]) peakLayer = k;
+  for (let k = 0; k < area.length; k++) {
+    if (area[k] > area[peakLayer]) peakLayer = k;
     printTime += layerTime(s, k < s.bottomLayers);
   }
-  return { stack, areas, peakLayer, printTime };
+  return { grid: g, issues, reach, peakLayer, printTime };
 }
 
-/** RGBA pixels of layer `k` for drawing: cured pixels in `rgb`, the rest clear. Row 0 is the lowest y. */
-export function layerRGBA(stack: LayerStack, k: number, rgb: [number, number, number] = [79, 195, 247]) {
-  const { nx, ny, stride } = stack, bits = stack.layers[k];
-  const out = new Uint8Array(nx * ny * 4);
-  for (let j = 0; j < ny; j++)
-    for (let i = 0; i < nx; i++) {
-      if (!((bits[j * stride + (i >>> 5)] >>> (i & 31)) & 1)) continue;
-      const o = 4 * (j * nx + i);
-      out[o] = rgb[0]; out[o + 1] = rgb[1]; out[o + 2] = rgb[2]; out[o + 3] = 235;
+export const LAYER_COLORS = {
+  solid: [79, 195, 247],
+  overhang: [251, 179, 21],
+  island: [220, 60, 61],
+  cup: [155, 108, 240],
+  trap: [232, 90, 173],
+} as const;
+const hex = (c: readonly number[]) => `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+export const LAYER_LEGEND = {
+  title: 'Layer', kind: 'status' as const,
+  items: [
+    { color: hex(LAYER_COLORS.solid), label: 'Cured, held from below' },
+    { color: hex(LAYER_COLORS.overhang), label: 'Overhang: farther than the reach from the layer below' },
+    { color: hex(LAYER_COLORS.island), label: 'Island: not joined to the plate yet' },
+    { color: hex(LAYER_COLORS.cup), label: 'Suction cup: sealed toward the plate, open to the film' },
+    { color: hex(LAYER_COLORS.trap), label: 'Resin trap: a void that stays sealed' },
+  ],
+};
+
+/** Largest texture side drawn; finer grids are drawn at a whole-number fraction of their resolution. */
+const MAX_SIDE = 4096;
+
+/**
+ * Layer k drawn by class: slices it (and the layer below) again at the analysis pixel and colours each span
+ * with the run's verdicts. Row 0 is the lowest y.
+ */
+export function layerImage(t: Tris, zr: { zlo: Float32Array; zhi: Float32Array }, run: ResinRun, k: number) {
+  const g = run.grid, f = Math.max(1, Math.ceil(Math.max(g.nx, g.ny) / MAX_SIDE));
+  const w = Math.ceil(g.nx / f), h = Math.ceil(g.ny / f);
+  const rgba = new Uint8Array(w * h * 4);
+  const paint = (j: number, x0: number, x1: number, c: readonly number[], alpha: number) => {
+    const row = Math.floor(j / f) * w;
+    for (let i = Math.floor(x0 / f); i <= Math.floor(x1 / f); i++) {
+      const o = 4 * (row + i);
+      rgba[o] = c[0]; rgba[o + 1] = c[1]; rgba[o + 2] = c[2]; rgba[o + 3] = alpha;
     }
-  return out;
+  };
+  const C = sliceOne(t, zr, g, k);
+  const parts = layerParts(C, g.nx);
+  const sFlags = run.issues.solidFlags[k], hFlags = run.issues.holeFlags[k];
+  for (let j = 0; j < g.ny; j++) {
+    for (let q = C.start[j]; q < C.start[j + 1]; q++)
+      paint(j, C.x0[q], C.x1[q], sFlags?.[parts.sl.label[q]] ? LAYER_COLORS.island : LAYER_COLORS.solid, 235);
+    const E = parts.E;
+    for (let q = E.start[j]; q < E.start[j + 1]; q++) {
+      const hl = parts.hl[q];
+      if (hl < 0 || !hFlags?.[hl]) continue;
+      paint(j, E.x0[q], E.x1[q], hFlags[hl] & 2 ? LAYER_COLORS.trap : LAYER_COLORS.cup, 150);
+    }
+  }
+  if (k > 0) {
+    const u = unsupportedSpans(C, parts.sl.label, sliceOne(t, zr, g, k - 1), run.reach / g.pitch);
+    for (let s = 0; s < u.row.length; s++) if (!sFlags?.[u.comp[s]]) paint(u.row[s], u.x0[s], u.x1[s], LAYER_COLORS.overhang, 245);
+  }
+  /** plate mm the picture covers (a whole number of analysis pixels per picture pixel) */
+  const size: [number, number] = [w * f * g.pitch, h * f * g.pitch];
+  return { rgba, w, h, size };
 }

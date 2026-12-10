@@ -63,24 +63,3 @@ export interface ResinSettings {
   /** analysis pixel pitch, mm; 0 = automatic (the printer's pitch, coarsened to fit memory) */
   pitch: number;
 }
-
-/**
- * The print as layer images. Each layer is a bitmap of `nx` × `ny` pixels at `pitch` mm, cropped to the
- * part's bounding box (`origin` is pixel (0, 0)'s corner in plate mm). A layer is a bitset, row-major,
- * `stride` 32-bit words per row; bit set = cured.
- */
-export interface LayerStack {
-  pitch: number;
-  layerHeight: number;
-  nx: number;
-  ny: number;
-  stride: number;
-  origin: [number, number];
-  /** z of layer 0's bottom, mm (0 on the plate) */
-  z0: number;
-  layers: Uint32Array[];
-  /** per-layer exposure and lift, when the stack came from a sliced file */
-  perLayer?: { exposure: number; liftDistance: number; liftSpeed: number }[];
-  /** where it came from */
-  source: 'model' | 'sliced';
-}
