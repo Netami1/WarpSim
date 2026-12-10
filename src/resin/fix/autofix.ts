@@ -63,6 +63,7 @@ function issueList(r: ResinRun) {
   for (const i of r.issues.islands) if (!i.minor) out.push({ kind: 'island', at: i.at, size: i.area, text: `island ${i.area.toFixed(1)} mm²` });
   for (const o of r.issues.overhangs) out.push({ kind: 'overhang', at: o.at, size: o.area, text: `overhang ${o.area.toFixed(1)} mm²` });
   for (const w of r.loads.weak) if (w.ratio >= AT_RISK) out.push({ kind: 'weak', at: w.at, size: w.ratio, text: `weak spot at ${Math.round(w.ratio * 100)}%` });
+  for (const p of r.loads.grip) if (p.ratio >= AT_RISK) out.push({ kind: 'grip', at: p.at, size: p.ratio, text: `plate grip at ${Math.round(p.ratio * 100)}%` });
   for (const c of r.issues.cups) out.push({ kind: 'cup', at: c.at, size: c.area, text: `suction cup ${c.area.toFixed(0)} mm²` });
   for (const t of r.issues.traps) out.push({ kind: 'trap', at: t.at, size: t.volume, text: `resin trap ${t.volume.toFixed(0)} mm³` });
   return out;
@@ -76,7 +77,8 @@ const sameIssue = (a: { kind: FixFor; at: At }, b: { kind: FixFor; at: At }) => 
   if (a.kind !== b.kind) return false;
   const dxy = Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1]), dz = Math.abs(a.at[2] - b.at[2]);
   // a weak spot's place is the centre of the piece pulled, which moves when supports are added under it
-  return a.kind === 'weak' ? dxy < 8 && dz < 3 : dxy < 3 && dz < 1.5;
+  // so does a body's grip (the centre of its bottom) when a raft is added
+  return a.kind === 'weak' ? dxy < 8 && dz < 3 : a.kind === 'grip' ? dxy < 30 : dxy < 3 && dz < 1.5;
 };
 
 /** How each issue of the first check fared in the last, and what is new. */
@@ -119,8 +121,8 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
       skipOf.set(key(r.for), { for: r.for, why: 'still there after two tries' });
       return false;
     });
-    plan.supports = fresh(plan.supports); plan.holes = fresh(plan.holes); plan.side = fresh(plan.side);
-    if (!plan.supports.length && !plan.holes.length && !plan.side.length) { for (const s of plan.skips) skipOf.set(key(s.for), s); break; }
+    plan.supports = fresh(plan.supports); plan.holes = fresh(plan.holes); plan.side = fresh(plan.side); plan.pads = fresh(plan.pads);
+    if (!plan.supports.length && !plan.holes.length && !plan.side.length && !plan.pads.length) { for (const s of plan.skips) skipOf.set(key(s.for), s); break; }
     step('finding where supports land', 0.25);
     const hits = await env.columns(g, geom, columnQueries(plan.supports, plan.holes));
     const built = buildFixes(g, plan, hits, fixes.length + 1, round);

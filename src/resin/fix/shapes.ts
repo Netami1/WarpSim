@@ -9,7 +9,9 @@ export type Vec3 = [number, number, number];
 export interface Cone { t: 'cone'; x: number; y: number; z0: number; z1: number; r0: number; r1: number }
 /** A cylinder of radius r from a to b, flat ends. */
 export interface Rod { t: 'rod'; a: Vec3; b: Vec3; r: number }
-export type Shape = Cone | Rod;
+/** A flat convex slab (a raft): polygon pts (x, y pairs, anticlockwise from above) from z0 to z1. */
+export interface Slab { t: 'slab'; pts: number[]; z0: number; z1: number }
+export type Shape = Cone | Rod | Slab;
 
 /** The shapes switched on, split by what they do. */
 export interface FixGeom { add: Shape[]; cut: Shape[] }
@@ -20,13 +22,14 @@ export const geomEmpty = (f: FixGeom | null | undefined) => !f || (f.add.length 
 /** The shapes moved by (dx, dy, dz). */
 export function moveGeom(f: FixGeom, dx: number, dy: number, dz: number): FixGeom {
   const mv = (s: Shape): Shape => s.t === 'cone' ? { ...s, x: s.x + dx, y: s.y + dy, z0: s.z0 + dz, z1: s.z1 + dz }
+    : s.t === 'slab' ? { ...s, pts: s.pts.map((v, i) => v + (i % 2 ? dy : dx)), z0: s.z0 + dz, z1: s.z1 + dz }
     : { ...s, a: [s.a[0] + dx, s.a[1] + dy, s.a[2] + dz], b: [s.b[0] + dx, s.b[1] + dy, s.b[2] + dz] };
   return { add: f.add.map(mv), cut: f.cut.map(mv) };
 }
 
 /** z extent of a shape, mm. */
 export function zSpan(s: Shape): [number, number] {
-  if (s.t === 'cone') return [s.z0, s.z1];
+  if (s.t === 'cone' || s.t === 'slab') return [s.z0, s.z1];
   const d = s.b.map((v, i) => v - s.a[i]), L = Math.hypot(d[0], d[1], d[2]) || 1, hz = s.r * Math.sqrt(Math.max(0, 1 - (d[2] / L) ** 2));
   return [Math.min(s.a[2], s.b[2]) - hz, Math.max(s.a[2], s.b[2]) + hz];
 }
@@ -97,6 +100,26 @@ function drawShape(s: Shape, z: number, F: Frame, out: Spans, atLeastOne: boolea
     }
     return;
   }
+  if (s.t === 'slab') {
+    if (z < s.z0 || z > s.z1) return;
+    const P = s.pts, n = P.length / 2;
+    let ylo = Infinity, yhi = -Infinity;
+    for (let i = 1; i < P.length; i += 2) { ylo = Math.min(ylo, P[i]); yhi = Math.max(yhi, P[i]); }
+    for (let j = jLo(ylo), j1 = jHi(yhi); j <= j1; j++) {
+      const y = oy + (j + 0.5) * py;
+      let lo = Infinity, hi = -Infinity;
+      for (let e = 0; e < n; e++) {
+        const ax = P[2 * e], ay = P[2 * e + 1], bx = P[(2 * e + 2) % P.length], by = P[(2 * e + 3) % P.length];
+        if ((ay <= y && y <= by) || (by <= y && y <= ay)) {
+          const x = Math.abs(by - ay) < 1e-12 ? Math.min(ax, bx) : ax + ((y - ay) * (bx - ax)) / (by - ay);
+          const x2 = Math.abs(by - ay) < 1e-12 ? Math.max(ax, bx) : x;
+          lo = Math.min(lo, x); hi = Math.max(hi, x2);
+        }
+      }
+      if (hi >= lo) out.push(j, iLo(lo), iHi(hi));
+    }
+    return;
+  }
   // rod: per pixel row, the x interval inside the infinite cylinder, cut by the two end planes
   const d = [s.b[0] - s.a[0], s.b[1] - s.a[1], s.b[2] - s.a[2]], L = Math.hypot(d[0], d[1], d[2]);
   if (L < 1e-9) return;
@@ -158,6 +181,19 @@ export function shapeTris(s: Shape, seg = 24): number[] {
   const out: number[] = [];
   const tri = (a: number[], b: number[], c: number[]) => out.push(...a, ...b, ...c);
   // a frame around the axis: centre points and radii at both ends
+  if (s.t === 'slab') {
+    const P = s.pts, n = P.length / 2;
+    let cx = 0, cy = 0;
+    for (let i = 0; i < n; i++) { cx += P[2 * i] / n; cy += P[2 * i + 1] / n; }
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, a = [P[2 * i], P[2 * i + 1]], b = [P[2 * j], P[2 * j + 1]];
+      tri([cx, cy, s.z0], [b[0], b[1], s.z0], [a[0], a[1], s.z0]);
+      tri([cx, cy, s.z1], [a[0], a[1], s.z1], [b[0], b[1], s.z1]);
+      tri([a[0], a[1], s.z0], [b[0], b[1], s.z0], [b[0], b[1], s.z1]);
+      tri([a[0], a[1], s.z0], [b[0], b[1], s.z1], [a[0], a[1], s.z1]);
+    }
+    return out;
+  }
   let c0: Vec3, c1: Vec3, r0: number, r1: number, u: Vec3, v: Vec3;
   if (s.t === 'cone') {
     c0 = [s.x, s.y, s.z0]; c1 = [s.x, s.y, s.z1]; r0 = s.r0; r1 = s.r1; u = [1, 0, 0]; v = [0, 1, 0];
@@ -204,6 +240,7 @@ export function shapesBox(list: Shape[]): [number, number, number, number, numbe
   };
   for (const s of list) {
     if (s.t === 'cone') { const r = Math.max(s.r0, s.r1); grow(s.x, s.y, s.z0, 0); grow(s.x, s.y, s.z1, 0); b[0] = Math.min(b[0], s.x - r); b[1] = Math.min(b[1], s.y - r); b[3] = Math.max(b[3], s.x + r); b[4] = Math.max(b[4], s.y + r); }
+    else if (s.t === 'slab') { for (let i = 0; i < s.pts.length; i += 2) { grow(s.pts[i], s.pts[i + 1], s.z0, 0); grow(s.pts[i], s.pts[i + 1], s.z1, 0); } }
     else { grow(...s.a, s.r); grow(...s.b, s.r); }
   }
   return b as [number, number, number, number, number, number];

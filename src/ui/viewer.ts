@@ -454,8 +454,11 @@ export class Viewer {
   }
 
   /** The parts, each its own mesh so it can be dragged. */
-  setObjects(objs: SceneObject[]) {
+  /** resin mode: parts drawn raised by their lift */
+  lifted = false;
+  setObjects(objs: SceneObject[], lifted = false) {
     this.objects = objs;
+    this.lifted = lifted;
     const keep = new Set(objs.map((o) => o.id));
     for (const [id, m] of this.objMeshes) if (!keep.has(id)) { this.objGroup.remove(m); this.disposeObj(m); this.objMeshes.delete(id); }
     for (const o of objs) {
@@ -472,7 +475,7 @@ export class Viewer {
         this.objGroup.add(m);
         this.objMeshes.set(o.id, m);
       }
-      m.position.set(o.x, o.y, 0);
+      m.position.set(o.x, o.y, this.lifted ? (o.lift ?? 0) : 0);
     }
     this.tintObjects();
     this.refresh();

@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 import { autoOrient } from '../io/orient';
+import { meshScores, orientCandidates, partScale, sliceScore } from '../resin/orient';
 import type { MeshData, WorkerRequest, WorkerResponse } from './types';
 import { WarpSession } from './warp';
 
@@ -24,6 +25,12 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
   const progress = (stage: string, fraction: number) => post({ id: req.id, type: 'progress', stage, fraction });
   try {
     if (req.type === 'orient') { post({ id: req.id, type: 'orient', result: autoOrient(req.mesh) }); return; }
+    if (req.type === 'resin-orient') {
+      if (req.step === 'candidates') post({ id: req.id, type: 'resin-orient', downs: orientCandidates(req.mesh), scale: partScale(req.mesh) });
+      else if (req.step === 'mesh') post({ id: req.id, type: 'resin-orient', mesh: meshScores(req.mesh, req.downs!, req.plate) });
+      else post({ id: req.id, type: 'resin-orient', slice: req.downs!.map((d) => sliceScore(req.mesh, d)) });
+      return;
+    }
     const s = sessionFor(req.mesh);
     if (req.type === 'simulate') {
       const result = s.run(req.settings, progress, true);

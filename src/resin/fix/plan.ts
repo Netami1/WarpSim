@@ -10,14 +10,16 @@
 // - a suction cup is an empty region closed toward the plate: a hole straight down through its floor, at the
 //   floor's roomiest point, lets resin in. Where the floor reaches the plate or is too thick to drill, the hole
 //   goes sideways through the thinnest wall at the bottom instead;
-// - a resin trap gets the same drain at its bottom and a vent straight up through its ceiling.
+// - a resin trap gets the same drain at its bottom and a vent straight up through its ceiling;
+// - a body whose bottom grips the plate too weakly for its worst layer (a part raised on supports stands on a few
+//   small feet) gets a thin raft: the convex outline of its feet, grown until the grip holds the pull.
 // Supports go straight down to whatever is under them (or the plate); where they land is found by probing the
 // layers (fix/columns.ts), so planning happens in two steps: requests, then fixes once the probe is back.
 import { complement, labelRuns, layerParts, overhangSpans, runsOp, type Grid, type LayerFacts, type Runs } from '../layerscan';
 import type { ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import type { At } from '../issues';
-import { AT_RISK } from '../peel';
+import { AT_RISK, PLATE_GRIP } from '../peel';
 import { solidAt, packQueries, type ColumnHits } from './columns';
 import type { Shape } from './shapes';
 
@@ -42,12 +44,16 @@ export const MAX_SIDE_WALL = 6;
 export const TARGET_RATIO = 0.6;
 /** At most this many tips added for one weak spot in one round. */
 const MAX_WEAK_TIPS = 40;
+/** Raft: thickness, least margin around the feet, and widest margin worth adding, mm. */
+export const RAFT_H = 0.5;
+const RAFT_MARGIN = 1;
+const RAFT_MAX_MARGIN = 15;
 
-export type FixFor = 'island' | 'overhang' | 'weak' | 'cup' | 'trap';
+export type FixFor = 'island' | 'overhang' | 'weak' | 'grip' | 'cup' | 'trap';
 export interface Fix {
   id: number;
   op: 'add' | 'cut';
-  what: 'support' | 'vent' | 'drain';
+  what: 'support' | 'raft' | 'vent' | 'drain';
   shapes: Shape[];
   /** the issue it answers: kind, where, and its layer */
   for: { kind: FixFor; at: At; layer: number };
@@ -70,7 +76,6 @@ export interface PlanIn {
   tries: (kind: FixFor, at: At) => number;
 }
 
-const layerOfZ = (g: Grid, z: number) => Math.max(0, Math.min(g.nLayers - 1, Math.round((z - g.z0) / g.layerHeight - 0.5)));
 const xOf = (g: Grid, i: number) => g.origin[0] + (i + 0.5) * g.pitch;
 const yOf = (g: Grid, j: number) => g.origin[1] + (j + 0.5) * g.pitch;
 
@@ -80,7 +85,8 @@ export function layersNeeded(p: PlanIn): Set<number> {
   const both = (k: number) => { ks.add(k); if (k > 0) ks.add(k - 1); };
   for (const i of run.issues.islands) if (!i.minor) for (let o = 0; o < i.seeds.length; o += 2) both(i.seeds[o]);
   for (const ov of run.issues.overhangs) for (let o = 0; o < ov.members.length; o += 2) both(ov.members[o]);
-  for (const w of weakToFix(run)) { const k = layerOfZ(g, w.at[2]); for (let q = k; q < Math.min(g.nLayers, k + WEAK_SPAN); q++) both(q); }
+  for (const w of weakToFix(run)) for (const k of weakLayers(w, g)) both(k);
+  if (run.loads.grip.some((p) => p.ratio >= AT_RISK)) ks.add(0);
   const side = (k: number) => k + Math.ceil((HOLE_D / 2 + 0.15) / g.layerHeight);
   for (const c of run.issues.cups) for (let o = 0; o < c.seeds.length; o += 2) { both(c.seeds[o]); ks.add(Math.min(g.nLayers - 1, side(c.seeds[o]))); }
   for (const t of run.issues.traps) {
@@ -90,8 +96,26 @@ export function layersNeeded(p: PlanIn): Set<number> {
   return ks;
 }
 
-/** Layers above a weak piece's bottom searched for downward faces to put tips under. */
-const WEAK_SPAN = 24;
+/** Most layers of a pulled piece searched for downward faces to put tips under (spread evenly over its height). */
+const WEAK_SAMPLES = 80;
+/** The layers of a weak spot's pulled piece searched for downward faces: from just above its neck up to its worst layer. */
+function weakLayers(w: { neckLayer: number; peak: number }, g: Grid): number[] {
+  const k0 = Math.max(1, Math.min(g.nLayers - 1, w.neckLayer + 1)), k1 = Math.max(k0, Math.min(g.nLayers - 1, w.peak));
+  const step = Math.max(1, Math.ceil((k1 - k0 + 1) / WEAK_SAMPLES)), out: number[] = [];
+  for (let k = k0; k <= k1; k += step) out.push(k);
+  return out;
+}
+/** The solid component of a layer whose centre is nearest plate point `at`, or -1. */
+function nearestSolid(F: LayerFacts, g: Grid, at: At): number {
+  const cx = (at[0] - g.origin[0]) / g.pitch, cy = (at[1] - g.origin[1]) / g.pitch;
+  let pc = -1, pd = Infinity;
+  for (let c = 0; c < F.solid.n; c++) {
+    if (!F.solid.area[c]) continue;
+    const d = Math.hypot(F.solid.sx[c] / F.solid.area[c] - cx, F.solid.sy[c] / F.solid.area[c] - cy);
+    if (d < pd) { pd = d; pc = c; }
+  }
+  return pc;
+}
 export const weakToFix = (run: ResinRun) => run.loads.weak.filter((w) => w.ratio >= AT_RISK);
 
 // ------------------------------------------------------------------ pixel sets
@@ -377,6 +401,7 @@ function sideHole(R: Runs, cav: SpanSet, g: Grid, k: number, d: number, zc: numb
 export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
   const { run, facts, g, s } = p, reachMm = run.reach;
   const supports: SupportReq[] = [], holes: HoleReq[] = [], side: { shape: Shape; what: 'vent' | 'drain'; for: Fix['for'] }[] = [], skips: Skip[] = [];
+  const pads: { shape: Shape; for: Fix['for'] }[] = [];
   const layer = (k: number) => {
     const R = layers.get(k);
     if (!R) throw new Error(`auto-fix: layer ${k} was not fetched`);
@@ -414,37 +439,46 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
     const f: Fix['for'] = { kind: 'weak', at: w.at, layer: w.peak };
     const need = w.force / (S * TARGET_RATIO) - w.neckArea * Math.max(1, w.count);
     const n = Math.max(1, Math.min(MAX_WEAK_TIPS, Math.ceil(need / aTip)));
-    const kp = layerOfZ(g, w.at[2]);
-    // the piece at kp nearest the pull's centre, and its box grown by 1 mm: downward faces there, up to WEAK_SPAN layers up
-    const F = facts[kp], cx = (w.at[0] - g.origin[0]) / g.pitch, cy = (w.at[1] - g.origin[1]) / g.pitch;
-    let pc = -1, pd = Infinity;
-    for (let c = 0; c < F.solid.n; c++) {
-      if (!F.solid.area[c]) continue;
-      const d = Math.hypot(F.solid.sx[c] / F.solid.area[c] - cx, F.solid.sy[c] / F.solid.area[c] - cy);
-      if (d < pd) { pd = d; pc = c; }
-    }
+    const ks = weakLayers(w, g);
+    // the piece being pulled: from the layer above its neck (the component nearest the neck) up, linked layer to layer
+    const kn = ks[0];
+    if (kn === undefined) { skips.push({ for: f, why: 'could not find the piece being pulled' }); continue; }
+    const pc = nearestSolid(facts[kn], g, w.neckAt);
     if (pc < 0) { skips.push({ for: f, why: 'could not find the piece being pulled' }); continue; }
-    const m = Math.round(1 / g.pitch), b = F.solid.box;
-    const bx0 = b[4 * pc] - m, by0 = b[4 * pc + 1] - m, bx1 = b[4 * pc + 2] + m, by1 = b[4 * pc + 3] + m;
-    const down = spanSet(), downK: number[] = [];
-    for (let k = Math.max(1, kp); k < Math.min(g.nLayers, kp + WEAK_SPAN); k++) {
-      if (!layers.has(k) || !layers.has(k - 1)) continue;
-      const C = layer(k), B = layer(k - 1), E = complement(B, g.nx);
-      // C less B: pixels with nothing directly under them, inside the box
-      for (let j = Math.max(0, by0); j <= Math.min(g.ny - 1, by1); j++)
-        for (let q = C.start[j]; q < C.start[j + 1]; q++)
-          for (let e = E.start[j]; e < E.start[j + 1]; e++) {
-            const a = Math.max(C.x0[q], E.x0[e], bx0), z = Math.min(C.x1[q], E.x1[e], bx1);
-            if (a <= z) { down.row.push(j); down.x0.push(a); down.x1.push(z); downK.push(k); }
+    const piece = new Map<number, Set<number>>([[kn, new Set([pc])]]);
+    for (let k = kn + 1, cur = piece.get(kn)!; k <= ks[ks.length - 1]; k++) {
+      const L = facts[k].solidLinks, next = new Set<number>();
+      for (let o = 0; o < L.length; o += 3) if (cur.has(L[o + 1])) next.add(L[o]);
+      if (!next.size) break;
+      piece.set(k, next); cur = next;
+    }
+    // its downward faces (pixels with nothing directly under them) on the sampled layers, lowest first, until there
+    // is room for the tips SUPPORT_GAP apart: short supports, near where the pull goes down
+    const down = spanSet(), downK: number[] = [], cells = new Set<number>(), cpx = SUPPORT_GAP / g.pitch;
+    for (const k of ks) {
+      const own = piece.get(k);
+      if (!own || k < 1 || !layers.has(k) || !layers.has(k - 1)) continue;
+      const C = layer(k), lab = labels(k), E = complement(layer(k - 1), g.nx);
+      for (let j = 0; j < g.ny; j++)
+        for (let q = C.start[j], e = E.start[j]; q < C.start[j + 1]; q++) {
+          if (!own.has(lab[q])) continue;
+          while (e < E.start[j + 1] && E.x1[e] < C.x0[q]) e++;
+          for (let e2 = e; e2 < E.start[j + 1] && E.x0[e2] <= C.x1[q]; e2++) {
+            const a = Math.max(C.x0[q], E.x0[e2]), z = Math.min(C.x1[q], E.x1[e2]);
+            if (a <= z) {
+              down.row.push(j); down.x0.push(a); down.x1.push(z); downK.push(k);
+              for (let x = a; x <= z; x += Math.max(1, Math.floor(cpx / 2))) cells.add(Math.floor(j / cpx) * 1e6 + Math.floor(x / cpx));
+            }
           }
-      if (down.row.length > 4000) break;
+        }
+      if (cells.size >= 2 * n || down.row.length > 20000) break;
     }
     if (!down.row.length) { skips.push({ for: f, why: 'the piece being pulled has no downward face to put a support under' }); continue; }
     // points spread over those faces; each support starts at the layer its point came from
     const pts = spreadPoints(down, g, n, SHAFT_D);
     for (const [x, y] of pts) {
       const i = Math.floor((x - g.origin[0]) / g.pitch), j = Math.floor((y - g.origin[1]) / g.pitch);
-      let k = kp;
+      let k = downK[0];
       for (let s2 = 0; s2 < down.row.length; s2++) if (down.row[s2] === j && down.x0[s2] <= i && i <= down.x1[s2]) { k = downK[s2]; break; }
       supports.push({ x, y, k, d: WEAK_TIP_D, for: f });
     }
@@ -480,7 +514,22 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
       if (c && 2 * c.r * 0.8 >= HOLE_MIN_D) { holes.push({ x: c.x, y: c.y, k, up: true, d: Math.min(HOLE_D, 2 * c.r * 0.8), for: { kind: 'trap', at: t.at, layer: t.start }, what: 'vent' }); break; }
     }
   }
-  return { supports, holes, side, skips };
+  // plate grip: a raft under the body's feet, big enough that the grip holds its worst layer
+  for (const p of run.loads.grip) {
+    if (p.ratio < AT_RISK) continue;
+    const f: Fix['for'] = { kind: 'grip', at: p.at, layer: p.layer };
+    const need = p.force / (PLATE_GRIP * TARGET_RATIO), own = new Set(p.comps), C = layer(0), lab = labels(0), pts: number[] = [];
+    for (let j = 0; j < g.ny; j++)
+      for (let q = C.start[j]; q < C.start[j + 1]; q++)
+        if (own.has(lab[q])) for (const i of [C.x0[q], C.x1[q]]) for (const dy of [0, 1]) pts.push(g.origin[0] + (i + (i === C.x1[q] ? 1 : 0)) * g.pitch, g.origin[1] + (j + dy) * g.pitch);
+    const hull0 = convexHull(pts);
+    if (hull0.length < 6) { skips.push({ for: f, why: 'could not find where the part meets the plate' }); continue; }
+    let m = RAFT_MARGIN;
+    while (m <= RAFT_MAX_MARGIN && polyArea(grownHull(hull0, m)) < need) m += 0.5;
+    if (m > RAFT_MAX_MARGIN) { skips.push({ for: f, why: `it would need a raft over ${mm2(need)} mm²: lift slower, or print it on the plate` }); continue; }
+    pads.push({ shape: { t: 'slab', pts: grownHull(hull0, m), z0: 0, z1: RAFT_H }, for: f });
+  }
+  return { supports, holes, side, pads, skips };
 }
 
 /** Step 2: the column probe for the requests (support footprints below, holes' floors and ceilings). */
@@ -544,5 +593,32 @@ export function buildFixes(g: Grid, plan: ReturnType<typeof planRequests>, hits:
     fixes.push({ id: nextId++, op: 'cut', what: r.what, shapes: [{ t: 'rod', a: [r.x, r.y, Math.min(zFrom, zTo)], b: [r.x, r.y, Math.max(zFrom, zTo)], r: r.d / 2 }], for: r.for, round, on: true });
   });
   for (const sd of plan.side) fixes.push({ id: nextId++, op: 'cut', what: sd.what, shapes: [sd.shape], for: sd.for, round, on: true });
+  for (const pd of plan.pads) fixes.push({ id: nextId++, op: 'add', what: 'raft', shapes: [pd.shape], for: pd.for, round, on: true });
   return { fixes, skips };
+}
+
+const mm2 = (a: number) => Math.round(a).toLocaleString('en-US');
+/** Convex hull of points (x, y pairs), anticlockwise, as x, y pairs. */
+export function convexHull(pts: number[]): number[] {
+  const P: [number, number][] = [];
+  for (let i = 0; i < pts.length; i += 2) P.push([pts[i], pts[i + 1]]);
+  P.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (P.length < 3) return P.flat();
+  const cr = (o: number[], a: number[], b: number[]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo: [number, number][] = [], hi: [number, number][] = [];
+  for (const p of P) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+  for (let i = P.length - 1; i >= 0; i--) { const p = P[i]; while (hi.length >= 2 && cr(hi[hi.length - 2], hi[hi.length - 1], p) <= 0) hi.pop(); hi.push(p); }
+  return [...lo.slice(0, -1), ...hi.slice(0, -1)].flat();
+}
+/** Area of a polygon (x, y pairs). */
+export function polyArea(P: number[]): number {
+  let a = 0;
+  for (let i = 0; i < P.length; i += 2) { const j = (i + 2) % P.length; a += P[i] * P[j + 1] - P[j] * P[i + 1]; }
+  return Math.abs(a) / 2;
+}
+/** A convex hull grown by m all round (its corners rounded with 8 points each). */
+function grownHull(H: number[], m: number): number[] {
+  const pts: number[] = [];
+  for (let i = 0; i < H.length; i += 2) for (let q = 0; q < 8; q++) pts.push(H[i] + m * Math.cos((q * Math.PI) / 4), H[i + 1] + m * Math.sin((q * Math.PI) / 4));
+  return convexHull(pts);
 }

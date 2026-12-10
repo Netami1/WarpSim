@@ -46,7 +46,8 @@ export function gridFor(t: Tris, pitch: number, layerHeight: number): Grid {
       for (let a = 0; a < 3; a++) { const v = t.P[o + a]; if (v < lo[a]) lo[a] = v; if (v > hi[a]) hi[a] = v; }
     }
   if (!(hi[0] >= lo[0])) return { pitch, nx: 1, ny: 1, origin: [0, 0], z0: 0, layerHeight, nLayers: 0 };
-  const z0 = Math.max(0, lo[2]);
+  // layers count from the plate, also under a part raised off it (its supports start there)
+  const z0 = lo[2] >= 0 ? 0 : lo[2];
   return {
     pitch, layerHeight, z0,
     nx: Math.ceil((hi[0] - lo[0]) / pitch) + 4,

@@ -24,6 +24,7 @@ import { columnsWith, layersWith, scanFileInWorkers, scanInWorkers, scanWith, ty
 import { autoFix, fixableCount, geomOf, recheck, type AutoFix, type FixEnv } from './resin/fix/autofix';
 import { fixLayer, fixedSource, moveGeom, shapesTris } from './resin/fix/shapes';
 import { saveFixed } from './resin/fix/export';
+import { DEFAULT_LIFT, pickResinOrient, shortlist, type MeshScore, type ResinOrientResult, type SliceScore } from './resin/orient';
 import { fixTabHtml, fixTileHtml } from './resin/fixpanel';
 import { gapLayers } from './resin/cure';
 import { curlSimResult, type CurlResult } from './resin/curl';
@@ -1021,7 +1022,7 @@ function sceneChanged(reframe = false) {
   stopCurl();
   if (!st.objects.some((o) => o.id === st.selId)) { st.selId = null; selectOnPlate(); }
   viewer.select(st.selId);
-  st.mesh = plateMesh(st.objects, st.plateSel, layout());
+  st.mesh = plateMesh(st.objects, st.plateSel, layout(), st.mode === 'resin');
   st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
   st.resinRun = null; st.resinFile = null; st.resinFacts = null;
   dropFix();
@@ -1031,7 +1032,7 @@ function sceneChanged(reframe = false) {
   renderOptBanner();
   viewer.mode = 'model';
   viewer.setResult(null);
-  viewer.setObjects(st.objects);
+  viewer.setObjects(st.objects, st.mode === 'resin');
   if (reframe) viewer.frameSelected();
   renderSidebar();
   renderViewControls();
@@ -1078,10 +1079,61 @@ function describeOrient(r: OrientResult, turned: boolean) {
   const how = `rests on ${mm2(b.contact)} mm², ${b.overhang < 1 ? 'next to no overhang to support' : `${mm2(b.overhang)} mm² of overhang to support`}, ${b.height.toFixed(1)} mm tall`;
   return `${turned ? 'Auto-oriented' : 'Already in the best orientation found'}: ${how}.${b.stable ? '' : ' No steady way to stand it was found.'}`;
 }
+const deg = (x: number) => `${Math.round(x)}°`;
+function describeResinOrient(r: ResinOrientResult, turned: boolean, lift: number) {
+  const b = r.best, c = r.current, bits: string[] = [];
+  bits.push(b.flatDown < 1 ? 'no face lies flat against the film' : `${mm2(b.flatDown)} mm² still lies flat against the film`);
+  bits.push(b.support < 1 ? 'no face flatter than the resin builds on its own' : `${mm2(b.support)} mm² of downward face to support`);
+  if (b.peak !== undefined) bits.push(`largest layer ${mm2(b.peak)} mm²${turned && c.peak !== undefined ? ` (was ${mm2(c.peak)})` : ''}`);
+  if (b.cup) bits.push(`a ${mm2(b.cup)} mm² suction cup no turn avoids (Auto-fix vents it)`);
+  const raised = lift > 0 ? ` Raised ${lift} mm off the plate: press Simulate, then Auto-fix to add the supports.` : '';
+  return `${turned ? `Turned ${deg(b.tilt)} for resin` : 'Already in the best resin orientation found'}: ${bits.join(', ')}; ${b.height.toFixed(1)} mm tall.${raised}`;
+}
+/** Resin auto-orient: candidates and their mesh scores, then the best few sliced and checked, over the worker pool. */
+async function resinOrientParts(objs: SceneObject[]) {
+  setFaceMode(false);
+  st.busy = true;
+  showProgress('Auto-orienting for resin', 0, false);
+  const lift = liftDefault, build = st.resin.printer.build;
+  try {
+    let turnedN = 0, last: { r: ResinOrientResult; turned: boolean } | null = null;
+    for (let n = 0; n < objs.length; n++) {
+      const o = objs[n], mesh = o.mesh, prog = (f: number) => showProgress('Auto-orienting for resin', (n + f) / objs.length, false);
+      const c = await poolCall({ type: 'resin-orient', mesh, step: 'candidates' });
+      if (c.type !== 'resin-orient') continue;
+      const downs = c.downs!, per = Math.ceil(downs.length / POOL_SIZE);
+      prog(0.15);
+      const parts = await Promise.all(Array.from({ length: Math.ceil(downs.length / per) }, (_, q) =>
+        poolCall({ type: 'resin-orient', mesh, step: 'mesh', downs: downs.slice(q * per, (q + 1) * per), plate: [build[0], build[1]] })));
+      const ms: MeshScore[] = parts.flatMap((p) => (p.type === 'resin-orient' ? p.mesh! : []));
+      prog(0.4);
+      const scale = { ...c.scale!, build, lift };
+      const list = shortlist(scale, ms);
+      let done = 0;
+      const sl = await Promise.all(list.map((i) => poolCall({ type: 'resin-orient', mesh, step: 'slice', downs: [ms[i].down] })
+        .then((m) => { prog(0.4 + (0.6 * ++done) / list.length); return m; })));
+      const sliced = new Map<number, SliceScore>();
+      list.forEach((i, q) => { const m = sl[q]; if (m.type === 'resin-orient') sliced.set(i, m.slice![0]); });
+      const r = pickResinOrient(scale, ms, sliced, 0);
+      const turned = !isIdentity(r.rot);
+      if (turned) { orientObject(o, mul3(r.rot, o.rot), layout()); turnedN++; }
+      o.lift = lift;
+      last = { r, turned };
+    }
+    st.orientMsg = objs.length === 1 && last ? describeResinOrient(last.r, last.turned, lift) : `Auto-oriented the plate for resin: ${turnedN} of ${objs.length} parts turned, all raised ${lift} mm. Press Simulate, then Auto-fix to add the supports.`;
+  } catch (e) {
+    if ((e as Error).message !== 'Cancelled') alert(`Auto-orient failed: ${(e as Error).message}`);
+  } finally {
+    poolStop();
+    st.busy = false;
+    sceneChanged();
+  }
+}
 /** Auto-orient, in the worker (a big mesh takes a second or so). */
 async function autoOrientParts(objs: SceneObject[]) {
   objs = objs.filter((o) => o.id !== st.sliced?.objId);
   if (st.busy || !objs.length) return;
+  if (st.mode === 'resin') return resinOrientParts(objs);
   setFaceMode(false);
   st.busy = true;
   showProgress('Auto-orienting', objs.length > 1 ? 0 : null, false);
@@ -1105,6 +1157,8 @@ async function autoOrientParts(objs: SceneObject[]) {
   }
 }
 let freeAngle = 45;
+/** resin mode: how far auto-orient raises parts off the plate, mm */
+let liftDefault = DEFAULT_LIFT;
 function orientHtml() {
   const o = selectedPart();
   if (!o) return '';
@@ -1119,10 +1173,12 @@ function orientHtml() {
     <div class="orient-row tight"><span class="muted">Turn</span><input id="or-angle" type="number" step="any" value="${freeAngle}" style="width:64px"><span class="muted">° about</span>${['x', 'y', 'z'].map((a) => `<button class="sm" data-free="${a}">${a.toUpperCase()}</button>`).join('')}</div>
     <div class="file-row">
       <button id="or-face" class="${st.faceMode ? 'active' : ''}" title="Click a face of the part in the view to put it down on the bed">${st.faceMode ? 'Click a face…' : 'Lay on face'}</button>
-      <button id="or-auto" title="Pick the orientation that prints best: a large flat bottom, little overhang to support, low and steady">Auto-orient</button>
+      <button id="or-auto" title="${st.mode === 'resin' ? `Turn the part for resin printing, raised ${liftDefault} mm off the plate on supports: no large face flat against the film, few faces and points to support, small layers that grow gradually, no suction cups or traps. Not for a model that already has its supports.` : 'Pick the orientation that prints best: a large flat bottom, little overhang to support, low and steady'}">Auto-orient</button>
       ${onPlate.length > 1 ? '<button id="or-auto-all" title="Auto-orient every part on this plate">Whole plate</button>' : ''}
       <button id="or-reset" class="link" ${turned ? '' : 'disabled'} title="Back to the file's orientation">Reset</button>
     </div>
+    ${st.mode === 'resin' ? `<div class="orient-row tight"><span class="muted">Raise off the plate</span><input id="or-lift" type="number" min="0" max="50" step="0.5" value="${o.lift ?? 0}" style="width:64px"><span class="muted">mm</span></div>
+    <div class="note">Resin parts usually print raised on supports, ${DEFAULT_LIFT} mm or so: the first layers are over-exposed to grip the plate, so they spread and are hard to get off. 0 puts the part on the plate.${(o.lift ?? 0) > 0 ? ' A raised part needs supports: after Simulate, Auto-fix adds them.' : ''}</div>` : ''}
     ${st.faceMode ? '<div class="note">Click a flat face of a part in the view to put it face down on the bed. Esc cancels.</div>' : ''}
     ${st.orientMsg ? `<div class="note">${st.orientMsg}</div>` : ''}
   </div>`;
@@ -1145,6 +1201,15 @@ function wireOrient(host: HTMLElement) {
     };
   });
   host.querySelector<HTMLButtonElement>('#or-face')!.onclick = () => { if (!st.busy) setFaceMode(!st.faceMode); };
+  const lift = host.querySelector<HTMLInputElement>('#or-lift');
+  if (lift) lift.onchange = () => {
+    const v = parseFloat(lift.value);
+    if (st.busy || !Number.isFinite(v) || v < 0 || v > 50) { lift.value = String(o.lift ?? 0); return; }
+    o.lift = v;
+    if (v > 0) liftDefault = v;
+    st.orientMsg = '';
+    sceneChanged();
+  };
   host.querySelector<HTMLButtonElement>('#or-auto')!.onclick = () => autoOrientParts([o]);
   const all = host.querySelector<HTMLButtonElement>('#or-auto-all');
   if (all) all.onclick = () => { const L = layout(); autoOrientParts(st.objects.filter((q) => placement(q, L).plate === st.plateSel)); };

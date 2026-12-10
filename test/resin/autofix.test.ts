@@ -124,3 +124,18 @@ describe('auto-fix', () => {
     expect(count(again.after).islands).toBe(1);
   }, 60_000);
 });
+
+describe('plate grip', () => {
+  it('lays a raft under a wide plate standing on four thin legs, and the grip then holds', async () => {
+    // a 40 × 40 × 2 mm plate on 0.8 mm legs at its corners, 3 mm up: 2.6 mm² on the plate against 1,600 mm² peeled
+    const legs: Box[] = [[1, 1], [38.2, 1], [1, 38.2], [38.2, 38.2]].map(([x, y]) => [x, y, 0, x + 0.8, y + 0.8, 3.05] as Box);
+    const { before, r } = await fix([[0, 0, 3, 40, 40, 5], ...legs]);
+    expect(before.loads.grip[0].ratio).toBeGreaterThan(1);
+    const raft = r.fixes.filter((f) => f.what === 'raft');
+    expect(raft.length).toBe(1);
+    expect(raft[0].shapes[0].t).toBe('slab');
+    expect(r.after.loads.grip[0].ratio).toBeLessThan(0.75);
+    expect(r.outcomes.find((o) => o.kind === 'grip')?.state).toBe('fixed');
+  });
+});
+

@@ -112,5 +112,11 @@ describe('saving the fixed part', () => {
     const open = parseSTL(stl({ positions: box.positions, indices: box.indices.slice(0, box.indices.length - 3) }));
     const r2 = await fixedStl(open, geom);
     expect(r2.note).toMatch(/not a closed solid/);
+    // a raft slab joined under the part, with a hole cut so the boolean path runs
+    const r3 = await fixedStl(mesh, { add: [{ t: 'slab', pts: [-3, -3, 13, -3, 13, 13, -3, 13], z0: -0.5, z1: 0.2 }], cut: geom.cut });
+    const b3 = parseSTL(r3.stl), P3: Tris = { P: b3.positions, I: b3.indices }, zr3 = zRanges(P3);
+    const g3: Grid = { pitch: 0.1, nx: 200, ny: 200, origin: [-5, -5], z0: -0.5, layerHeight: 0.1, nLayers: 8 };
+    let a3 = 0; const R3 = sliceOne(P3, zr3, g3, 2); for (let q = 0; q < R3.x0.length; q++) a3 += R3.x1[q] - R3.x0[q] + 1;
+    expect(a3 * 0.01).toBeCloseTo(256 - Math.PI, 0);
   });
 });

@@ -7,7 +7,7 @@ import type { MeshData } from '../../sim/types';
 import { entryBytes, pngRows, zipEntries, type ScreenMap, type SlicedFile } from '../formats/sliced';
 import type { Runs } from '../layerscan';
 import type { LayerInput } from '../run';
-import { fixPixels, shapesTris, type Cone, type FixGeom, type Frame, type Rod } from './shapes';
+import { fixPixels, shapeTris, shapesTris, type Cone, type FixGeom, type Frame, type Rod, type Shape } from './shapes';
 
 export interface Saved { blob: Blob; name: string; note?: string }
 
@@ -87,7 +87,7 @@ export async function fixedStl(mesh: MeshData, geom: FixGeom): Promise<{ stl: Ui
       return { stl: stlBytes(cat(P, adds)), note: `The model is not a closed solid, so the ${geom.cut.length} hole${geom.cut.length === 1 ? '' : 's'} could not be cut into it: the saved file has the supports only. Drill them in your slicer:\n${holeList(geom.cut as Rod[])}` };
     }
     // holes are cut after the supports are joined, as in the check (a support across a drain does not plug it)
-    const sup = geom.add.map((c) => keep(coneManifold(M, c as Cone)));
+    const sup = geom.add.map((c) => keep(addManifold(M, c)));
     if (sup.length) part = keep(M.Manifold.union([part, ...sup]));
     const holes = geom.cut.map((r) => keep(rodManifold(M, r as Rod)));
     part = keep(part.subtract(keep(M.Manifold.union(holes))));
@@ -100,6 +100,11 @@ export async function fixedStl(mesh: MeshData, geom: FixGeom): Promise<{ stl: Ui
   }
 }
 
+function addManifold(M: Top, s: Shape) {
+  if (s.t !== 'slab') return coneManifold(M, s as Cone);
+  const T = Float32Array.from(shapeTris(s)), n = T.length / 3;
+  return new M.Manifold(new M.Mesh({ numProp: 3, vertProperties: T, triVerts: Uint32Array.from({ length: n }, (_, i) => i) }).merge());
+}
 function coneManifold(M: Top, c: Cone) {
   return M.Manifold.cylinder(c.z1 - c.z0, Math.max(c.r0, 1e-3), Math.max(c.r1, 1e-3), 16).translate(c.x, c.y, c.z0);
 }

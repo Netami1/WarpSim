@@ -63,6 +63,9 @@ export interface PlateGrip {
   force: number;
   capacity: number;
   area: number;
+  /** the centre of its bottom, and its pieces on the first layer */
+  at: At;
+  comps: number[];
 }
 
 export interface ResinLoads {
@@ -255,8 +258,15 @@ export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: 
     const L = facts[k].solidLinks;
     for (let o = 0; o < L.length; o += 3) body.union(base[k] + L[o], base[k - 1] + L[o + 1]);
   }
-  const bottom = new Map<number, number>();
-  if (n) for (let c = 0; c < facts[0].solid.n; c++) { const r = body.find(c); bottom.set(r, (bottom.get(r) ?? 0) + facts[0].solid.area[c] * px2); }
+  const bottom = new Map<number, number>(), comps = new Map<number, number[]>(), sxy = new Map<number, [number, number, number]>();
+  if (n) for (let c = 0; c < facts[0].solid.n; c++) {
+    const r = body.find(c), f = facts[0].solid;
+    bottom.set(r, (bottom.get(r) ?? 0) + f.area[c] * px2);
+    (comps.get(r) ?? comps.set(r, []).get(r)!).push(c);
+    const m = sxy.get(r) ?? [0, 0, 0];
+    sxy.set(r, [m[0] + f.sx[c], m[1] + f.sy[c], m[2] + f.area[c]]);
+  }
+  const bottomAt = (r: number): At => { const m = sxy.get(r)!; return [g.origin[0] + (m[0] / Math.max(1, m[2])) * g.pitch, g.origin[1] + (m[1] / Math.max(1, m[2])) * g.pitch, g.z0 + 0.5 * g.layerHeight]; };
   const gripOf = new Map<number, PlateGrip>();
   for (let k = 0; k < n; k++) {
     const sums = new Map<number, number>();
@@ -267,7 +277,7 @@ export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: 
     for (const [r, F] of sums) {
       const A = bottom.get(r)!, cap = PLATE_GRIP * A;
       const cur = gripOf.get(r);
-      if (!cur || F / cap > cur.ratio) gripOf.set(r, { ratio: F / cap, layer: k, force: F, capacity: cap, area: A });
+      if (!cur || F / cap > cur.ratio) gripOf.set(r, { ratio: F / cap, layer: k, force: F, capacity: cap, area: A, at: cur?.at ?? bottomAt(r), comps: comps.get(r)! });
     }
   }
   const grip = [...gripOf.values()].sort((a, b) => b.ratio - a.ratio);
