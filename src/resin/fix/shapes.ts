@@ -1,7 +1,8 @@
 // The solids an auto-fix adds or cuts away: upright cones (support shafts, foot pads), rods in any direction (a
 // support's tilted tip, tapering; drilled holes), balls (a tip's contact and the joint where a tip bends off its
-// shaft) and slabs (a raft). Each is drawn into a layer the way the slicer would: the pixels whose centre lies
+// shaft) and slabs (a raft, or a suction cup filled in). Each is drawn into a layer the way the slicer would: the pixels whose centre lies
 // inside it at the layer's slicing plane. The same shapes give triangles for the view and for the saved model.
+import { ShapeUtils, Vector2 } from 'three';
 import { layerZ, runsOp, type Grid, type Runs } from '../layerscan';
 
 export type Vec3 = [number, number, number];
@@ -12,7 +13,7 @@ export interface Cone { t: 'cone'; x: number; y: number; z0: number; z1: number;
 export interface Rod { t: 'rod'; a: Vec3; b: Vec3; r: number; r1?: number }
 /** A sphere of radius r about c. */
 export interface Ball { t: 'ball'; c: Vec3; r: number }
-/** A flat convex slab (a raft): polygon pts (x, y pairs, anticlockwise from above) from z0 to z1. */
+/** A flat slab: a simple polygon pts (x, y pairs, either way round; convex for a raft, any outline for a filled cup) from z0 to z1. */
 export interface Slab { t: 'slab'; pts: number[]; z0: number; z1: number }
 export type Shape = Cone | Rod | Slab | Ball;
 
@@ -119,21 +120,19 @@ function drawShape(s: Shape, z: number, F: Frame, out: Spans, atLeastOne: boolea
   }
   if (s.t === 'slab') {
     if (z < s.z0 || z > s.z1) return;
-    const P = s.pts, n = P.length / 2;
+    // even-odd crossings of the row's centre line (each edge counted on [lower y, upper y), so a vertex on the line counts once)
+    const P = s.pts, n = P.length / 2, xs: number[] = [];
     let ylo = Infinity, yhi = -Infinity;
     for (let i = 1; i < P.length; i += 2) { ylo = Math.min(ylo, P[i]); yhi = Math.max(yhi, P[i]); }
     for (let j = jLo(ylo), j1 = jHi(yhi); j <= j1; j++) {
       const y = oy + (j + 0.5) * py;
-      let lo = Infinity, hi = -Infinity;
+      xs.length = 0;
       for (let e = 0; e < n; e++) {
         const ax = P[2 * e], ay = P[2 * e + 1], bx = P[(2 * e + 2) % P.length], by = P[(2 * e + 3) % P.length];
-        if ((ay <= y && y <= by) || (by <= y && y <= ay)) {
-          const x = Math.abs(by - ay) < 1e-12 ? Math.min(ax, bx) : ax + ((y - ay) * (bx - ax)) / (by - ay);
-          const x2 = Math.abs(by - ay) < 1e-12 ? Math.max(ax, bx) : x;
-          lo = Math.min(lo, x); hi = Math.max(hi, x2);
-        }
+        if ((ay <= y && y < by) || (by <= y && y < ay)) xs.push(ax + ((y - ay) * (bx - ax)) / (by - ay));
       }
-      if (hi >= lo) out.push(j, iLo(lo), iHi(hi));
+      xs.sort((a, b) => a - b);
+      for (let q = 0; q + 1 < xs.length; q += 2) out.push(j, iLo(xs[q]), iHi(xs[q + 1]));
     }
     return;
   }
@@ -226,13 +225,20 @@ export function shapeTris(s: Shape, seg = 24): number[] {
     return out;
   }
   if (s.t === 'slab') {
-    const P = s.pts, n = P.length / 2;
-    let cx = 0, cy = 0;
-    for (let i = 0; i < n; i++) { cx += P[2 * i] / n; cy += P[2 * i + 1] / n; }
+    // anticlockwise from above, the caps by ear clipping (any simple outline), the sides as quads
+    let P = s.pts, n = P.length / 2, A = 0;
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n; A += P[2 * i] * P[2 * j + 1] - P[2 * j] * P[2 * i + 1]; }
+    if (A < 0) { const Q: number[] = []; for (let i = n - 1; i >= 0; i--) Q.push(P[2 * i], P[2 * i + 1]); P = Q; }
+    const V = Array.from({ length: n }, (_, i) => new Vector2(P[2 * i], P[2 * i + 1]));
+    for (const t of ShapeUtils.triangulateShape(V, [])) {
+      // each cap triangle anticlockwise from above, whatever order the ear clipper gives
+      const [a, b0, c0] = t, cz = (P[2 * b0] - P[2 * a]) * (P[2 * c0 + 1] - P[2 * a + 1]) - (P[2 * b0 + 1] - P[2 * a + 1]) * (P[2 * c0] - P[2 * a]);
+      const [b, c] = cz >= 0 ? [b0, c0] : [c0, b0];
+      tri([P[2 * a], P[2 * a + 1], s.z1], [P[2 * b], P[2 * b + 1], s.z1], [P[2 * c], P[2 * c + 1], s.z1]);
+      tri([P[2 * a], P[2 * a + 1], s.z0], [P[2 * c], P[2 * c + 1], s.z0], [P[2 * b], P[2 * b + 1], s.z0]);
+    }
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n, a = [P[2 * i], P[2 * i + 1]], b = [P[2 * j], P[2 * j + 1]];
-      tri([cx, cy, s.z0], [b[0], b[1], s.z0], [a[0], a[1], s.z0]);
-      tri([cx, cy, s.z1], [a[0], a[1], s.z1], [b[0], b[1], s.z1]);
       tri([a[0], a[1], s.z0], [b[0], b[1], s.z0], [b[0], b[1], s.z1]);
       tri([a[0], a[1], s.z0], [b[0], b[1], s.z1], [a[0], a[1], s.z1]);
     }

@@ -65,7 +65,7 @@ export interface SliceScore {
   jump: number;
   /** islands (each needs a support) */
   islands: number;
-  /** largest suction cup opening, mm², and resin traps */
+  /** largest suction cup pull on the part, mm² (minor cups left out), and resin traps */
   cup: number;
   traps: number;
 }
@@ -345,7 +345,7 @@ export function sliceScore(m: MeshData, down: V3, maxPx = 220, maxLayers = 220):
   return {
     peak, mean: n ? sum / n : 0, jump,
     islands: iss.islands.length,
-    cup: iss.cups.reduce((a, c) => Math.max(a, c.area), 0),
+    cup: iss.cups.reduce((a, c) => (c.minor ? a : Math.max(a, c.pull)), 0),
     traps: iss.traps.length,
   };
 }

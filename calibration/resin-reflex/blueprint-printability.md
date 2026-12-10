@@ -59,8 +59,12 @@ one with the import icon at the top left (it opens the same Open dialog); the pr
 | thin-walled structure (count not read) | no thin-wall check |
 | "Defects detected in the model may affect the printability results. Repair is recommended" | no mesh-defect check |
 
-To follow up: whether WarpSim should leave out raft holes and very small or shallow cups (Blueprint seems
-to have a size or depth cut-off); a thin-wall check; a note on mesh defects.
+Followed up: WarpSim now counts a cup as minor when its suction pulls on the part over less than 15 mm²
+(`MINOR_CUP_AREA`). The plate takes the suction over a cup's floor on the plate, so a hole through a raft pulls
+only by however much it widens above the plate. On the Turbolaser that leaves one cup, the 86 mm² one, as
+Blueprint does: the 21 raft holes (7 mm² at the plate, 20 mm² at the top, so 13 mm² on the part) and the 6
+small cups are minor. Minor cups stay in the peel loads, are listed last and are left by auto-fix. Still open:
+a thin-wall check and a note on mesh defects.
 
 ### Calibration plates A and B (redrawn, `33ff17b`), 2026-12-10
 

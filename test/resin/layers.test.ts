@@ -162,4 +162,28 @@ describe('suction cups and resin traps', () => {
     expect(issues.cups.length).toBe(1);
     expect(issues.cups[0].sealed).toBe(false);
   });
+
+  it('a hole through a raft has the plate as its floor: minor, and no pull on the part', () => {
+    // a 20 × 20 × 1 raft with a 4 × 4 hole through it
+    const { issues } = check(boxes([[0, 0, 0, 8, 20, 1], [12, 0, 0, 20, 20, 1], [8, 0, 0, 12, 8, 1], [8, 12, 0, 12, 20, 1]]));
+    expect(issues.cups.length).toBe(1);
+    const c = issues.cups[0];
+    expect(c.start).toBe(0);
+    expect(c.plateFloor).toBeCloseTo(16, 0);
+    expect(c.pull).toBeCloseTo(0, 1);
+    expect(c.minor).toBe(true);
+    for (const L of issues.cupPull) for (const v of L) expect(v).toBeCloseTo(0, 3);
+  });
+
+  it('a small pocket is minor; a large one is not, and both pull on the part', () => {
+    const pocket = (w: number) => boxes([[0, 0, 0, 20, 20, 1], [0, 0, 1, 10 - w / 2, 20, 4], [10 + w / 2, 0, 1, 20, 20, 4], [10 - w / 2, 0, 1, 10 + w / 2, 10 - w / 2, 4], [10 - w / 2, 10 + w / 2, 1, 10 + w / 2, 20, 4]]);
+    const small = check(pocket(3)).issues.cups, big = check(pocket(10)).issues.cups;
+    expect(small.length).toBe(1);
+    expect(small[0].plateFloor).toBe(0);
+    expect(small[0].pull).toBeCloseTo(9, 0);
+    expect(small[0].minor).toBe(true);
+    expect(big.length).toBe(1);
+    expect(big[0].pull).toBeCloseTo(100, -1);
+    expect(big[0].minor).toBe(false);
+  });
 });

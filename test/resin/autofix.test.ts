@@ -9,7 +9,7 @@ import { autoFix, geomOf, recheck, type FixEnv } from '../../src/resin/fix/autof
 import { packQueries } from '../../src/resin/fix/columns';
 import { probeColumns } from '../../src/resin/fix/columns';
 import { bendQueries, bentShapes, MIN_SUPPORT_L, pickBends, shortSupports, type SupportReq } from '../../src/resin/fix/plan';
-import { fixedSource, fixLayer, withFixes, type FixGeom } from '../../src/resin/fix/shapes';
+import { fixedSource, fixLayer, shapeTris, withFixes, type FixGeom } from '../../src/resin/fix/shapes';
 import { boxes, cone } from './shapes';
 
 type Box = [number, number, number, number, number, number];
@@ -51,6 +51,27 @@ const pillars = (x: number, y: number, w: number, top: number): Box[] =>
   [[0, 0], [w - 2, 0], [0, w - 2], [w - 2, w - 2]].map(([a, b]) => [x + a, y + b, 0, x + a + 2, y + b + 2, top] as Box);
 
 describe('fix shapes in the layers', () => {
+  it('draws and meshes a concave slab (an L), either way round', () => {
+    const g: Grid = { pitch: 0.1, nx: 100, ny: 100, origin: [0, 0], z0: 0, layerHeight: 0.05, nLayers: 100 };
+    const L = [1, 1, 6, 1, 6, 3, 3, 3, 3, 8, 1, 8]; // 5 × 2 + 2 × 5 = 20 mm²
+    const rev: number[] = [];
+    for (let i = L.length - 2; i >= 0; i -= 2) rev.push(L[i], L[i + 1]);
+    for (const pts of [L, rev]) {
+      const R = fixLayer({ add: [{ t: 'slab', pts, z0: 0, z1: 2 }], cut: [] }, g, 10).add!;
+      let px = 0;
+      for (let q = 0; q < R.x0.length; q++) px += R.x1[q] - R.x0[q] + 1;
+      expect(px * 0.01).toBeCloseTo(20, 1);
+      // closed and outward: the volume by the divergence theorem is area × height
+      const T = shapeTris({ t: 'slab', pts, z0: 0, z1: 2 });
+      let vol = 0;
+      for (let o = 0; o < T.length; o += 9) {
+        const [ax, ay, az, bx, by, bz, cx, cy, cz] = T.slice(o, o + 9);
+        vol += (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6;
+      }
+      expect(vol).toBeCloseTo(40, 6);
+    }
+  });
+
   it('draws cones and rods where their pixel centres are, and cuts after adding', () => {
     const g: Grid = { pitch: 0.1, nx: 100, ny: 100, origin: [0, 0], z0: 0, layerHeight: 0.05, nLayers: 100 };
     const f: FixGeom = { add: [{ t: 'cone', x: 5, y: 5, z0: 0, z1: 5, r0: 1, r1: 1 }], cut: [{ t: 'rod', a: [5, 0, 2.5], b: [5, 10, 2.5], r: 0.3 }] };
@@ -156,6 +177,38 @@ describe('auto-fix', () => {
     const v = holes.find((f) => f.for.kind === 'cup')!.shapes[0];
     expect(v.t === 'rod' && Math.abs(v.a[0] - v.b[0]) < 1e-9 && v.a[2] < 3 && v.b[2] > 4).toBe(true);
   }, 60_000);
+
+  it('fills a cup it cannot vent (a thick floor and thick walls), and only when allowed', async () => {
+    // a 30 × 30 block, 10 mm floor, a 10 × 10 pocket 4 mm deep, walls 10 mm
+    const block: Box[] = [[0, 0, 0, 30, 30, 10], [0, 0, 10, 10, 30, 14], [20, 0, 10, 30, 30, 14], [10, 0, 10, 20, 10, 14], [10, 20, 10, 20, 30, 14]];
+    const { before, r } = await fix(block);
+    expect(count(before).cups).toBe(1);
+    const fills = r.fixes.filter((f) => f.what === 'fill');
+    expect(fills.length).toBe(1);
+    expect(fills[0].op).toBe('add');
+    expect(r.fixes.filter((f) => f.op === 'cut').length).toBe(0);
+    expect(count(r.after).cups).toBe(0);
+    expect(r.outcomes.find((o) => o.kind === 'cup')?.state).toBe('fixed');
+    // the fill covers the pocket (100 mm² a layer), reaching a little into the walls and half a layer into the floor
+    const s = fills[0].shapes[0];
+    expect(s.t).toBe('slab');
+    if (s.t === 'slab') { expect(s.z0).toBeLessThan(10); expect(s.z1).toBeCloseTo(14, 1); }
+
+    // with filling off it is left, and says why
+    const t = (() => { const m = boxes(block); return { P: m.positions, I: m.indices }; })(), e = env(t);
+    e.s.fillCups = false;
+    const g = gridFor(t, P, e.s.layerHeight), gaps = gapLayers(e.s, g.nLayers), facts = await e.scan(g, { add: [], cut: [] }, gaps, () => {});
+    const off = await autoFix(e, g, resinRun(facts, g, e.s, e.reach, gaps), facts);
+    expect(off.fixes.length).toBe(0);
+    expect(off.skips.find((k) => k.for.kind === 'cup')?.why).toMatch(/filling cups in is off/);
+  });
+
+  it('leaves a hole through a raft alone', async () => {
+    const { before, r } = await fix([[0, 0, 0, 8, 20, 1], [12, 0, 0, 20, 20, 1], [8, 0, 0, 12, 8, 1], [8, 12, 0, 12, 20, 1]]);
+    expect(before.issues.cups.length).toBe(1);
+    expect(before.issues.cups[0].minor).toBe(true);
+    expect(r.fixes.length).toBe(0);
+  });
 
   it('drills sideways when the cup sits on the plate', async () => {
     const { before, r } = await fix(cup(0, 0, 0, 16, 4, 1));

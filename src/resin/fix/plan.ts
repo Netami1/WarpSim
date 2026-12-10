@@ -12,6 +12,8 @@
 // - a suction cup is an empty region closed toward the plate: a hole straight down through its floor, at the
 //   floor's roomiest point, lets resin in. Where the floor reaches the plate or is too thick to drill, the hole
 //   goes sideways through the thinnest wall at the bottom instead;
+//   Where neither can be drilled, the cup is filled in (fix/fill.ts), when the settings allow it. Minor cups (a
+//   hole through a raft, a cup under MINOR_CUP_AREA) are left: their pull is small, and in the peel loads;
 // - a resin trap gets the same drain at its bottom and a vent straight up through its ceiling;
 // - a body whose bottom grips the plate too weakly for its worst layer (a part raised on supports stands on a few
 //   small feet) gets a thin raft: the convex outline of its feet, grown until the grip holds the pull.
@@ -29,6 +31,7 @@ import { AT_RISK, PLATE_GRIP } from '../peel';
 import { bleedDepth } from '../cure';
 import { solidAt, packQueries, type ColumnHits } from './columns';
 import type { Shape, Vec3 } from './shapes';
+import { cupFill, MAX_FILL_LAYERS } from './fill';
 
 /** Contact diameter of a support tip, and of the thicker tips added for weak spots, mm. */
 export const TIP_D = 0.4;
@@ -75,7 +78,7 @@ export type FixFor = 'island' | 'overhang' | 'weak' | 'grip' | 'cup' | 'trap';
 export interface Fix {
   id: number;
   op: 'add' | 'cut';
-  what: 'support' | 'raft' | 'vent' | 'drain';
+  what: 'support' | 'raft' | 'vent' | 'drain' | 'fill';
   shapes: Shape[];
   /** the issue it answers: kind, where, and its layer */
   for: { kind: FixFor; at: At; layer: number };
@@ -85,7 +88,7 @@ export interface Fix {
 }
 
 export interface SupportReq { x: number; y: number; k: number; d: number; for: Fix['for'] }
-export interface HoleReq { x: number; y: number; k: number; up: boolean; d: number; for: Fix['for']; what: 'vent' | 'drain'; /** sideways instead, if this one can't be drilled */ alt?: Shape | null }
+export interface HoleReq { x: number; y: number; k: number; up: boolean; d: number; for: Fix['for']; what: 'vent' | 'drain'; /** sideways instead, if this one can't be drilled */ alt?: Shape | null; /** else the cup filled in */ fill?: Shape[] | null; /** why it is not, as a note on the skip */ fillWhy?: string }
 /** Something that could not be fixed, and why. */
 export interface Skip { for: Fix['for']; why: string }
 
@@ -111,13 +114,19 @@ export function layersNeeded(p: PlanIn): Set<number> {
   for (const w of weakToFix(run)) for (const k of weakLayers(w, g)) both(k);
   if (run.loads.grip.some((p) => p.ratio >= AT_RISK)) ks.add(0);
   const side = (k: number) => k + Math.ceil((HOLE_D / 2 + 0.15) / g.layerHeight);
-  for (const c of run.issues.cups) for (let o = 0; o < c.seeds.length; o += 2) { both(c.seeds[o]); ks.add(Math.min(g.nLayers - 1, side(c.seeds[o]))); }
+  for (const c of fixCups(run)) {
+    for (let o = 0; o < c.seeds.length; o += 2) { both(c.seeds[o]); ks.add(Math.min(g.nLayers - 1, side(c.seeds[o]))); }
+    if (p.s.fillCups !== false && c.members.length / 2 <= MAX_FILL_LAYERS) for (let o = 0; o < c.members.length; o += 2) ks.add(c.members[o]);
+  }
   for (const t of run.issues.traps) {
     for (let o = 0; o < t.seeds.length; o += 2) { both(t.seeds[o]); ks.add(Math.min(g.nLayers - 1, side(t.seeds[o]))); }
     for (let o = 0; o < t.tops.length; o += 2) ks.add(t.tops[o]);
   }
   return ks;
 }
+
+/** The cups auto-fix vents: not minor, and not ending as a trap (the trap's drain answers those). */
+export const fixCups = (run: ResinRun) => run.issues.cups.filter((c) => !c.minor && !c.sealed);
 
 /** Most layers of a pulled piece searched for downward faces to put tips under (spread evenly over its height). */
 const WEAK_SAMPLES = 80;
@@ -424,7 +433,7 @@ function sideHole(R: Runs, cav: SpanSet, g: Grid, k: number, d: number, zc: numb
 export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
   const { run, facts, g, s } = p, reachMm = run.reach;
   const supports: SupportReq[] = [], holes: HoleReq[] = [], side: { shape: Shape; what: 'vent' | 'drain'; for: Fix['for'] }[] = [], skips: Skip[] = [];
-  const pads: { shape: Shape; for: Fix['for'] }[] = [];
+  const pads: { shape: Shape; for: Fix['for'] }[] = [], fills: { shapes: Shape[]; volume: number; for: Fix['for'] }[] = [];
   const layer = (k: number) => {
     const R = layers.get(k);
     if (!R) throw new Error(`auto-fix: layer ${k} was not fetched`);
@@ -529,9 +538,13 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
     }
   }
   // cups and traps: a hole through the floor (or sideways) at the bottom; traps also a vent up through the top
-  const bottomHole = (kind: 'cup' | 'trap', at: At, start: number, seeds: number[], what: 'vent' | 'drain') => {
+  const bottomHole = (kind: 'cup' | 'trap', at: At, start: number, seeds: number[], what: 'vent' | 'drain', members?: number[]) => {
     const f: Fix['for'] = { kind, at, layer: start };
     const sideways = p.tries(kind, at) > 0;
+    // the cup filled in, for when no hole can be drilled
+    const fl = members && s.fillCups !== false ? cupFill(g, members, layer, (k, hh) => holeSpans(layer(k), g.nx, hh)) : null;
+    const fillShapes = fl && 'shapes' in fl ? fl.shapes : null;
+    const fillWhy = fl && 'why' in fl ? `; not filled in: ${fl.why}` : members && s.fillCups === false ? ' (filling cups in is off in Analysis)' : '';
     for (let o = 0; o < seeds.length; o += 2) {
       const k = seeds[o], cav = holeSpans(layer(k), g.nx, seeds[o + 1]), c = innermost(cav, g);
       if (!c) continue;
@@ -545,13 +558,15 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
       // level with the floor: the hole must open the cup's very first layer, so it dips 0.3 r into the floor
       const ds = Math.max(HOLE_MIN_D, Math.min(HOLE_D, d)), zc = g.z0 + (k + 0.5) * g.layerHeight + 0.7 * ds / 2;
       const sh = hh >= 0 ? sideHole(R, compSpans(P.E, P.hl, hh), g, ks, ds, zc) : null;
-      if (!sideways && d >= HOLE_MIN_D) { holes.push({ x: c.x, y: c.y, k, up: false, d, for: f, what, alt: sh }); return; }
+      if (!sideways && d >= HOLE_MIN_D) { holes.push({ x: c.x, y: c.y, k, up: false, d, for: f, what, alt: sh, fill: fillShapes, fillWhy }); return; }
       if (sh) { side.push({ shape: sh, what, for: f }); return; }
     }
-    skips.push({ for: f, why: sideways ? 'the hole through its floor did not open it, and no wall is thin enough to drill sideways' : 'no room for a hole and no wall thin enough to drill' });
+    if (fl && 'shapes' in fl) { fills.push({ shapes: fl.shapes, volume: fl.volume, for: f }); return; }
+    skips.push({ for: f, why: (sideways ? 'the hole through its floor did not open it, and no wall is thin enough to drill sideways' : 'no room for a hole and no wall thin enough to drill')
+      + fillWhy });
   };
-  // a cup that ends as a trap gets the trap's drain
-  for (const c of run.issues.cups) if (!c.sealed) bottomHole('cup', c.at, c.start, c.seeds, 'vent');
+  // a cup that ends as a trap gets the trap's drain; minor cups are left
+  for (const c of fixCups(run)) bottomHole('cup', c.at, c.start, c.seeds, 'vent', c.members);
   for (const t of run.issues.traps) {
     bottomHole('trap', t.at, t.start, t.seeds, 'drain');
     for (let o = 0; o < t.tops.length; o += 2) {
@@ -574,7 +589,7 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
     if (m > RAFT_MAX_MARGIN) { skips.push({ for: f, why: `it would need a raft over ${mm2(need)} mm²: lift slower, or print it on the plate` }); continue; }
     pads.push({ shape: { t: 'slab', pts: grownHull(hull0, m), z0: 0, z1: RAFT_H }, for: f });
   }
-  return { supports, holes, side, pads, skips };
+  return { supports, holes, side, pads, fills, skips };
 }
 
 /** Step 2: the column probe for the requests (support footprints below, holes' floors and ceilings). */
@@ -738,14 +753,16 @@ export function buildFixes(g: Grid, plan: ReturnType<typeof planRequests>, hits:
     const zTo = r.up && to >= g.nLayers ? g.z0 + g.nLayers * h + 0.3 : g.z0 + (to + 0.5) * h;
     if (!ok || Math.abs(zTo - zFrom) > MAX_DRILL) {
       if (r.alt) { fixes.push({ id: nextId++, op: 'cut', what: r.what, shapes: [r.alt], for: r.for, round, on: true }); return; }
-      skips.push({ for: r.for, why: r.up ? 'its ceiling is too thick to drill' : ok ? 'its floor is too thick to drill, and no wall is thin enough to drill sideways'
-        : `its floor sits on the plate, and every wall is thicker than ${MAX_SIDE_WALL} mm to drill sideways` });
+      if (r.fill) { fixes.push({ id: nextId++, op: 'add', what: 'fill', shapes: r.fill, for: r.for, round, on: true }); return; }
+      skips.push({ for: r.for, why: (r.up ? 'its ceiling is too thick to drill' : ok ? 'its floor is too thick to drill, and no wall is thin enough to drill sideways'
+        : `its floor sits on the plate, and every wall is thicker than ${MAX_SIDE_WALL} mm to drill sideways`) + (r.fillWhy ?? '') });
       return;
     }
     fixes.push({ id: nextId++, op: 'cut', what: r.what, shapes: [{ t: 'rod', a: [r.x, r.y, Math.min(zFrom, zTo)], b: [r.x, r.y, Math.max(zFrom, zTo)], r: r.d / 2 }], for: r.for, round, on: true });
   });
   for (const sd of plan.side) fixes.push({ id: nextId++, op: 'cut', what: sd.what, shapes: [sd.shape], for: sd.for, round, on: true });
   for (const pd of plan.pads) fixes.push({ id: nextId++, op: 'add', what: 'raft', shapes: [pd.shape], for: pd.for, round, on: true });
+  for (const fl of plan.fills) fixes.push({ id: nextId++, op: 'add', what: 'fill', shapes: fl.shapes, for: fl.for, round, on: true });
   return { fixes, skips };
 }
 

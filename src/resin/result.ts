@@ -100,7 +100,7 @@ export const LAYER_LEGEND = {
 /** The Layers legend with auto-fix's colours added. */
 export const FIX_LAYER_LEGEND = {
   ...LAYER_LEGEND,
-  items: [...LAYER_LEGEND.items, { color: hex(LAYER_COLORS.added), label: 'Added by auto-fix (supports)' }, { color: hex(LAYER_COLORS.cut), label: 'Cut away by auto-fix (vents, drains)' }],
+  items: [...LAYER_LEGEND.items, { color: hex(LAYER_COLORS.added), label: 'Added by auto-fix (supports, raft, cups filled in)' }, { color: hex(LAYER_COLORS.cut), label: 'Cut away by auto-fix (vents, drains)' }],
 };
 
 export const PEEL_COLORS = { good: [10, 172, 35], warning: [251, 179, 21], critical: [220, 60, 61], floating: [120, 124, 130] } as const;

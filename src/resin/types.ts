@@ -79,4 +79,6 @@ export interface ResinSettings {
   pitch: number;
   /** work out curl from cure shrinkage (a few seconds more, after the layer checks) */
   curl: boolean;
+  /** auto-fix fills in a suction cup it cannot vent (missing in settings saved before it: on) */
+  fillCups?: boolean;
 }

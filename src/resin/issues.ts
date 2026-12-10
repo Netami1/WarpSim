@@ -31,6 +31,12 @@ export const MIN_ISLAND_AREA = 0.04;
 export const MINOR_ISLAND_LAYERS = 2;
 export const MIN_OVERHANG_AREA = 0.05;
 export const MIN_CUP_AREA = 2;
+/**
+ * A cup whose suction pulls on the part over less than this (mm²) is minor: at CUP_PRESSURE that is under 1 N, and
+ * its pull still goes into the peel loads, so a piece it would break shows there as a weak spot. Blueprint's
+ * Printability, on the same models, passed over cups of 2–13 mm² and listed one of about 20–30 mm² and up.
+ */
+export const MINOR_CUP_AREA = 15;
 export const MIN_TRAP_VOLUME = 1;
 
 /** A place in plate mm. */
@@ -77,6 +83,17 @@ export interface Cup {
   at: At;
   /** (layer, hole) of its bottom: its first layer's empty regions */
   seeds: number[];
+  /** (layer, hole) of every layer while it is closed toward the plate */
+  members: number[];
+  /**
+   * Its floor on the plate, mm² (0 when the part is its floor). The plate takes the suction over that floor: a
+   * hole through a raft pulls the film toward the plate, not on the part.
+   */
+  plateFloor: number;
+  /** the most area its suction pulls the part by, in any layer, mm² (its opening less the floor on the plate) */
+  pull: number;
+  /** pulls on the part over less than MINOR_CUP_AREA (a raft hole, or a small cup) */
+  minor: boolean;
 }
 export interface Trap {
   kind: 'trap';
@@ -104,6 +121,8 @@ export interface ResinIssues {
    */
   solidFlags: Uint8Array[];
   holeFlags: Uint8Array[];
+  /** per layer, per hole: the area (mm²) a cup's suction pulls the part by there (0 for holes open to the vat) */
+  cupPull: Float32Array[];
 }
 
 class DSU {
@@ -229,8 +248,10 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       if (!(holeFlags[k][c] & 1)) continue;
       const root = cupSet.find(hBase[k] + c), a = f.hole.area[c] * px2;
       let cup = cupOf.get(root);
-      if (!cup) cupOf.set(root, (cup = { kind: 'cup', start: k, end: k, area: 0, vented: null, sealed: false, at: [0, 0, 0], seeds: [] }));
+      if (!cup) cupOf.set(root, (cup = { kind: 'cup', start: k, end: k, area: 0, vented: null, sealed: false, at: [0, 0, 0], seeds: [], members: [], plateFloor: 0, pull: 0, minor: false }));
       if (k === cup.start) cup.seeds.push(k, c);
+      cup.members.push(k, c);
+      if (k === 0) cup.plateFloor += a;
       cup.end = Math.max(cup.end, k);
       if (holeFlags[k][c] & 2) cup.sealed = true;
       if (a > cup.area) { cup.area = a; cup.at = at(f.hole.sx[c], f.hole.sy[c], f.hole.area[c], k); }
@@ -244,8 +265,21 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       if (cup && cup.vented === null) cup.vented = k;
     }
   }
+  // what each cup's suction pulls the part by, layer by layer: its opening less its floor on the plate, shared
+  // among its holes of that layer by area
+  const cupPull = facts.map((f) => new Float32Array(f.hole.n));
+  for (const cup of cupOf.values()) {
+    const M = cup.members, byK = new Map<number, number>();
+    for (let o = 0; o < M.length; o += 2) byK.set(M[o], (byK.get(M[o]) ?? 0) + facts[M[o]].hole.area[M[o + 1]] * px2);
+    for (const [, a] of byK) cup.pull = Math.max(cup.pull, a - cup.plateFloor);
+    for (let o = 0; o < M.length; o += 2) {
+      const k = M[o], c = M[o + 1], A = byK.get(k)!, a = facts[k].hole.area[c] * px2;
+      cupPull[k][c] = A > 0 ? (a * Math.max(0, A - cup.plateFloor)) / A : 0;
+    }
+    cup.minor = cup.pull < MINOR_CUP_AREA;
+  }
   const cups = [...cupOf.values()].filter((c) => c.area >= MIN_CUP_AREA);
   const traps = [...trapOf.values()].filter((t) => t.volume >= MIN_TRAP_VOLUME);
 
-  return { islands, overhangs, cups, traps, perLayer, solidFlags, holeFlags };
+  return { islands, overhangs, cups, traps, perLayer, solidFlags, holeFlags, cupPull };
 }

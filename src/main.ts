@@ -821,8 +821,8 @@ let expOpen = false;
 let expFmt: 'stl' | '3mf' = 'stl';
 const expOff = new Set<string>();
 interface ExpItem { key: string; label: string; hint?: string; off?: string }
-type FixWhat = 'support' | 'raft' | 'holes';
-const fixGroup = (w: string): FixWhat => (w === 'support' ? 'support' : w === 'raft' ? 'raft' : 'holes');
+type FixWhat = 'support' | 'raft' | 'holes' | 'fill';
+const fixGroup = (w: string): FixWhat => (w === 'support' ? 'support' : w === 'raft' ? 'raft' : w === 'fill' ? 'fill' : 'holes');
 
 /** What the plate shown has that the loaded file did not, each a change that can be left out of the export. */
 function exportItems(): ExpItem[] {
@@ -836,12 +836,13 @@ function exportItems(): ExpItem[] {
   if (fx) {
     // the fixes were made for the part as turned and raised: without those they would be in the wrong place
     const moved = items.some((x) => (x.key === 'turn' || x.key === 'lift') && expOff.has(x.key));
-    const n = { support: 0, raft: 0, holes: 0 }, offInTab = fx.r.fixes.filter((f) => !f.on).length;
+    const n = { support: 0, raft: 0, holes: 0, fill: 0 }, offInTab = fx.r.fixes.filter((f) => !f.on).length;
     for (const f of fx.r.fixes) if (f.on) n[fixGroup(f.what)]++;
     const why = moved ? 'made for the part as turned and raised' : undefined;
     if (n.support) items.push({ key: 'support', label: `Supports from Auto-fix (${n.support.toLocaleString()})`, off: why });
     if (n.raft) items.push({ key: 'raft', label: 'Raft from Auto-fix', off: why });
     if (n.holes) items.push({ key: 'holes', label: `Vent and drain holes (${n.holes})`, off: why });
+    if (n.fill) items.push({ key: 'fill', label: `Suction cups filled in (${n.fill})`, off: why });
     if (offInTab) items.push({ key: '', label: '', hint: `${offInTab} fix${offInTab === 1 ? ' is' : 'es are'} switched off in the Fixes tab and stay out.` });
   }
   return items;

@@ -1,8 +1,8 @@
 // Resin mode's cards, advice and issue list, as HTML for the results panel.
 import { SLOPE_DEG } from './layerscan';
 import { BOND_FAIL, BOND_WEAK, type CureStep, type Gap } from './cure';
-import { MINOR_ISLAND_LAYERS, type Issue as GeoIssue } from './issues';
-import { AT_RISK, PLATE_GRIP, type WeakSpot } from './peel';
+import { MINOR_CUP_AREA, MINOR_ISLAND_LAYERS, type Issue as GeoIssue } from './issues';
+import { AT_RISK, CUP_PRESSURE, PLATE_GRIP, type WeakSpot } from './peel';
 
 /** Layers whose cure barely reaches, or does not reach, into the layer before. */
 export interface Bond { kind: 'bond'; start: number; end: number; step: CureStep }
@@ -22,7 +22,7 @@ export const issueSpans = (i: Issue, k: number) => k >= i.start && k <= i.end;
 
 /**
  * Worst first: layers that will not bond, breaking pieces and islands nothing reaches, traps, weak bonds, longer
- * islands and pieces at risk, cups by size, gaps that fill in, overhangs by size, then minor islands.
+ * islands and pieces at risk, cups by size, gaps that fill in, overhangs by size, then minor islands and cups.
  */
 export function issueList(run: ResinRun): Issue[] {
   const iss = run.issues;
@@ -30,7 +30,7 @@ export function issueList(run: ResinRun): Issue[] {
   const rank = (i: Issue) =>
     i.kind === 'bond' ? (i.step.ratio < BOND_FAIL ? 0 : 2)
       : i.kind === 'weak' ? (i.ratio >= 1 ? 0 : 2)
-      : i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 6 : 2) : i.kind === 'jump' ? 2 : i.kind === 'trap' ? 1 : i.kind === 'cup' ? 3 : i.kind === 'gap' ? 4 : 5;
+      : i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 6 : 2) : i.kind === 'jump' ? 2 : i.kind === 'trap' ? 1 : i.kind === 'cup' ? (i.minor ? 6 : 3) : i.kind === 'gap' ? 4 : 5;
   const size = (i: Issue) => (i.kind === 'trap' ? i.volume : i.kind === 'weak' ? i.ratio * 1e4 : i.kind === 'bond' ? -i.step.ratio : i.area);
   return [...bonds, ...run.loads.weak, ...iss.islands, ...run.jumps, ...iss.traps, ...iss.cups, ...run.gaps, ...iss.overhangs].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
 }
@@ -42,7 +42,7 @@ export function issueTitle(i: Issue) {
   switch (i.kind) {
     case 'island': return i.attached === null ? 'Island, never joined to the part' : i.minor ? 'Minor island' : 'Island';
     case 'overhang': return 'Unsupported overhang';
-    case 'cup': return i.sealed ? 'Suction cup, then a resin trap' : 'Suction cup';
+    case 'cup': return i.sealed ? 'Suction cup, then a resin trap' : i.minor ? (i.plateFloor > 0 ? 'Suction cup on the plate' : 'Small suction cup') : 'Suction cup';
     case 'trap': return 'Resin trap';
     case 'weak': return i.ratio >= 1 ? 'Too weak for the peel' : 'Close to its limit in the peel';
     case 'gap': return 'Gap fills in';
@@ -62,6 +62,10 @@ export function issueText(i: Issue, run: ResinRun) {
     case 'overhang':
       return `At ${layers(run, i.start, i.end)}, up to ${f1(i.area)} mm² of a layer hangs more than ${run.reach.toFixed(2)} mm past the layer below, or lies on a downward face flatter than ${SLOPE_DEG}° (worst at layer ${i.peak + 1}). Expect sagging, a shelf that peels away, or a rough underside there: add supports, or tilt the part so the face is steeper.`;
     case 'cup':
+      if (i.minor && !i.sealed)
+        return i.plateFloor > 0
+          ? `A ${f1(i.area)} mm² opening, ${layers(run, i.start, i.end)}, with the plate as its floor (a hole through a raft, say). Its suction holds the film to the plate, not to the part: the lift pulls a little harder, but nothing on the part breaks. Nothing to fix.`
+          : `A small cup, ${layers(run, i.start, i.end)}: its suction pulls the part by ${f1(i.pull)} mm², under ${f1(CUP_PRESSURE * MINOR_CUP_AREA)} N. That pull is in the peel loads, so if it mattered the spot would show as a weak spot. A vent hole removes it if you want to be sure.`;
       return `A ${f1(i.area)} mm² opening, ${layers(run, i.start, i.end)}, closed toward the plate and open to the film: every lift pulls a vacuum in it, adding to the peel force. `
         + (i.vented !== null ? `It opens to the vat at layer ${i.vented + 1}; a vent nearer the plate would remove the suction sooner.`
           : i.sealed ? 'It is then closed over and ends as a resin trap. A drain hole near its plate end removes both.'
@@ -104,7 +108,8 @@ export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean
   const lost = iss.islands.filter((i) => i.attached === null).length;
   const minor = iss.islands.filter((i) => i.minor).length, real = iss.islands.length - minor;
   const worstOver = iss.overhangs.reduce((m, o) => Math.max(m, o.area), 0);
-  const bigCup = iss.cups.reduce((m, c) => Math.max(m, c.area), 0);
+  const cups = iss.cups.filter((c) => !c.minor || c.sealed), minorCups = iss.cups.length - cups.length;
+  const bigCup = cups.reduce((m, c) => Math.max(m, c.area), 0);
   const trapVol = iss.traps.reduce((m, t) => m + t.volume, 0);
   const L = run.loads, piece = L.worst, grip = L.grip[0];
   const risk = Math.max(piece?.ratio ?? 0, grip?.ratio ?? 0);
@@ -116,7 +121,7 @@ export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean
     tile('Peel risk', `${(risk * 100).toFixed(0)}% · ${verdict}`, where, risk >= AT_RISK),
     tile('Islands', String(real), real ? (lost ? `${lost} never joined to the part` : 'all reached later') + (minor ? `, plus ${minor} minor` : '') : minor ? `${minor} minor (reached within ${MINOR_ISLAND_LAYERS} layers)` : 'none', real > 0),
     tile('Overhangs', String(iss.overhangs.length), iss.overhangs.length ? `worst ${f1(worstOver)} mm² in one layer` : `none past ${run.reach.toFixed(2)} mm or flatter than ${SLOPE_DEG}°`),
-    tile('Suction cups', String(iss.cups.length), iss.cups.length ? `largest ${f1(bigCup)} mm²` : 'none', iss.cups.length > 0),
+    tile('Suction cups', String(cups.length), (cups.length ? `largest ${f1(bigCup)} mm²` : 'none') + (minorCups ? `${cups.length ? ', plus' : ';'} ${minorCups} minor (on the plate or under ${MINOR_CUP_AREA} mm²)` : ''), cups.length > 0),
     tile('Resin traps', String(iss.traps.length), iss.traps.length ? `${f1(trapVol)} mm³ sealed in` : 'none', iss.traps.length > 0),
     cureTile(run, tile),
     curl === null ? '' : typeof curl === 'number'

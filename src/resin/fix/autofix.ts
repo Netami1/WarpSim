@@ -64,7 +64,7 @@ function issueList(r: ResinRun) {
   for (const o of r.issues.overhangs) out.push({ kind: 'overhang', at: o.at, size: o.area, text: `overhang ${o.area.toFixed(1)} mm²` });
   for (const w of r.loads.weak) if (w.ratio >= AT_RISK) out.push({ kind: 'weak', at: w.at, size: w.ratio, text: `weak spot at ${Math.round(w.ratio * 100)}%` });
   for (const p of r.loads.grip) if (p.ratio >= AT_RISK) out.push({ kind: 'grip', at: p.at, size: p.ratio, text: `plate grip at ${Math.round(p.ratio * 100)}%` });
-  for (const c of r.issues.cups) out.push({ kind: 'cup', at: c.at, size: c.area, text: `suction cup ${c.area.toFixed(0)} mm²` });
+  for (const c of r.issues.cups) if (!c.minor) out.push({ kind: 'cup', at: c.at, size: c.area, text: `suction cup ${c.area.toFixed(0)} mm²` });
   for (const t of r.issues.traps) out.push({ kind: 'trap', at: t.at, size: t.volume, text: `resin trap ${t.volume.toFixed(0)} mm³` });
   return out;
 }
@@ -122,7 +122,9 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
       return false;
     });
     plan.supports = fresh(plan.supports); plan.holes = fresh(plan.holes); plan.side = fresh(plan.side); plan.pads = fresh(plan.pads);
-    if (!plan.supports.length && !plan.holes.length && !plan.side.length && !plan.pads.length) { for (const s of plan.skips) skipOf.set(key(s.for), s); break; }
+    // a cup is filled once: a fill closes it whatever round it comes in
+    plan.fills = plan.fills.filter((r) => !fixes.some((f) => f.what === 'fill' && sameIssue(f.for, r.for)));
+    if (!plan.supports.length && !plan.holes.length && !plan.side.length && !plan.pads.length && !plan.fills.length) { for (const s of plan.skips) skipOf.set(key(s.for), s); break; }
     step('finding where supports land', 0.25);
     const hits = await env.columns(g, geom, columnQueries(plan.supports, plan.holes));
     // faces too close above the part for a support straight down, and supports that would stand on the part:

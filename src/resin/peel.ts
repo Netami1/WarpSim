@@ -113,7 +113,7 @@ export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: 
     for (let c = 0; c < f.solid.n; c++) F[c] = sig * f.solid.area[c] * px2;
     for (let h = 0; h < f.hole.n; h++) {
       const o = f.holeOwner[h];
-      if (o >= 0 && issues.holeFlags[k][h] & 1) F[o] += CUP_PRESSURE * f.hole.area[h] * px2;
+      if (o >= 0 && issues.holeFlags[k][h] & 1) F[o] += CUP_PRESSURE * issues.cupPull[k][h];
     }
     pull.push(F);
   }

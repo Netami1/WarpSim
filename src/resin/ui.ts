@@ -54,6 +54,8 @@ export function resinSections(s: ResinSettings, onChange: (rebuild: boolean) => 
         hint: "The pixel WarpSim checks each layer at. Auto uses the printer's own pixel, but no finer than 0.05 mm: finer finds nothing new about supports and takes longer." },
       { label: 'Work out curl', kind: 'check', get: () => s.curl, set: (v) => { s.curl = !!v; },
         hint: 'Follows the cure shrinkage through the print on a coarse voxel model: how the part curls on the plate, after removal and after post-cure. Runs after the layer checks, in the background.' },
+      { label: 'Auto-fix fills cups it cannot vent', kind: 'check', get: () => s.fillCups !== false, set: (v) => { s.fillCups = !!v; },
+        hint: 'Auto-fix vents a suction cup with a hole through its floor, or sideways through a wall. Where neither fits (a thick floor and thick walls), this cures the cup solid instead, from its floor up to where it opens. That adds resin and weight, and changes the part: leave it off to keep the cup and vent it yourself.' },
     ], false),
   ];
 }

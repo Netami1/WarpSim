@@ -26,6 +26,7 @@ export function defaultResinSettings(printer: ResinPrinter = DEFAULT_RESIN_PRINT
     resinTemp: 25,
     pitch: 0,
     curl: true,
+    fillCups: true,
   }, printer);
 }
 
