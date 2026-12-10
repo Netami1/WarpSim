@@ -2,7 +2,7 @@
 import { cureReport, findGaps, layerExposure, type CureReport, type Gap } from './cure';
 import { findIssues, type ResinIssues } from './issues';
 import { AT_RISK, findLoads, type ResinLoads } from './peel';
-import { fuseSpans, gapMargin, layerParts, overhangSpans, runsOp, type Grid, type LayerFacts, type Runs } from './layerscan';
+import { fuseSpans, gapMargin, layerParts, needSpans, runsOp, SLOPE_DEG, slopeReach, slopeWindow, type Grid, type LayerFacts, type Runs } from './layerscan';
 import type { ResinSettings } from './types';
 
 export interface ResinRun {
@@ -53,7 +53,7 @@ export const LAYER_LEGEND = {
   title: 'Layer', kind: 'status' as const,
   items: [
     { color: hex(LAYER_COLORS.solid), label: 'Cured, held from below' },
-    { color: hex(LAYER_COLORS.overhang), label: 'Overhang: farther than the reach from the layer below' },
+    { color: hex(LAYER_COLORS.overhang), label: `Overhang: farther than the reach from the layer below, or a face flatter than ${SLOPE_DEG}°` },
     { color: hex(LAYER_COLORS.island), label: 'Island: not joined to the plate yet' },
     { color: hex(LAYER_COLORS.cup), label: 'Suction cup: sealed toward the plate, open to the film' },
     { color: hex(LAYER_COLORS.trap), label: 'Resin trap: a void that stays sealed' },
@@ -126,7 +126,8 @@ export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mo
   }
   if (k > 0) {
     const B = at(k - 1);
-    const u = overhangSpans(C, parts.sl.label, B, run.reach / g.pitch, g.nx, g.pitch);
+    const win = slopeWindow(g), far = k - win >= 0 ? { runs: at(k - win), reach: slopeReach(g) } : null;
+    const u = needSpans(C, parts.sl.label, B, run.reach / g.pitch, g.nx, g.pitch, far);
     for (let s = 0; s < u.row.length; s++) if (!sFlags?.[u.comp[s]]) paint(u.row[s], u.x0[s], u.x1[s], LAYER_COLORS.overhang, 245);
     // the downward face over a gap that fills in (as the scan found it)
     let under: Runs | null = null;

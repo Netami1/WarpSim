@@ -1,9 +1,11 @@
 // What to add or cut for each issue a resin run found. Designed from WarpSim's own checks, so that the
 // re-check accepts what it makes:
-// - a pixel needs holding when nothing cured on the layer below lies within the overhang reach. A support tip
+// - a pixel needs holding when nothing cured on the layer below lies within the overhang reach, or when it is on a
+//   downward face flatter than SLOPE_DEG (layerscan.ts). A support tip
 //   under a face holds the pixels within reach + its own radius, so tips go on a square lattice of that radius
 //   × √2 over the pixels that need holding (islands: their whole first layer; overhangs: the unsupported part),
-//   and any pixel the lattice leaves uncovered gets a tip of its own;
+//   and any pixel the lattice leaves uncovered gets a tip of its own. A face too flat to build alone gets one grid
+//   over all its layers (seen from below), each tip where the face is at that spot;
 // - a weak spot passes more peel pull than its narrowest section holds. Tips under the piece being pulled, on
 //   its downward faces, share the pull (WarpSim splits a pull among the branches below by what each holds),
 //   enough of them to bring the ratio under TARGET_RATIO;
@@ -15,7 +17,7 @@
 //   small feet) gets a thin raft: the convex outline of its feet, grown until the grip holds the pull.
 // Supports go straight down to whatever is under them (or the plate); where they land is found by probing the
 // layers (fix/columns.ts), so planning happens in two steps: requests, then fixes once the probe is back.
-import { complement, labelRuns, layerParts, overhangSpans, runsOp, type Grid, type LayerFacts, type Runs } from '../layerscan';
+import { complement, labelRuns, layerParts, overhangSpans, runsOp, slopeReach, slopeSpans, slopeWindow, type Grid, type LayerFacts, type Runs } from '../layerscan';
 import type { ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import type { At } from '../issues';
@@ -84,7 +86,8 @@ export function layersNeeded(p: PlanIn): Set<number> {
   const { run, g } = p, ks = new Set<number>();
   const both = (k: number) => { ks.add(k); if (k > 0) ks.add(k - 1); };
   for (const i of run.issues.islands) if (!i.minor) for (let o = 0; o < i.seeds.length; o += 2) both(i.seeds[o]);
-  for (const ov of run.issues.overhangs) for (let o = 0; o < ov.members.length; o += 2) both(ov.members[o]);
+  const win = slopeWindow(g);
+  for (const ov of run.issues.overhangs) for (let o = 0; o < ov.members.length; o += 2) { both(ov.members[o]); if (ov.members[o] >= win) ks.add(ov.members[o] - win); }
   for (const w of weakToFix(run)) for (const k of weakLayers(w, g)) both(k);
   if (run.loads.grip.some((p) => p.ratio >= AT_RISK)) ks.add(0);
   const side = (k: number) => k + Math.ceil((HOLE_D / 2 + 0.15) / g.layerHeight);
@@ -422,7 +425,9 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
     }
     if (!n) skips.push({ for: f, why: 'no place found for a support under it' });
   }
-  // overhangs: the unsupported pixels of each overhanging piece
+  // overhangs: the unsupported pixels of each overhanging piece; faces too flat to build alone are gathered from
+  // every overhang (seen from below) and covered together, so neighbouring pieces of one face share their supports
+  const slope = spanSet(), slopeK: number[] = [], slopeFor: Fix['for'][] = [], win = slopeWindow(g);
   for (const ov of run.issues.overhangs) {
     const f: Fix['for'] = { kind: 'overhang', at: ov.at, layer: ov.start };
     for (let o = 0; o < ov.members.length; o += 2) {
@@ -431,7 +436,27 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
       const u = overhangSpans(layer(k), labels(k), layer(k - 1), reachMm / g.pitch, g.nx, g.pitch), sp = spanSet();
       for (let q = 0; q < u.row.length; q++) if (u.comp[q] === c) { sp.row.push(u.row[q]); sp.x0.push(u.x0[q]); sp.x1.push(u.x1[q]); }
       supports.push(...supportsFor(sp, g, reachMm, k, TIP_D, f, layer(k - 1)));
+      // the face too flat to build alone, less what the reach already leaves hanging
+      if (k < win) continue;
+      const v = slopeSpans(layer(k), labels(k), layer(k - 1), layer(k - win), slopeReach(g), g.nx, g.pitch), vs = spanSet();
+      for (let q = 0; q < v.row.length; q++) if (v.comp[q] === c) { vs.row.push(v.row[q]); vs.x0.push(v.x0[q]); vs.x1.push(v.x1[q]); }
+      if (!vs.row.length) continue;
+      const rest = runsOp(spanRuns(vs, g.ny), spanRuns(sp, g.ny), 'sub');
+      for (let j = 0; j < g.ny; j++) for (let q = rest.start[j]; q < rest.start[j + 1]; q++) { slope.row.push(j); slope.x0.push(rest.x0[q]); slope.x1.push(rest.x1[q]); slopeK.push(k); slopeFor.push(f); }
     }
+  }
+  // a lattice SUPPORT_GAP apart (the face bridges between its nodes), then a tip wherever the face is still farther
+  // than the lattice's half-diagonal from one (thin bands, rims); each tip at the layer where the face is at that
+  // spot, the nearest face pixel to it
+  for (const [x, y] of coverPoints(slope, g, SUPPORT_GAP / Math.SQRT2, SUPPORT_GAP)) {
+    const i = (x - g.origin[0]) / g.pitch - 0.5, j = (y - g.origin[1]) / g.pitch - 0.5;
+    let best = -1, bd = Infinity, bi = 0;
+    for (let s2 = 0; s2 < slope.row.length; s2++) {
+      const dy = slope.row[s2] - j, xi = Math.max(slope.x0[s2], Math.min(slope.x1[s2], Math.round(i))), d = Math.hypot(xi - i, dy);
+      if (d < bd) { bd = d; best = s2; bi = xi; }
+    }
+    if (best < 0 || slopeK[best] < 1) continue;
+    supports.push({ x: g.origin[0] + (bi + 0.5) * g.pitch, y: g.origin[1] + (slope.row[best] + 0.5) * g.pitch, k: slopeK[best], d: TIP_D, for: slopeFor[best] });
   }
   // weak spots: thicker tips under the downward faces of the piece being pulled
   const S = s.material.strengthGreen, aTip = Math.PI * (WEAK_TIP_D / 2) ** 2;

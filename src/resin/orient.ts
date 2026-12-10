@@ -228,7 +228,7 @@ export function sliceScore(m: MeshData, down: V3, maxPx = 220, maxLayers = 220):
   };
   const sweep = new LayerSweep(tris, g);
   // overhangs are judged on the mesh (SELF_SUPPORT_DEG): a reach of one pixel keeps the scan quick
-  const facts = scanLayers((k) => sweep.at(k), g, 1, 0, g.nLayers);
+  const facts = scanLayers((k) => sweep.at(k), g, 1, 0, g.nLayers, undefined, false);
   const iss = findIssues(facts, g), A = iss.perLayer.area;
   let peak = 0, sum = 0, n = 0, jump = 0;
   for (let k = 0; k < A.length; k++) {

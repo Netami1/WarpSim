@@ -2,7 +2,7 @@
 // what its range needs (the triangles that reach into it, as plain xyz, or a sliced file's encoded layers),
 // makes the layers, and sends back the per-layer facts.
 import type { MeshData } from '../sim/types';
-import { firstSliced, layerZ, zRanges, type Grid, type LayerFacts, type Runs } from './layerscan';
+import { firstSliced, layerZ, slopeWindow, zRanges, type Grid, type LayerFacts, type Runs } from './layerscan';
 import { fileLayers, type SlicedFile } from './formats/sliced';
 import { geomEmpty, geomFor, type FixGeom } from './fix/shapes';
 import { mergeHits, type ColumnHits } from './fix/columns';
@@ -92,7 +92,7 @@ function fromFor(input: LayerInput, g: Grid, first: number, k1: number, fix: Fix
 export async function scanWith(input: LayerInput, g: Grid, reach: number, gaps: Uint8Array, fix: FixGeom | null, onProgress: (f: number) => void, signal?: AbortSignal): Promise<LayerFacts[]> {
   const facts: LayerFacts[] = new Array(g.nLayers);
   await pool(g.nLayers, (k0, k1, id) => {
-    const [from, tr] = fromFor(input, g, firstSliced(k0, gaps), k1, fix);
+    const [from, tr] = fromFor(input, g, firstSliced(k0, gaps, slopeWindow(g)), k1, fix);
     return [{ kind: 'scan', id, grid: g, reach, k0, k1, gaps, ...from } as ScanRequest, tr];
   }, storeFacts(facts), onProgress, signal);
   return facts;

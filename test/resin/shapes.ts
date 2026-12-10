@@ -1,5 +1,6 @@
 // Test shapes for the resin analyses: boxes (as separate closed shells) and a UV sphere.
 import type { MeshData } from '../../src/sim/types';
+import type { Tris } from '../../src/resin/layerscan';
 
 type Box = [number, number, number, number, number, number];
 
@@ -50,4 +51,16 @@ export function inward(m: MeshData): MeshData {
   const indices = m.indices.slice();
   for (let t = 0; t < indices.length; t += 3) { const a = indices[t + 1]; indices[t + 1] = indices[t + 2]; indices[t + 2] = a; }
   return { positions: m.positions, indices };
+}
+
+/** A cone standing on a 2 mm flat on the plate, its sides `deg` from horizontal, `R` mm across the top. */
+export function cone(deg: number, R = 6, seg = 64): Tris {
+  const r0 = 1, H = (R - r0) * Math.tan((deg * Math.PI) / 180), P: number[] = [0, 0, 0, 0, 0, H], I: number[] = [];
+  for (let i = 0; i < seg; i++) { const a = (2 * Math.PI * i) / seg; P.push(r0 * Math.cos(a), r0 * Math.sin(a), 0); }
+  for (let i = 0; i < seg; i++) { const a = (2 * Math.PI * i) / seg; P.push(R * Math.cos(a), R * Math.sin(a), H); }
+  for (let i = 0; i < seg; i++) {
+    const a0 = 2 + i, b0 = 2 + ((i + 1) % seg), a1 = a0 + seg, b1 = b0 + seg;
+    I.push(0, b0, a0, 1, a1, b1, a0, b0, b1, a0, b1, a1);
+  }
+  return { P: Float32Array.from(P), I: Uint32Array.from(I) };
 }

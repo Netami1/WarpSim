@@ -1,4 +1,5 @@
 // Resin mode's cards, advice and issue list, as HTML for the results panel.
+import { SLOPE_DEG } from './layerscan';
 import { BOND_FAIL, BOND_WEAK, type CureStep, type Gap } from './cure';
 import { MINOR_ISLAND_LAYERS, type Issue as GeoIssue } from './issues';
 import { AT_RISK, PLATE_GRIP, type WeakSpot } from './peel';
@@ -58,7 +59,7 @@ export function issueText(i: Issue, run: ResinRun) {
         : i.minor ? `A ${f1(i.area)} mm² piece at ${layers(run, i.start, i.start)} has nothing under it for ${i.attached! - i.start} layer${i.attached! - i.start > 1 ? 's' : ''} before the part reaches it. Usually the next layer pulls it in, at worst leaving a small blemish; a support removes the doubt.`
         : `A ${f1(i.area)} mm² piece starts at ${layers(run, i.start, i.start)} with nothing under it and floats for ${i.end - i.start + 1} layers (${((i.end - i.start + 1) * h).toFixed(1)} mm) until the part reaches it at layer ${i.attached + 1}. Until then only the film holds it: put a support under it.`;
     case 'overhang':
-      return `At ${layers(run, i.start, i.end)}, up to ${f1(i.area)} mm² hangs more than ${run.reach.toFixed(2)} mm past the layer below (worst at layer ${i.peak + 1}). Expect sagging or a rough underside there: add supports, or tilt the part so the face slopes.`;
+      return `At ${layers(run, i.start, i.end)}, up to ${f1(i.area)} mm² of a layer hangs more than ${run.reach.toFixed(2)} mm past the layer below, or lies on a downward face flatter than ${SLOPE_DEG}° (worst at layer ${i.peak + 1}). Expect sagging, a shelf that peels away, or a rough underside there: add supports, or tilt the part so the face is steeper.`;
     case 'cup':
       return `A ${f1(i.area)} mm² opening, ${layers(run, i.start, i.end)}, closed toward the plate and open to the film: every lift pulls a vacuum in it, adding to the peel force. `
         + (i.vented !== null ? `It opens to the vat at layer ${i.vented + 1}; a vent nearer the plate would remove the suction sooner.`
@@ -109,7 +110,7 @@ export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean
   return [
     tile('Peel risk', `${(risk * 100).toFixed(0)}% · ${verdict}`, where, risk >= AT_RISK),
     tile('Islands', String(real), real ? (lost ? `${lost} never joined to the part` : 'all reached later') + (minor ? `, plus ${minor} minor` : '') : minor ? `${minor} minor (reached within ${MINOR_ISLAND_LAYERS} layers)` : 'none', real > 0),
-    tile('Overhangs', String(iss.overhangs.length), iss.overhangs.length ? `worst ${f1(worstOver)} mm² past ${run.reach.toFixed(2)} mm` : `none past ${run.reach.toFixed(2)} mm`),
+    tile('Overhangs', String(iss.overhangs.length), iss.overhangs.length ? `worst ${f1(worstOver)} mm² in one layer` : `none past ${run.reach.toFixed(2)} mm or flatter than ${SLOPE_DEG}°`),
     tile('Suction cups', String(iss.cups.length), iss.cups.length ? `largest ${f1(bigCup)} mm²` : 'none', iss.cups.length > 0),
     tile('Resin traps', String(iss.traps.length), iss.traps.length ? `${f1(trapVol)} mm³ sealed in` : 'none', iss.traps.length > 0),
     cureTile(run, tile),

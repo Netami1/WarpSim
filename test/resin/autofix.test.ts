@@ -8,7 +8,7 @@ import { defaultResinSettings } from '../../src/resin/settings';
 import { autoFix, geomOf, recheck, type FixEnv } from '../../src/resin/fix/autofix';
 import { probeColumns } from '../../src/resin/fix/columns';
 import { fixedSource, fixLayer, withFixes, type FixGeom } from '../../src/resin/fix/shapes';
-import { boxes } from './shapes';
+import { boxes, cone } from './shapes';
 
 type Box = [number, number, number, number, number, number];
 const P = 0.1;
@@ -26,8 +26,8 @@ function env(t: Tris): FixEnv {
   };
 }
 
-async function fix(list: Box[]) {
-  const m = boxes(list), t: Tris = { P: m.positions, I: m.indices }, e = env(t);
+async function fix(list: Box[] | Tris) {
+  const t: Tris = Array.isArray(list) ? (() => { const m = boxes(list); return { P: m.positions, I: m.indices }; })() : list, e = env(t);
   const g = gridFor(t, P, e.s.layerHeight), gaps = gapLayers(e.s, g.nLayers);
   const facts = await e.scan(g, { add: [], cut: [] }, gaps, () => {});
   const before = resinRun(facts, g, e.s, e.reach, gaps);
@@ -136,6 +136,18 @@ describe('plate grip', () => {
     expect(raft[0].shapes[0].t).toBe('slab');
     expect(r.after.loads.grip[0].ratio).toBeLessThan(0.75);
     expect(r.outcomes.find((o) => o.kind === 'grip')?.state).toBe('fixed');
+  });
+});
+
+describe('faces too flat to build alone', () => {
+  it('puts one grid of supports under a 25° cone and the re-check finds nothing left hanging', async () => {
+    const { before, r } = await fix(cone(25, 8));
+    expect(before.issues.overhangs.length).toBeGreaterThan(0);
+    const n = r.fixes.filter((f) => f.what === 'support').length;
+    // the underside is π (8² − 1²) ≈ 198 mm² seen from below: a 2.8 mm grid is about 25 supports, plus the rim's
+    expect(n).toBeGreaterThan(10);
+    expect(n).toBeLessThan(120);
+    expect(r.after.issues.overhangs.reduce((a, o) => a + o.total, 0)).toBeLessThan(2);
   });
 });
 

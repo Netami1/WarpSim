@@ -523,6 +523,64 @@ export function overhangSpans(C: Runs, lc: Int32Array, B: Runs, reach: number, n
   return gaps ? unsupportedSpans(C, lc, runsOp(B, gaps, 'or'), reach) : u;
 }
 
+/**
+ * Downward faces flatter than this (degrees from horizontal) need supports, as resin printing guides advise
+ * (40–45°): each layer reaches only a little past the last, but the shelf they build is a thin cantilever that
+ * sags and peels away. The per-layer reach alone never sees it, so each layer's downward face is also compared
+ * with the layer SLOPE_WINDOW_MM below: on a face at this angle it lies window ÷ tan(angle) away.
+ */
+export const SLOPE_DEG = 40;
+export const SLOPE_WINDOW_MM = 1;
+/** Layers between a face and the layer its slope is judged against (0: the grid is too coarse to tell). */
+export const slopeWindow = (g: { layerHeight: number }) => Math.max(2, Math.round(SLOPE_WINDOW_MM / g.layerHeight));
+/** How far (pixels) a downward-face pixel may lie from the layer slopeWindow below. */
+export const slopeReach = (g: { layerHeight: number; pitch: number }) =>
+  (slopeWindow(g) * g.layerHeight) / Math.tan((SLOPE_DEG * Math.PI) / 180) / g.pitch + 1;
+
+/** The spans of runs R (inside C), each with the component of C it lies in. */
+function spansIn(R: Runs, C: Runs, lc: Int32Array) {
+  const row: number[] = [], x0: number[] = [], x1: number[] = [], comp: number[] = [];
+  for (let j = 0; j < R.start.length - 1; j++)
+    for (let e = R.start[j], q = C.start[j]; e < R.start[j + 1]; e++) {
+      while (q < C.start[j + 1] && C.x1[q] < R.x0[e]) q++;
+      if (q >= C.start[j + 1]) break;
+      row.push(j); x0.push(R.x0[e]); x1.push(R.x1[e]); comp.push(lc[q]);
+    }
+  return { row: Int32Array.from(row), x0: Int32Array.from(x0), x1: Int32Array.from(x1), comp: Int32Array.from(comp) };
+}
+const spanRunsOf = (u: { row: Int32Array; x0: Int32Array; x1: Int32Array }, ny: number): Runs => {
+  const start = new Int32Array(ny + 1);
+  for (let s = 0; s < u.row.length; s++) start[u.row[s] + 1]++;
+  for (let j = 0; j < ny; j++) start[j + 1] += start[j];
+  return { start, x0: u.x0, x1: u.x1 };
+};
+
+/**
+ * The downward face of C (pixels with nothing directly under them on the layer below, B) farther than `reach`
+ * pixels from `far` (the layer slopeWindow below) and from the gaps `far` bridges: faces flatter than SLOPE_DEG.
+ */
+export function slopeSpans(C: Runs, lc: Int32Array, B: Runs, far: Runs, reach: number, nx: number, pitch: number) {
+  const D = runsOp(C, B, 'sub');
+  const none = { row: new Int32Array(0), x0: new Int32Array(0), x1: new Int32Array(0), comp: new Int32Array(0) };
+  if (!D.x0.length) return none;
+  const v = overhangSpans(D, new Int32Array(D.x0.length), far, reach, nx, pitch);
+  return v.row.length ? spansIn(spanRunsOf(v, C.start.length - 1), C, lc) : none;
+}
+
+/**
+ * Pixels of C that need a support: past the overhang reach of the layer below (overhangSpans), or, given the layer
+ * slopeWindow below (`far`, with its reach in pixels), on a face flatter than SLOPE_DEG. Spans as unsupportedSpans.
+ */
+export function needSpans(C: Runs, lc: Int32Array, B: Runs, reach: number, nx: number, pitch: number, far: { runs: Runs; reach: number } | null) {
+  const u = overhangSpans(C, lc, B, reach, nx, pitch);
+  if (!far) return u;
+  const v = slopeSpans(C, lc, B, far.runs, far.reach, nx, pitch);
+  if (!v.row.length) return u;
+  if (!u.row.length) return v;
+  const ny = C.start.length - 1;
+  return spansIn(runsOp(spanRunsOf(u, ny), spanRunsOf(v, ny), 'or'), C, lc);
+}
+
 /** Everything the cross-layer checks need from one layer, small enough to keep for a whole print. */
 export interface LayerFacts {
   /** cured pixels */
@@ -566,8 +624,11 @@ export function layerParts(C: Runs, nx: number) {
 
 export type LayerParts = ReturnType<typeof layerParts>;
 
-/** The facts of layer C, given the layer below (null on layer 0), the overhang reach in pixels and the pixel size (mm, for bridging). */
-export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | null, nx: number, reach: number, under: Runs | null = null, margin = 1, pitch = 0) {
+/**
+ * The facts of layer C, given the layer below (null on layer 0), the overhang reach in pixels and the pixel size
+ * (mm, for bridging); `far`, the layer slopeWindow below and its reach, for the slope check.
+ */
+export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | null, nx: number, reach: number, under: Runs | null = null, margin = 1, pitch = 0, far: { runs: Runs; reach: number } | null = null) {
   const parts = layerParts(C, nx);
   const { sl, E, hl, nHoles } = parts;
   const solid = compStats(C, sl.label, sl.count);
@@ -577,7 +638,7 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
   if (below) {
     solidLinks = touchPairs(C, sl.label, below.runs, below.parts.sl.label);
     holeLinks = overlapPairs(E, hl, below.parts.E, below.parts.hl);
-    const u = overhangSpans(C, sl.label, below.runs, reach, nx, pitch);
+    const u = needSpans(C, sl.label, below.runs, reach, nx, pitch, far);
     for (let s = 0; s < u.row.length; s++) {
       const len = u.x1[s] - u.x0[s] + 1, c = u.comp[s];
       unsup[c] += len; usx[c] += ((u.x0[s] + u.x1[s] + 1) / 2) * len; usy[c] += (u.row[s] + 0.5) * len;
@@ -626,9 +687,9 @@ export function factBuffers(f: LayerFacts): ArrayBuffer[] {
 /** How far (pixels) from the layer below a filled gap must be to count: as wide as it is tall, at least 1. */
 export const gapMargin = (g: Grid, layers: number) => Math.max(1, Math.round((layers * g.layerHeight) / g.pitch));
 
-/** The first layer a scan of [k0, …) must slice: the one below k0, and the gap layers under that. */
-export const firstSliced = (k0: number, gaps?: Uint8Array) => {
-  let lo = Math.max(0, k0 - 1);
+/** The first layer a scan of [k0, …) must slice: the one below k0, the gap layers under that, and `win` (the slope window) down. */
+export const firstSliced = (k0: number, gaps?: Uint8Array, win = 0) => {
+  let lo = Math.max(0, k0 - Math.max(1, win));
   if (gaps) for (let k = k0; k < Math.min(gaps.length, k0 + 64); k++) lo = Math.min(lo, Math.max(0, k - 1 - gaps[k]));
   return lo;
 };
@@ -637,26 +698,30 @@ export const firstSliced = (k0: number, gaps?: Uint8Array) => {
  * Scans layers [k0, k1) in this thread (workers each run one range); the layers below k0 are sliced for links.
  * `gaps[k]`, when given, is how many empty layers under a downward face of layer k fill in (from the cure).
  */
-export function scanStack(t: Tris, g: Grid, reach: number, k0 = 0, k1 = g.nLayers, gaps?: Uint8Array): LayerFacts[] {
+export function scanStack(t: Tris, g: Grid, reach: number, k0 = 0, k1 = g.nLayers, gaps?: Uint8Array, slope = true): LayerFacts[] {
   const sweep = new LayerSweep(t, g);
-  return scanLayers((k) => sweep.at(k), g, reach, k0, k1, gaps);
+  return scanLayers((k) => sweep.at(k), g, reach, k0, k1, gaps, slope);
 }
 
-/** scanStack over any source of layers: `at(k)` gives layer k's runs on g, called with k going up. */
-export function scanLayers(at: (k: number) => Runs, g: Grid, reach: number, k0 = 0, k1 = g.nLayers, gaps?: Uint8Array): LayerFacts[] {
+/**
+ * scanStack over any source of layers: `at(k)` gives layer k's runs on g, called with k going up. `slope`: also
+ * flag downward faces flatter than SLOPE_DEG (see slopeWindow).
+ */
+export function scanLayers(at: (k: number) => Runs, g: Grid, reach: number, k0 = 0, k1 = g.nLayers, gaps?: Uint8Array, slope = true): LayerFacts[] {
   const out: LayerFacts[] = [];
-  const hist = new Map<number, Runs>();
+  const hist = new Map<number, Runs>(), win = slope ? slopeWindow(g) : 0, sr = slopeReach(g);
   let below: { runs: Runs; parts: LayerParts } | null = null;
-  for (let k = firstSliced(k0, gaps); k < k1; k++) {
+  for (let k = firstSliced(k0, gaps, win); k < k1; k++) {
     const runs = at(k);
     hist.set(k, runs);
-    hist.delete(k - 1 - (gaps ? 64 : 1));
+    hist.delete(k - 1 - Math.max(gaps ? 64 : 1, win));
     if (k < k0) { if (k === k0 - 1) below = { runs, parts: layerParts(runs, g.nx) }; continue; }
     // the layers 2 … m+1 under this one, merged: where this layer's downward face finds one of them, the gap fills in
     let under: Runs | null = null;
     const m = gaps ? gaps[k] : 0;
     for (let i = 2; i <= m + 1 && k - i >= 0; i++) { const r = hist.get(k - i)!; under = under ? runsOp(under, r, 'or') : r; }
-    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach, under, gapMargin(g, m), g.pitch);
+    const far = win && k - win >= 0 ? { runs: hist.get(k - win)!, reach: sr } : null;
+    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach, under, gapMargin(g, m), g.pitch, far);
     out.push(r.facts);
     below = { runs, parts: r.parts };
   }
