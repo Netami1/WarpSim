@@ -62,9 +62,15 @@ printer's vat-clean exposure, and take off every bit before the next print.** Pr
 ## WarpSim's prediction
 
 `npx vite-node calibration/resin-reflex/predict.ts` (about 25 s; `CURL=0` skips the curl, about 3 s). Every
-piece checked on its own at the Reflex's 29.7 µm pixel, with the Reflex RS profile and today's estimates: cure
-depth 0.125 mm, Z-bleed 0.204 mm, overhang reach 0.72 mm, peel stress 0.0188 MPa, green strength 25 MPa,
-suction 0.05 MPa.
+piece checked on its own at the Reflex's 29.7 µm pixel, with the Reflex RS profile and the estimates of the
+day the plates were drawn: cure depth 0.125 mm, Z-bleed 0.204 mm, overhang reach 0.72 mm, peel stress 0.0188 MPa,
+green strength 25 MPa, suction 0.05 MPa.
+
+**Since run 1, WarpSim uses the measured peel stress (0.009 MPa on the pulsing tank) and green strength (0.7 MPa
+at tip contacts), and its overhang reach is 0.27 mm.** With those, plate A's tilted curl plates hold (37% at
+worst) and run 1's flat ones fail (107%). Plate B, as drawn, now mostly tears off: on the tip ladder only the
+0.6 mm tip under the 4 mm pad holds (0.71), all six cups tear off vented or not, and every ledge is flagged.
+The tables below are its predictions with the old estimates; rerun `predict.ts` for today's.
 
 **Tip ladder**: the load ratio of each pad on its tip (above 1 it tears off). In brackets the green strength
 (MPa) it would take to hold it, at this peel stress: the first pad that holds and the last one that tears off

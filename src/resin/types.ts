@@ -2,7 +2,7 @@
 // Units: mm, s, N, MPa unless a name says otherwise.
 
 /** How a layer comes off the vat floor: the film type, or the vat's release mechanism. */
-export type ReleaseKind = 'fep' | 'nfep' | 'acf' | 'tilt' | 'flex';
+export type ReleaseKind = 'fep' | 'nfep' | 'acf' | 'pulse' | 'tilt' | 'flex';
 
 export interface ResinPrinter {
   id: string;

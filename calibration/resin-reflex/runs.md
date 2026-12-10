@@ -32,6 +32,9 @@ Reflex has a load cell, and its force curve settles the run:
   contacts (9.05 mm²) tore them at about 0.8 MPa, against WarpSim's 25 MPa green strength. The tips (one
   layer of contact, at the normal 1.9 s exposure) hold some 30 times less than WarpSim assumes; the bulk
   green resin may not.
+- WarpSim now uses both: the HeyGears pulsing tank as its own release type (base 0.0081 MPa, 0.009 at these
+  settings) and green strength 0.7 MPa (at most 0.77, since they broke). Run 1's flat plates then read 107%,
+  the tilted reprint 37%.
 
 | Run | Piece | Flatness after removal | Flatness after post-cure | Predicted (removal / post-cure) | Notes |
 |---|---|---|---|---|---|

@@ -48,10 +48,10 @@ describe('overhang reach', () => {
   it('is under a millimetre for a 50 µm layer on FEP, and longer on a gentler release', () => {
     const s = defaultResinSettings();
     const fep = overhangReach({ ...s, release: 'fep' }), tilt = overhangReach({ ...s, release: 'tilt' });
-    expect(fep).toBeGreaterThan(0.4);
+    expect(fep).toBeGreaterThan(0.1); // 0.2 mm with the green strength measured in calibration run 1
     expect(fep).toBeLessThan(1.2);
     expect(tilt).toBeGreaterThan(fep);
-    expect(overhangReach({ ...s, layerHeight: 0.1 })).toBeCloseTo(2 * fep, 6);
+    expect(overhangReach({ ...s, release: 'fep', layerHeight: 0.1 })).toBeCloseTo(2 * fep, 6);
   });
 });
 

@@ -9,10 +9,10 @@ import { boxes } from './shapes';
 type Box = [number, number, number, number, number, number];
 const s = defaultResinSettings();
 const P = 0.1, H = 0.1;
-function loads(m: MeshData) {
+function loads(m: MeshData, st = s) {
   const t: Tris = { P: m.positions, I: m.indices }, g = gridFor(t, P, H);
   const facts = scanStack(t, g, 0.74 / P);
-  return findLoads(facts, findIssues(facts, g), g, s);
+  return findLoads(facts, findIssues(facts, g), g, st);
 }
 /** A w × w × 2 plate at z 5–7, held on `n` square pillars of side `t` along its edges. */
 function onPillars(w: number, t: number, n = 4): MeshData {
@@ -42,7 +42,8 @@ describe('peel force and load path', () => {
   it('names the pillars as the narrowest section', () => {
     const L = loads(onPillars(20, 0.5));
     const w = L.weak.length ? L.weak[0] : null;
-    if (w) { expect(w.neckLayer).toBeLessThan(50); expect(w.neckArea).toBeCloseTo(1, 0); }
+    // the four 0.5 mm pillars, 1 mm² between them
+    if (w) { expect(w.neckLayer).toBeLessThan(50); expect(w.neckArea * Math.max(1, w.count)).toBeCloseTo(1, 0); }
     expect(L.worst!.layer).toBeGreaterThanOrEqual(50);
   });
 
@@ -54,7 +55,8 @@ describe('peel force and load path', () => {
       [0, 0, 5, 20, 20, 7], [0, 0, 7, 10, 20, 15], [15, 10, 7, 15.5, 10.5, 12], [13, 8, 12, 17, 12, 13],
       [1, 1, 0, 2, 2, 5], [18, 1, 0, 19, 2, 5], [1, 18, 0, 2, 19, 5], [18, 18, 0, 19, 19, 5],
     ]);
-    const L = loads(m);
+    // a strong resin, so that only how the pull is shared decides it (its column alone would fail)
+    const L = loads(m, { ...s, material: { ...s.material, strengthGreen: 25 } });
     expect(L.worst!.ratio).toBeLessThan(0.2);
     expect(L.weak.length).toBe(0);
   });
