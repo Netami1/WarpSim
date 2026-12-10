@@ -66,9 +66,13 @@ function ratioNear({ g, facts, r }: Run, x: number, y: number, rad: number, z0: 
 
 // ------------------------------------------------------------------ the pieces (same numbers as build.py)
 const RAFT = 1.0, PAD_Z = RAFT + 2.0;
-const TIP_D = [0.2, 0.3, 0.45, 0.6], PAD_L = [4, 6, 8, 11];
-const CUP_BORE = [8, 12, 16];
-const LEDGES = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0];
+const TIP_D = [0.3, 0.45, 0.6, 0.8], LADDER_S = [0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0], LADDER_STEP = 12;
+const CUP_BORE = [12, 16, 20], CUP_WALL = 1.2, CUP_TUBE = 1.5, CUP_Z0 = RAFT + 5, CUP_STEP = 2;
+const CUP_ORDER: [number, boolean][] = [[0, false], [0, true], [1, false], [1, true], [2, false], [2, true]];
+const LEDGES = [0.2, 0.3, 0.45, 0.6, 0.8, 1.0, 1.5, 2.0];
+// where build.py puts them
+const CURL_X = [-40, 0, 40], CURL_Y = 18, WALL_X = [-25, 25], WALL_Y = -8;
+const LADDER_AT = [-41, 2], CUPS_AT = [50, 10], LEDGES_AT = [48, -36];
 const SLOTS = [1, 2, 3, 4, 5, 6, 7, 8];
 
 const only = process.env.ONLY;
@@ -77,15 +81,15 @@ const files = readdirSync(DIR).filter((f) => f.endsWith('.stl')).map((f) => f.re
 
 if (want('B_tip_ladder') && files.includes('B_tip_ladder')) {
   const R = run(stl(join(DIR, 'B_tip_ladder.stl')));
-  const step = 14, x0 = -60 - 1.5 * step, y0 = 1.5 * step;
-  console.log('Tip ladder (plate B): load ratio of each pad on its one tip (above 1 it tears off); in brackets the');
-  console.log('green strength, MPa, below which it would tear off with this peel stress');
-  console.log(`| tip \\ pad | ${PAD_L.map((L) => `${L} mm`).join(' | ')} |`);
-  console.log(`|---|${PAD_L.map(() => '---').join('|')}|`);
+  const step = LADDER_STEP, x0 = LADDER_AT[0] - ((LADDER_S.length - 1) / 2) * step, y0 = LADDER_AT[1] + 1.5 * step;
+  console.log('Tip ladder (plate B): each pad is sized to need the column\'s green strength (at 0.009 MPa of pull) to stay on');
+  console.log('its one tip. Load ratio of each (above 1 it tears off), and in brackets the green strength it needs, MPa');
+  console.log(`| tip \\ column | ${LADDER_S.map((S, c) => `${c + 1}: ${S}`).join(' | ')} |`);
+  console.log(`|---|${LADDER_S.map(() => '---').join('|')}|`);
   TIP_D.forEach((d, row) => {
-    const cells = PAD_L.map((L, col) => {
+    const cells = LADDER_S.map((_, col) => {
       const q = ratioNear(R, x0 + col * step, y0 - row * step, 1.0, PAD_Z, PAD_Z + 0.3);
-      return `${fmt(q)} (${fmt(q * s.material.strengthGreen, 1)})`;
+      return `${fmt(q)} (${fmt(q * s.material.strengthGreen, 2)})`;
     });
     console.log(`| ${row + 1}: ${d} mm | ${cells.join(' | ')} |`);
   });
@@ -93,18 +97,23 @@ if (want('B_tip_ladder') && files.includes('B_tip_ladder')) {
 }
 
 if (want('B_cups') && files.includes('B_cups')) {
+  // the cups stand on the raft (nothing tears): the printer's force curve reads them, each over its own tube's layers
   const R = run(stl(join(DIR, 'B_cups.stl')));
-  const xs = [25 - 22, 25 - 2, 25 + 22];
-  console.log('Cups (plate B), each on three 0.45 mm tips: load ratio unvented (N) and vented (V), and the suction');
-  console.log('(MPa) above which the unvented one would tear off, from the pair (the ratio grows in step with it)');
-  console.log('| bore | N | V | cup found (N / V) | tears off unvented above |');
-  console.log('|---|---|---|---|---|');
-  CUP_BORE.forEach((b, i) => {
-    const zf = PAD_Z, z1 = zf + 1.4;
-    const n = ratioNear(R, xs[i], 15 + 11, b / 2 + 1, zf, z1), v = ratioNear(R, xs[i], 15 - 11, b / 2 + 1, zf, z1);
-    const found = (y: number) => R.r.issues.cups.some((c) => Math.hypot(c.at[0] - xs[i], c.at[1] - y) < b / 2 + 1);
-    const perMPa = (n - v) / CUP_PRESSURE;
-    console.log(`| ${i + 1}: ${b} mm | ${fmt(n)} | ${fmt(v)} | ${found(26) ? 'yes' : 'no'} / ${found(4) ? 'yes' : 'no'} | ${perMPa > 0 ? fmt((1 - v) / perMPa, 3) : '-'} MPa |`);
+  const xs = [CUPS_AT[0] - 23, CUPS_AT[0], CUPS_AT[0] + 23], h = s.layerHeight, F = R.r.loads.force, sig = R.r.loads.peelStress;
+  const layer = (z: number) => Math.round((z - R.g.z0) / h); // index of the layer from z to z + h
+  const avg = (k0: number, k1: number) => { let t = 0; for (let k = k0; k < k1; k++) t += F[k] ?? 0; return t / (k1 - k0); };
+  console.log(`Cups (plate B), on the raft: the plate's pull layer by layer from the force curve. Over each cup's tube`);
+  console.log(`it is the pedestals still printing (read over the gap after it) + the tube's ring + its suction. WarpSim's`);
+  console.log(`cups alone, with its suction of ${CUP_PRESSURE} MPa on an unvented bore and the film at ${fmt(sig, 4)} MPa:`);
+  console.log('| cup | tube: layers | pull over the tube | gap after: layers | pull over the gap | ring | suction, at 0.05 MPa | cup found |');
+  console.log('|---|---|---|---|---|---|---|---|');
+  CUP_ORDER.forEach(([bi, vented], j) => {
+    const b = CUP_BORE[bi], zt = CUP_Z0 + CUP_STEP * j, ro = b / 2 + CUP_WALL;
+    const kt0 = layer(zt), kt1 = layer(zt + CUP_TUBE), kg1 = layer(zt + CUP_STEP);
+    const y = CUPS_AT[1] + (vented ? -12.5 : 12.5);
+    const found = R.r.issues.cups.some((c) => Math.hypot(c.at[0] - xs[bi], c.at[1] - y) < b / 2 + 1);
+    const ring = sig * Math.PI * (ro * ro - (b / 2) ** 2);
+    console.log(`| ${bi + 1}${vented ? 'V' : 'N'}: ${b} mm | ${kt0 + 1}–${kt1} | ${fmt(avg(kt0, kt1), 1)} N | ${kt1 + 1}–${kg1} | ${fmt(avg(kt1, kg1), 1)} N | ${fmt(ring, 1)} N | ${vented ? '-' : `${fmt(CUP_PRESSURE * Math.PI * (b / 2) ** 2, 1)} N`} | ${found ? 'yes' : 'no'} |`);
   });
   console.log();
 }
@@ -114,7 +123,7 @@ if (want('B_ledges') && files.includes('B_ledges')) {
   const t = stl(join(DIR, 'B_ledges.stl')), g = gridFor(t, s.pitch, s.layerHeight), zr = zRanges(t);
   const k = Math.round((RAFT + 2.0) / s.layerHeight);
   const C = sliceOne(t, zr, g, k), u = unsupportedSpans(C, layerParts(C, g.nx).sl.label, sliceOne(t, zr, g, k - 1), reach / s.pitch);
-  const x0 = 30 - 18, px2 = s.pitch * s.pitch;
+  const x0 = LEDGES_AT[0] - (LEDGES.length * 6) / 2, px2 = s.pitch * s.pitch;
   const area = LEDGES.map(() => 0);
   for (let q = 0; q < u.row.length; q++)
     for (let i = u.x0[q]; i <= u.x1[q]; i++) {
@@ -195,7 +204,7 @@ if (process.env.CURL !== '0') {
     const c = solveCurl(stl(join(DIR, `${name}.stl`)), s);
     if (!c) continue;
     // tilted 45° (build.py curl_frame): a along its length, c through it from the lower face
-    const cx = -70 + 50 * i, cy = 30, th = Math.PI / 4, cs = Math.cos(th), sn = Math.sin(th), z0 = RAFT + 3;
+    const cx = CURL_X[i], cy = CURL_Y, th = Math.PI / 4, cs = Math.cos(th), sn = Math.sin(th), z0 = RAFT + 3;
     const ox = cx - (40 * cs + t * sn) / 2 + t * sn;
     const toLocal = (p: number[]) => { const dx = p[0] - ox, dz = p[2] - z0; return [dx * cs + dz * sn, p[1] - cy, -dx * sn + dz * cs]; };
     const step = Math.max(c.grid.dx, c.grid.dz);
@@ -210,7 +219,7 @@ if (process.env.CURL !== '0') {
     const c = solveCurl(stl(join(DIR, `${name}.stl`)), s);
     if (!c) continue;
     // the +y face above its markers (they stand 0.3 mm proud from 2 to 4 mm up): the outermost node of each column
-    const cx = -60 + 55 * i, cy = -15, face = cy + t / 2;
+    const cx = WALL_X[i], cy = WALL_Y, face = cy + t / 2;
     const out = new Map<string, number>();
     const G = c.grid, NX = G.nx + 1, NY = G.ny + 1;
     for (const g of c.nodes) {

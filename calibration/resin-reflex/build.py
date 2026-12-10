@@ -3,7 +3,8 @@
 Two plates, as STL, already on the plate (z = 0 is the build plate) with their own rafts and supports:
 the slicer adds nothing (no supports, no raft, no hollowing, no moving).
 
-Plate A, safe (nothing on it should fail), measured with calipers, a light and the scanner:
+Plate A, safe (nothing on it should fail), measured with calipers, a light and the scanner, kept to the middle
+of the plate (pieces near its edges stick too hard):
   - curl plates: 40 x 20 mm at 1, 2 and 3 mm thick, tilted 45 degrees (lower end 3 mm above a raft) on
     support tips under the lower face. Their top faces, scanned after removal and again after post-cure,
     give the cure shrinkage that locks in while printing (WarpSim's LOCKED) and the post-cure shrinkage.
@@ -15,13 +16,15 @@ Plate A, safe (nothing on it should fail), measured with calipers, a light and t
     it: slots shorter than that Z-bleed close. Which ones stay open (hold to a bright light) gives the
     bleed depth to a layer, and with a second run at another exposure, both of the resin's cure constants.
 
-Plate B, sacrificial (pieces are meant to break: check the vat film afterwards, see README):
-  - tip ladder: 16 thin pads (0.3 mm), 4, 6, 8 and 11 mm square, each held by one support tip of 0.2,
-    0.3, 0.45 or 0.6 mm. Which pads tear off gives the green resin's strength against the film's peel.
-  - cups: open cups of 8, 12 and 16 mm bore on three 0.45 mm tips, each unvented and vented (a hole
-    in the floor). Unvented cups pull harder (suction); pairs that break unvented but hold vented give
-    the suction.
-  - ledge wall: ledges 0.5 to 4 mm long sticking out of a wall with nothing under them. How far each
+Plate B, sacrificial (pads are meant to tear off: check the vat film afterwards, see README), drawn for
+run 1's numbers (the film pulls 0.009 MPa; tip contacts hold about 0.7 MPa):
+  - tip ladder: 4 x 7 thin pads (0.3 mm), each on one tip of 0.3, 0.45, 0.6 or 0.8 mm, sized so each column
+    needs the same green strength (0.25 to 2 MPa) to hold. Which pads tear off gives the green resin's strength
+    at a tip, and whether it depends on the tip's size.
+  - cups: tubes of 12, 16 and 20 mm bore on solid pedestals standing on the raft, unvented and vented (a slot
+    at the tube's foot). Nothing tears: each tube prints on its own layers, so the printer's force curve gives
+    each cup's suction (the pull over its tube, less the pull over the layers after it, less its ring).
+  - ledge wall: ledges 0.2 to 2 mm long sticking out of a wall with nothing under them. How far each
     actually prints gives the overhang reach.
 
 Scan markers on the scanned pieces: distinct 5 x 5 glyphs, 0.3 mm proud, on top faces near the corners
@@ -171,6 +174,17 @@ def write_stl(path, mesh):
             f.write(struct.pack("<12fH", *[x / ln for x in nrm], *a, *b, *c, 0))
 
 
+def closed(mesh):
+    """Every edge used once each way: closed shells, faces out consistently."""
+    from collections import Counter
+    key = lambda p: tuple(round(x, 5) for x in p)
+    e = Counter()
+    for a, b, c in mesh.tris:
+        for u, v in ((a, b), (b, c), (c, a)):
+            e[(key(u), key(v))] += 1
+    return all(n == e.get((v, u), 0) for (u, v), n in e.items())
+
+
 def signed_volume(mesh):
     s = 0.0
     for a, b, c in mesh.tris:
@@ -261,57 +275,101 @@ def slot_coupon(cx, cy):
 
 # ------------------------------------------------------------------ plate B (sacrificial)
 
-TIP_D = [0.20, 0.30, 0.45, 0.60]   # rows
-PAD_L = [4.0, 6.0, 8.0, 11.0]      # columns
+# Drawn for what run 1 measured (runs.md): the film pulls PEEL = 0.009 MPa, and 0.6 mm tip contacts tore at
+# under 0.77 MPa (WarpSim takes 0.7).
+PEEL = 0.009
+TIP_D = [0.30, 0.45, 0.60, 0.80]                   # rows
+LADDER_S = [0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0]   # columns: the green strength (MPa) each pad needs to hold
 PAD_T, PAD_Z = 0.3, RAFT + 2.0
-CUP_BORE = [8.0, 12.0, 16.0]
-CUP_WALL, CUP_FLOOR, CUP_H, CUP_TIP, VENT = 1.0, 0.4, 1.0, 0.45, 2.0
-LEDGES = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0]
+LADDER_STEP = 12.0
+
+
+def pad_side(d, strength):
+    """The pad side (mm, to 0.05) whose pull, PEEL x side^2, is strength x the tip's contact area."""
+    return round(math.sqrt(strength * math.pi * d * d / 4 / PEEL) * 20) / 20
 
 
 def tip_ladder(cx, cy):
-    step = 14.0
-    x0, y0 = cx - 1.5 * step, cy + 1.5 * step
+    """4 rows of tips (0.3 to 0.8 mm) x 7 pads, sized so that every column needs the same green strength to hold
+    (0.25 to 2 MPa): the first pad of a row to tear off gives it, and the rows show whether bigger tips hold more."""
+    n, step = len(LADDER_S), LADDER_STEP
+    x0, y0 = cx - (n - 1) / 2 * step, cy + 1.5 * step
     m = Mesh()
     for r, d in enumerate(TIP_D):
-        for c, L in enumerate(PAD_L):
-            px, py = x0 + c * step, y0 - r * step
+        for c, S in enumerate(LADDER_S):
+            px, py, L = x0 + c * step, y0 - r * step, pad_side(d, S)
             m.add(tip(px, py, PAD_Z, d)).add(box(px - L / 2, py - L / 2, PAD_Z, px + L / 2, py + L / 2, PAD_Z + PAD_T))
-        m.add(label(str(r + 1), x0 - step / 2 - 1.5, y0 - r * step + 1.25, RAFT))
-    lo_x, hi_x = x0 - step / 2 - 2.0, x0 + 3 * step + step / 2
-    lo_y, hi_y = y0 - 3 * step - step / 2, y0 + step / 2
-    # column labels: 1-4 dots along the top edge
-    for c in range(len(PAD_L)):
+        m.add(label(str(r + 1), x0 - step / 2 - 2.0, y0 - r * step + 1.25, RAFT))
+    lo_x, hi_x = x0 - step / 2 - 2.5, x0 + (n - 1) * step + step / 2
+    lo_y, hi_y = y0 - 3 * step - step / 2, y0 + step / 2 + 1.0
+    # column labels: 1-7 dots along the top edge
+    for c in range(n):
         for k in range(c + 1):
-            xd = x0 + c * step - 1.5 + k * 1.0
-            m.add(box(xd, hi_y - 0.4, RAFT, xd + 0.6, hi_y + 0.2, RAFT + MARK))
+            xd = x0 + c * step - 2.4 + k * 0.7
+            m.add(box(xd, hi_y - 1.0, RAFT, xd + 0.45, hi_y - 0.4, RAFT + MARK))
     return Mesh().add(box(lo_x - MARGIN, lo_y - MARGIN, 0, hi_x + MARGIN, hi_y + MARGIN, RAFT)).add(m)
 
 
-def cup(cx, cy, bore, vented):
-    ro = bore / 2 + CUP_WALL
-    zf = PAD_Z
+def arc_ring(cx, cy, z0, z1, ri, ro, gap, n=64):
+    """A tube (bore ri, outside ro) with a slot `gap` mm wide cut through its wall at +x: a C, one closed shell."""
+    half = math.asin(gap / 2 / ri) if gap / 2 < ri else math.pi / 2
+    a0, a1 = half, 2 * math.pi - half
+    ang = [a0 + (a1 - a0) * i / n for i in range(n + 1)]
+    ring = lambda z, r: [(cx + r * math.cos(a), cy + r * math.sin(a), z) for a in ang]
+    ol, oh, il, ih = ring(z0, ro), ring(z1, ro), ring(z0, ri), ring(z1, ri)
     m = Mesh()
-    for k in range(3):
-        a = 2 * math.pi * k / 3 + math.pi / 2
-        m.add(tip(cx + 0.6 * ro * math.cos(a), cy + 0.6 * ro * math.sin(a), zf, CUP_TIP))
-    m.add(annulus(cx, cy, zf, zf + CUP_FLOOR, VENT / 2, ro) if vented else frustum(cx, cy, zf, zf + CUP_FLOOR, ro, ro, 64))
-    m.add(annulus(cx, cy, zf + CUP_FLOOR, zf + CUP_FLOOR + CUP_H, bore / 2, ro))
+    for i in range(n):
+        j = i + 1
+        m.quad(ol[i], ol[j], oh[j], oh[i])
+        m.quad(il[j], il[i], ih[i], ih[j])
+        m.quad(oh[i], oh[j], ih[j], ih[i])
+        m.quad(ol[j], ol[i], il[i], il[j])
+    m.quad(oh[0], ih[0], il[0], ol[0])
+    m.quad(ol[n], il[n], ih[n], oh[n])
+    return m
+
+
+CUP_BORE = [12.0, 16.0, 20.0]
+CUP_WALL, CUP_TUBE, CUP_Z0, CUP_STEP = 1.2, 1.5, RAFT + 5.0, 2.0
+VENT_W, VENT_H = 3.0, 1.0
+CUP_ORDER = [(0, False), (0, True), (1, False), (1, True), (2, False), (2, True)]   # (bore, vented) lowest first
+
+
+def cup_z(bore_i, vented):
+    """Where a cup's open tube starts: each cup's tube prints on its own layers, so the load cell sees each alone."""
+    return CUP_Z0 + CUP_STEP * CUP_ORDER.index((bore_i, vented))
+
+
+def cup(cx, cy, bore, zt, vented):
+    """A solid pedestal from the raft to zt, then an open tube CUP_TUBE tall: sealed toward the plate, open to the
+    film, a suction cup. Vented: a slot VENT_W x VENT_H through the tube's wall at its foot lets resin in."""
+    ro = bore / 2 + CUP_WALL
+    m = Mesh().add(frustum(cx, cy, RAFT, zt, ro, ro, 64))
+    if vented:
+        m.add(arc_ring(cx, cy, zt, zt + VENT_H, bore / 2, ro, VENT_W))
+        m.add(annulus(cx, cy, zt + VENT_H, zt + CUP_TUBE, bore / 2, ro))
+    else:
+        m.add(annulus(cx, cy, zt, zt + CUP_TUBE, bore / 2, ro))
     return m
 
 
 def cups(cx, cy):
+    """Six cups standing on one raft (nothing to tear): N above, V below, bores 12, 16, 20 mm left to right.
+    Read from the printer's force curve, each over its own tube's layers."""
     m = Mesh()
-    xs = [cx - 22, cx - 2, cx + 22]
+    xs = [cx - 23, cx, cx + 23]
     for i, b in enumerate(CUP_BORE):
-        m.add(cup(xs[i], cy + 11, b, False)).add(cup(xs[i], cy - 11, b, True))
-        m.add(label(str(i + 1), xs[i] - 0.75, cy + 22.5, RAFT))
-    m.add(label("N", cx - 36, cy + 12.25, RAFT)).add(label("V", cx - 36, cy - 9.75, RAFT))
-    return Mesh().add(box(cx - 37 - MARGIN, cy - 20 - MARGIN, 0, cx + 31 + MARGIN, cy + 24 + MARGIN, RAFT)).add(m)
+        m.add(cup(xs[i], cy + 12.5, b, cup_z(i, False), False)).add(cup(xs[i], cy - 12.5, b, cup_z(i, True), True))
+        m.add(label(str(i + 1), xs[i] - 0.75, cy + 26.5, RAFT))
+    m.add(label("N", cx - 37.5, cy + 13.75, RAFT)).add(label("V", cx - 37.5, cy - 11.25, RAFT))
+    return Mesh().add(box(cx - 38.5 - MARGIN, cy - 24 - MARGIN, 0, cx + 34.5 + MARGIN, cy + 27.5 + MARGIN, RAFT)).add(m)
+
+
+LEDGES = [0.2, 0.3, 0.45, 0.6, 0.8, 1.0, 1.5, 2.0]
 
 
 def ledge_wall(cx, cy):
-    """A wall 2 mm thick, 5 mm tall; ledges 4 mm wide, 0.6 mm thick, from 3 mm up, out toward +y."""
+    """A wall 2 mm thick, 4 mm tall; ledges 4 mm wide, 0.6 mm thick, from 2 mm up, out toward +y."""
     n = len(LEDGES)
     L = n * 6.0
     x0, y0 = cx - L / 2, cy - 1.0
@@ -320,8 +378,16 @@ def ledge_wall(cx, cy):
         xl = x0 + 1.0 + 6.0 * i
         m.add(box(xl, y0 + 2.0, RAFT + 2.0, xl + 4.0, y0 + 2.0 + e, RAFT + 2.6))
         for k in range(i + 1):  # dots on the wall's top: ledge number
-            m.add(box(xl + 0.3 + 0.8 * k, y0 + 0.7, RAFT + 4.0, xl + 0.8 + 0.8 * k, y0 + 1.3, RAFT + 4.0 + MARK))
+            m.add(box(xl - 0.6 + 0.65 * k, y0 + 0.7, RAFT + 4.0, xl - 0.2 + 0.65 * k, y0 + 1.3, RAFT + 4.0 + MARK))
     return Mesh().add(box(x0 - MARGIN, y0 - MARGIN, 0, x0 + L + MARGIN, y0 + 2.0 + MARGIN, RAFT)).add(m)
+
+
+# where the pieces go (plate centre 0, 0; the Reflex RS plate is 222 x 122 mm). Plate A keeps to the middle:
+# pieces near the plate's edges stick too hard to come off cleanly.
+CURL_X, CURL_Y = [-40.0, 0.0, 40.0], 18.0
+WALL_X, WALL_Y = [-25.0, 25.0], -8.0
+SLOT_X, SLOT_Y = [-20.0, 20.0], -24.0
+LADDER_AT, CUPS_AT, LEDGES_AT = (-41.0, 2.0), (50.0, 10.0), (48.0, -36.0)
 
 
 def main():
@@ -329,23 +395,24 @@ def main():
     refs = {}
     # plate A, Reflex RS plate is 222 x 122 mm, centred on 0, 0
     for i, (t, g) in enumerate([(1, ["triangle", "cross", "ring", "L"]), (2, ["arrow", "T", "Z", "H"]), (3, ["X", "U", "plus2", "E"])]):
-        p, r = curl_plate(-70 + 50 * i, 30, t, g)
+        p, r = curl_plate(CURL_X[i], CURL_Y, t, g)
         pieces[f"A_curl_plate_{t}mm"], refs[f"curl_plate_{t}mm"] = p, r
     for i, (t, g) in enumerate([(1, ["triangle", "cross", "ring", "L", "arrow", "T"]), (2, ["Z", "H", "X", "U", "plus2", "E"])]):
-        p, r = wall(-60 + 55 * i, -15, t, g)
+        p, r = wall(WALL_X[i], WALL_Y, t, g)
         pieces[f"A_wall_{t}mm"], refs[f"wall_{t}mm"] = p, r
-    pieces["A_slots_1"] = slot_coupon(75, -10)
-    pieces["A_slots_2"] = slot_coupon(75, -35)
+    pieces["A_slots_1"] = slot_coupon(SLOT_X[0], SLOT_Y)
+    pieces["A_slots_2"] = slot_coupon(SLOT_X[1], SLOT_Y)
     # plate B
-    pieces["B_tip_ladder"] = tip_ladder(-60, 0)
-    pieces["B_cups"] = cups(25, 15)
-    pieces["B_ledges"] = ledge_wall(30, -35)
+    pieces["B_tip_ladder"] = tip_ladder(*LADDER_AT)
+    pieces["B_cups"] = cups(*CUPS_AT)
+    pieces["B_ledges"] = ledge_wall(*LEDGES_AT)
     plates = {"A": Mesh(), "B": Mesh()}
     for name, m in pieces.items():
         for a, b, c in m.tris:
             for v in (a, b, c):
                 assert v[2] >= -1e-9, name
         assert signed_volume(m) > 0, name
+        assert closed(m), name
         write_stl(HERE / "pieces" / f"{name}.stl", m)
         plates[name[0]].add(m)
     for name, m in refs.items():

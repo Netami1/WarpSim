@@ -49,16 +49,22 @@ Reflex has a load cell, and its force curve settles the run:
 
 ## Plate B (tips, cups, ledges)
 
-Tip ladder: H = held, T = tore off, P = part of the pad left on the tip. Predicted to tear off: 1-8, 1-11, 2-11.
+Drawn for run 1's numbers (0.009 MPa, 0.7 MPa). The first plate B drawn (4 × 4 pads of 4–11 mm, cups on tips)
+was never printed: with those numbers nearly all of it would have torn off.
 
-| Run | Date | Room / resin | 0.2 mm: 4 / 6 / 8 / 11 | 0.3 mm | 0.45 mm | 0.6 mm | Notes |
+Tip ladder: H = held, T = tore off, P = part of the pad left on the tip. Columns need 0.25, 0.35, 0.5, 0.7, 1.0,
+1.4, 2.0 MPa. Predicted: columns 1–4 hold, 5–7 tear off, in every row.
+
+| Run | Date | Room / resin | 0.3 mm: 1–7 | 0.45 mm | 0.6 mm | 0.8 mm | Notes |
 |---|---|---|---|---|---|---|---|
 | 1 | | | | | | | |
 
-| Run | 1N 8 mm | 1V | 2N 12 mm | 2V | 3N 16 mm | 3V | Notes |
-|---|---|---|---|---|---|---|---|
-| 1 | | | | | | | predicted all held (3N at 0.87) |
+Cups, from the force curve: the peel peak over each tube's layers and over the gap after it (N).
 
-| Run | Ledge 0.5 | 1 | 1.5 | 2 | 3 | 4 mm | Notes |
+| Run | 1N 12 mm (121–150 / 151–160) | 1V (161–190 / 191–200) | 2N 16 mm (201–230 / 231–240) | 2V (241–270 / 271–280) | 3N 20 mm (281–310 / 311–320) | 3V (321–350 / 351–360) | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | | | | | | | printed length; predicted clean to about 0.7 mm |
+| 1 | | | | | | | predicted 19.4/13.3, 12.2/11.8, 20.1/9.4, 7.6/7.1, 19.9/3.5, 0.7/0 at 0.05 MPa of suction |
+
+| Run | Ledge 0.2 | 0.3 | 0.45 | 0.6 | 0.8 | 1 | 1.5 | 2 mm | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | | | | | | | | | printed length; predicted clean to about 0.27 mm |
