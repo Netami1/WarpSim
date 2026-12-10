@@ -184,6 +184,8 @@ export class Viewer {
   private overlayClip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
   private overlayOn = false;
   private markerGroup = new THREE.Group();
+  /** auto-fix: what is added (green) and cut away (red, see-through) */
+  private fixGroup = new THREE.Group();
   private markerGeo = new THREE.SphereGeometry(1, 16, 12);
   private stencilGeo: THREE.BufferGeometry | null = null;
   private cap: { h: number; layer: number; vals: Float32Array } | null = null;
@@ -577,11 +579,32 @@ export class Viewer {
     this.applyOverlayClip();
   }
   private applyOverlayClip() {
-    for (const mesh of this.objMeshes.values()) {
+    for (const mesh of [...this.objMeshes.values(), ...(this.fixGroup.children as THREE.Mesh[])]) {
       const m = mesh.material as THREE.MeshStandardMaterial;
       m.clippingPlanes = this.overlayOn ? [this.overlayClip] : null;
       m.needsUpdate = true;
     }
+  }
+
+/**
+ * Auto-fix shapes as plain xyz triangles: additions drawn solid green, cuts see-through red (drawn through the
+ * part, so a hole inside a wall shows). Both are cut at the layer shown, like the part. Null removes them.
+ */
+  setFixes(add: Float32Array | null, cut: Float32Array | null) {
+    for (const m of this.fixGroup.children) { const mesh = m as THREE.Mesh; mesh.geometry.dispose(); (mesh.material as THREE.Material).dispose(); }
+    this.fixGroup.clear();
+    if (!this.fixGroup.parent) this.resultGroup.add(this.fixGroup);
+    const make = (P: Float32Array, mat: THREE.Material, order: number) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.renderOrder = order;
+      this.fixGroup.add(mesh);
+    };
+    if (add?.length) make(add, new THREE.MeshStandardMaterial({ color: 0x2fbf71, roughness: 0.6, metalness: 0.05 }), 2);
+    if (cut?.length) make(cut, new THREE.MeshBasicMaterial({ color: 0xe0453a, transparent: true, opacity: 0.55, depthTest: false, side: THREE.DoubleSide }), 5);
+    this.applyOverlayClip();
   }
 
 /** Small dots at plate positions (e.g. resin issues), drawn through the part; an empty list removes them. */
@@ -633,6 +656,7 @@ export class Viewer {
     const overlay = this.mode === 'layer' || this.mode === 'peel';
     const ghost = !!r && this.mode !== 'model' && !overlay;
     this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || (this.showModel && ghost));
+    this.fixGroup.visible = !this.busy && (this.mode === 'model' || overlay);
     this.applyOverlayClip();
     for (const mesh of this.objMeshes.values()) {
       const m = mesh.material as THREE.MeshStandardMaterial;

@@ -20,15 +20,19 @@ import { drawLegend } from './ui/legend';
 import { defaultResinSettings } from './resin/settings';
 import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
-import { scanFileInWorkers, scanInWorkers } from './resin/run';
+import { columnsWith, layersWith, scanFileInWorkers, scanInWorkers, scanWith, type LayerInput } from './resin/run';
+import { autoFix, fixableCount, geomOf, recheck, type AutoFix, type FixEnv } from './resin/fix/autofix';
+import { fixLayer, fixedSource, moveGeom, shapesTris } from './resin/fix/shapes';
+import { saveFixed } from './resin/fix/export';
+import { fixTabHtml, fixTileHtml } from './resin/fixpanel';
 import { gapLayers } from './resin/cure';
 import { curlSimResult, type CurlResult } from './resin/curl';
 import type { CurlReply, CurlRequest } from './resin/curlworker';
-import { gridFor, sliceOne, zRanges, type Grid, type Runs, type Tris } from './resin/layerscan';
+import { gridFor, runsOp, sliceOne, zRanges, type Grid, type LayerFacts, type Runs, type Tris } from './resin/layerscan';
 import { decodeLayer, isSlicedName, parseSliced, toGrid, unreadableReason, type FileLayers, type SlicedFile } from './resin/formats/sliced';
 import { allLayers, fileGrid, openSliced, type SlicedModel } from './resin/formats/load';
 import { RESIN_PRINTERS } from './resin/printers';
-import { layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
+import { FIX_LAYER_LEGEND, layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
 import { overhangReach } from './resin/issues';
 import { issueLayer, issueList, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
 import { fmtTime, isWarpMode, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
@@ -97,8 +101,15 @@ interface State {
    */
   sliced: { model: SlicedModel; objId: number; centre: [number, number]; minZ: number } | null;
   /** the last resin run's layers when they came from a sliced file: the grid they were decoded onto (file mm) */
-  resinFile: { grid: Grid; src: FileLayers; cache: Map<number, Runs> } | null;
-  resinTab: 'summary' | 'issues';
+  resinFile: { grid: Grid; src: FileLayers; cache: Map<string, Runs> } | null;
+  resinTab: 'summary' | 'issues' | 'fixes';
+  /** the last resin run's layer facts, and how far its layers sit from where they were made (a sliced file's own mm) */
+  resinFacts: LayerFacts[] | null;
+  resinOff: [number, number, number];
+  /** auto-fix of the last resin run: shown after fixing or before; `dirty` once fixes are switched on or off */
+  fix: { r: AutoFix; input: LayerInput; g0: Grid } | null;
+  fixShow: 'after' | 'before';
+  fixDirty: boolean;
 }
 
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
@@ -121,6 +132,7 @@ const st: State = {
   busy: false,
   slicer: '', server: null, local: null, localHandle: null, localMsg: '', pickExplain: false,
   mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinCurl: null, resinCurlF: null, resinLayer: 0, sliced: null, resinFile: null, resinTab: 'summary',
+  resinFacts: null, resinOff: [0, 0, 0], fix: null, fixShow: 'after', fixDirty: false,
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
@@ -175,6 +187,7 @@ function rebuildSettings() {
 }
 function markStale() {
   if (viewerReady) showSettingsInView();
+  if (st.fix) { dropFix(); if (viewerReady) showResinLayer(); }
   st.stale = st.mode === 'resin' ? !!st.resinRun : !!st.result;
   st.sens = st.sens ? st.sens : null;
   renderMetrics();
@@ -260,12 +273,15 @@ const RESIN_VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: 'after', label: 'Curl after removal' },
   { id: 'cured', label: 'Curl after post-cure' },
 ];
+/** The resin run the panel shows: the re-check after auto-fix, or the run itself. */
+function fixShown() { return !!st.fix && st.fixShow === 'after'; }
+function shownRun() { return fixShown() ? st.fix!.r.after : st.resinRun; }
 /** Whether resin view `m` has what it needs to draw. */
 const resinViewReady = (m: ViewMode) => m === 'model' || (isWarpMode(m) ? !!st.resinCurl : !!st.resinRun);
 const isLayerView = () => viewer.mode === 'layer' || viewer.mode === 'peel';
 /** The Layer slider's readout: which layer, its height and its cured area. */
 function resinLayerLabel() {
-  const r = st.resinRun!, k = st.resinLayer, g = r.grid;
+  const r = shownRun()!, k = Math.min(st.resinLayer, r.grid.nLayers - 1), g = r.grid;
   return `${k + 1} / ${g.nLayers} · ${(g.z0 + (k + 1) * g.layerHeight).toFixed(2)} mm · ${r.issues.perLayer.area[k].toFixed(0)} mm²`;
 }
 
@@ -277,7 +293,7 @@ function renderViewControls() {
   const snaps = r?.snapshots ?? [];
   host.innerHTML = `
     <label>View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : r || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
-    ${st.mode === 'resin' && st.resinRun && isLayerView() ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${st.resinRun.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
+    ${st.mode === 'resin' && st.resinRun && isLayerView() ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${shownRun()!.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
     ${r && (isWarpMode(viewer.mode) || ['bed', 'strain'].includes(viewer.mode)) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && isWarpMode(viewer.mode) ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
@@ -483,7 +499,8 @@ const searchKey = () => `${meshId()}|${JSON.stringify(optSettings(st.settings))}
  */
 function updateRunButtons() {
   if (!runButtonsReady) return;
-  const sim = $('btn-sim') as HTMLButtonElement, sens = $('btn-sens') as HTMLButtonElement, opt = $('btn-opt') as HTMLButtonElement;
+  const sim = $('btn-sim') as HTMLButtonElement, sens = $('btn-sens') as HTMLButtonElement, opt = $('btn-opt') as HTMLButtonElement, fix = $('btn-fix') as HTMLButtonElement;
+  fix.hidden = st.mode !== 'resin';
   const sk = searchKey();
   const simDone = !!st.result && lastRun.sim === simKey();
   const sensDone = !!st.sens && lastRun.sens === sk;
@@ -496,6 +513,11 @@ function updateRunButtons() {
     sim.classList.toggle('primary', !done); sim.classList.toggle('done', done);
     sim.title = !st.mesh ? 'Load a model or pick a sample part first' : done ? 'Up to date: nothing has changed since the last simulation' : 'Slice the print into layers and check each one';
     for (const b of [sens, opt]) { b.disabled = true; b.classList.remove('done', 'primary'); b.title = 'Not in resin mode yet'; }
+    const n = done && st.resinRun ? fixableCount(st.resinRun) : 0;
+    fix.disabled = off || !done || !n || !!st.fix;
+    fix.classList.toggle('primary', done && n > 0 && !st.fix); fix.classList.toggle('done', !!st.fix);
+    fix.title = !done ? 'Simulate first: auto-fix works on what the check finds' : st.fix ? 'Done: the Fixes tab has what was added and cut, and how each issue fared'
+      : n ? `Add supports under the islands and overhangs and drill vents into the cups and traps (${n} issue${n === 1 ? '' : 's'}), then check the print again` : 'Nothing to fix';
     return;
   }
   sim.disabled = off || simDone;
@@ -592,6 +614,9 @@ async function simulateResin() {
     if (mesh !== st.mesh) return;
     st.resinFile = gFile && sl ? { grid: gFile, src: allLayers(sl.model.file), cache: new Map() } : null;
     st.resinRun = resinRun(facts, g, s, reach, gaps);
+    st.resinFacts = facts;
+    st.resinOff = sl ? sl.off : [0, 0, 0];
+    dropFix();
     const first = issueList(st.resinRun)[0];
     st.resinLayer = first ? issueLayer(first) : st.resinRun.peakLayer;
     lastRun.resin = key;
@@ -609,11 +634,17 @@ async function simulateResin() {
 }
 /** Draws the chosen layer, coloured by issue, over the part in the Layers view (nothing in the other views). */
 function showResinLayer() {
-  const r = st.resinRun;
+  const r = shownRun();
+  showFixShapes();
   if (!r || !st.mesh || !isLayerView()) { viewer.setLayerOverlay(null); viewer.setMarkers([]); viewer.refresh(); return; }
   const peel = viewer.mode === 'peel';
   const g = r.grid, k = Math.max(0, Math.min(g.nLayers - 1, st.resinLayer));
-  const img = layerImage(layerSource(r), r, k, peel ? 'peel' : 'issues');
+  let fixPx: { add: Runs | null; cut: Runs | null } | null = null;
+  if (fixShown()) {
+    const fl = fixLayer(geomOf(st.fix!.r.fixes), g, k), base = baseSource(g)(k);
+    fixPx = { add: fl.add, cut: fl.cut ? runsOp(fl.cut, base, 'and') : null };
+  }
+  const img = layerImage(layerSource(r), r, k, peel ? 'peel' : 'issues', fixPx);
   viewer.setLayerOverlay({ rgba: img.rgba, w: img.w, h: img.h, origin: g.origin, size: img.size, z: g.z0 + (k + 1) * g.layerHeight });
   // Peel load: the narrowest sections of the weak spots on this layer; Layers: every issue on it
   const marks = peel
@@ -621,22 +652,39 @@ function showResinLayer() {
     : issueList(r).flatMap((i) => (i.kind !== 'bond' && issueSpans(i, k) ? [{ at: i.at, color: ISSUE_COLORS[i.kind] }] : []));
   viewer.setMarkers(marks, Math.max(0.4, Math.max(g.nx, g.ny) * g.pitch / 120));
   viewer.refresh();
-  renderLegend(peel ? PEEL_LEGEND : LAYER_LEGEND);
+  renderLegend(peel ? PEEL_LEGEND : fixShown() ? FIX_LAYER_LEGEND : LAYER_LEGEND);
 }
-/** Where the Layers view gets a layer: the sliced file's own image (a few kept), or the mesh sliced again. */
-function layerSource(r: ResinRun): (k: number) => Runs {
+/** The fix shapes in the view while the fixed print is shown. */
+function showFixShapes() {
+  if (!fixShown() || st.mode !== 'resin') { viewer.setFixes(null, null); return; }
+  const g = geomOf(st.fix!.r.fixes);
+  viewer.setFixes(shapesTris(g.add, 16), shapesTris(g.cut, 24));
+}
+/** The part's own layers on plate grid g: the sliced file's own image (a few kept), or the mesh sliced again. */
+function baseSource(g: Grid): (k: number) => Runs {
   const fs = st.resinFile;
-  if (fs) return (k) => {
-    let R = fs.cache.get(k);
-    if (!R) {
-      R = toGrid(decodeLayer(fs.src, k), fs.src.map, fs.grid);
-      fs.cache.set(k, R);
-      if (fs.cache.size > 64) fs.cache.delete(fs.cache.keys().next().value!);
-    }
-    return R;
-  };
+  if (fs) {
+    // the file's layers are decoded in its own mm: g moved back by the offset (the fixed print's grid can be larger)
+    const o = st.resinOff, gf: Grid = { ...g, origin: [g.origin[0] - o[0], g.origin[1] - o[1]], z0: g.z0 - o[2] };
+    const gk = `${gf.origin.join(',')}|${gf.nx}|${gf.ny}`;
+    return (k) => {
+      const key = `${gk}|${k}`;
+      let R = fs.cache.get(key);
+      if (!R) {
+        R = toGrid(decodeLayer(fs.src, k), fs.src.map, gf);
+        fs.cache.set(key, R);
+        if (fs.cache.size > 64) fs.cache.delete(fs.cache.keys().next().value!);
+      }
+      return R;
+    };
+  }
   const { t, zr } = trisOf(st.mesh!);
-  return (k) => sliceOne(t, zr, r.grid, k);
+  return (k) => sliceOne(t, zr, g, k);
+}
+/** Where the Layers view gets a layer of run r: the part's own, with the fixes drawn in for the fixed print. */
+function layerSource(r: ResinRun): (k: number) => Runs {
+  const base = baseSource(r.grid);
+  return st.fix && r === st.fix.r.after ? fixedSource(base, geomOf(st.fix.r.fixes), r.grid) : base;
 }
 /** The sliced file's part and how far it now sits from where the file put it, when its own layers apply. */
 function slicedOnPlate() {
@@ -647,6 +695,100 @@ function slicedOnPlate() {
   if (!o || on.length !== 1 || !isIdentity(o.rot)) return null;
   const [ox, oy] = plateOrigin(st.plateSel, L);
   return { model: sl.model, off: [o.x - ox - sl.centre[0], o.y - oy - sl.centre[1], -sl.minZ] as [number, number, number] };
+}
+/** Forgets the auto-fix (the model or settings changed, or the user discarded it). */
+function dropFix() {
+  if (!st.fix) return;
+  st.fix = null; st.fixDirty = false;
+  if (st.resinTab === 'fixes') st.resinTab = 'summary';
+  viewer.setFixes(null, null);
+}
+/** Auto-fix's layers: the pool, on the mesh or the sliced file (its layers are in the file's mm: grids and fixes move by the offset). */
+function fixEnv(input: LayerInput): FixEnv {
+  const s = st.resin, reach = overhangReach(s), o = st.resinOff, file = 'file' in input;
+  const g2 = (g: Grid): Grid => (file ? { ...g, origin: [g.origin[0] - o[0], g.origin[1] - o[1]], z0: g.z0 - o[2] } : g);
+  const f2 = (f: ReturnType<typeof geomOf>) => (file ? moveGeom(f, -o[0], -o[1], -o[2]) : f);
+  return {
+    s, reach,
+    scan: (g, fix, gaps, prog) => scanWith(input, g2(g), reach / g.pitch, gaps, f2(fix), prog, resinAbort?.signal),
+    layers: (g, fix, ks) => layersWith(input, g2(g), ks, f2(fix), resinAbort?.signal),
+    columns: (g, fix, q) => {
+      if (file) { q = q.slice(); for (let i = 0; i < q.length; i += 4) { q[i] -= o[0]; q[i + 1] -= o[1]; } }
+      return columnsWith(input, g2(g), q, f2(fix), resinAbort?.signal);
+    },
+  };
+}
+/** Runs auto-fix on the last resin run and shows the fixed print. */
+async function runAutoFix() {
+  const run = st.resinRun, facts = st.resinFacts;
+  if (!run || !facts || st.busy || st.fix || !st.mesh) return;
+  const sl = slicedOnPlate();
+  const input: LayerInput = st.resinFile && sl ? { file: sl.model.file } : { mesh: st.mesh };
+  setBusy(true);
+  showProgress('Auto-fix', 0);
+  resinAbort = new AbortController();
+  try {
+    const r = await autoFix(fixEnv(input), run.grid, run, facts, (t, f) => showProgress(`Auto-fix · ${t}`, f));
+    if (run !== st.resinRun) return;
+    st.fix = { r, input, g0: run.grid }; st.fixShow = 'after'; st.fixDirty = false; st.resinTab = 'fixes';
+    if (!isLayerView()) viewer.mode = 'layer';
+    showResinLayer();
+  } catch (e) {
+    if ((e as Error).name !== 'AbortError') alert(`Auto-fix failed: ${(e as Error).message}`);
+  } finally {
+    resinAbort = null;
+    setBusy(false);
+    renderViewControls(); renderMetrics(); renderTabs();
+  }
+}
+/** Checks the print again with only the fixes switched on. */
+async function recheckFixes() {
+  const fx = st.fix;
+  if (!fx || st.busy) return;
+  setBusy(true);
+  showProgress('Checking the fixed print', 0);
+  resinAbort = new AbortController();
+  try {
+    const r = await recheck(fixEnv(fx.input), fx.g0, fx.r, (f) => showProgress('Checking the fixed print', f));
+    if (st.fix !== fx) return;
+    fx.r = r; st.fixDirty = false; st.fixShow = 'after';
+    showResinLayer();
+  } catch (e) {
+    if ((e as Error).name !== 'AbortError') alert(`Check failed: ${(e as Error).message}`);
+  } finally {
+    resinAbort = null;
+    setBusy(false);
+    renderViewControls(); renderMetrics(); renderTabs();
+  }
+}
+/** Saves the fixed part: the mesh as STL, a sliced file in its own format. */
+async function saveFixedPart() {
+  const fx = st.fix;
+  if (!fx || st.busy) return;
+  setBusy(true);
+  showProgress('Saving the fixed part', null, false);
+  try {
+    await nextFrame();
+    const o = st.resinOff;
+    const geom = 'file' in fx.input ? moveGeom(geomOf(fx.r.fixes), -o[0], -o[1], -o[2]) : geomOf(fx.r.fixes);
+    const out = await saveFixed(fx.input, geom, st.modelName || 'part', (f) => showProgress('Saving the fixed part', f, false));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(out.blob);
+    a.download = out.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    if (out.note) alert(out.note);
+  } catch (e) {
+    alert(`Could not save: ${(e as Error).message}`);
+  } finally { setBusy(false); }
+}
+/** Jumps the Layers view to height z. */
+function goToZ(z: number) {
+  const r = shownRun();
+  if (!r) return;
+  st.resinLayer = Math.max(0, Math.min(r.grid.nLayers - 1, Math.round((z - r.grid.z0) / r.grid.layerHeight - 0.5)));
+  if (!isLayerView()) viewer.mode = 'layer';
+  showResinLayer(); renderViewControls();
 }
 let layerFrame = 0;
 /** showResinLayer at most once a frame, for the slider. */
@@ -712,6 +854,7 @@ $('mode-fdm').onclick = () => setMode('fdm');
 $('mode-resin').onclick = () => setMode('resin');
 showMode();
 $('btn-sim').onclick = simulate;
+$('btn-fix').onclick = () => void runAutoFix();
 $('btn-sens').onclick = runSensitivity;
 $('btn-opt').onclick = runOptimize;
 runButtonsReady = true;
@@ -880,7 +1023,8 @@ function sceneChanged(reframe = false) {
   viewer.select(st.selId);
   st.mesh = plateMesh(st.objects, st.plateSel, layout());
   st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
-  st.resinRun = null; st.resinFile = null;
+  st.resinRun = null; st.resinFile = null; st.resinFacts = null;
+  dropFix();
   viewer.setLayerOverlay(null);
   viewer.setMarkers([]);
   updateRunButtons();
@@ -1614,10 +1758,15 @@ function partVerdicts(m: Metrics): { name: string; kind: LiftKind; peelRisk: num
 function renderMetrics() {
   const host = $('metrics');
   if (st.mode === 'resin') {
-    const rr = st.resinRun;
-    host.innerHTML = rr ? resinMetricsHtml(rr, st.resin, st.stale, fmtTime, st.resinCurl?.result ?? st.resinCurlF)
+    const rr = shownRun();
+    host.innerHTML = rr ? (st.fix ? fixTileHtml(st.fix.r, fixShown(), st.fixDirty, true) : '') + resinMetricsHtml(rr, st.resin, st.stale, fmtTime, st.resinCurl?.result ?? st.resinCurlF)
       : st.mesh ? '<p class="muted">Ready. Press <b>Simulate</b> to check each layer for islands, overhangs, suction cups and resin traps.</p>'
         : '<p class="muted">Load a model (with its supports, if it has them), choose the printer and resin, then press <b>Simulate</b>.</p>';
+    host.querySelectorAll<HTMLButtonElement>('[data-fixshow]').forEach((b) => {
+      b.onclick = () => { st.fixShow = b.dataset.fixshow as 'after' | 'before'; showResinLayer(); renderViewControls(); renderMetrics(); renderTabs(); };
+    });
+    const sv = document.getElementById('fix-save');
+    if (sv) sv.onclick = () => void saveFixedPart();
     return;
   }
   const r = st.result;
@@ -1652,16 +1801,40 @@ function renderMetrics() {
 
 function renderTabs() {
   if (st.mode === 'resin') {
-    const rt: { id: State['resinTab']; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'issues', label: 'Issues' }];
+    const rt: { id: State['resinTab']; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'issues', label: 'Issues' }, ...(st.fix ? [{ id: 'fixes' as const, label: 'Fixes' }] : [])];
+    if (st.resinTab === 'fixes' && !st.fix) st.resinTab = 'summary';
     const th = $('tabs');
     th.innerHTML = rt.map((t) => `<button data-tab="${t.id}" class="${st.resinTab === t.id ? 'active' : ''}">${t.label}</button>`).join('');
     th.querySelectorAll('button').forEach((b) => { (b as HTMLButtonElement).onclick = () => { st.resinTab = b.dataset.tab as State['resinTab']; renderTabs(); }; });
-    const body = $('tab-body'), rr = st.resinRun;
+    const body = $('tab-body'), rr = shownRun();
     if (!rr) {
       body.innerHTML = `<p class="muted">WarpSim's resin mode checks a bottom-up resin print layer by layer, from the plate up as it grows: islands with nothing under them, overhangs reaching too far past the layer below, suction cups (cavities closed toward the plate and open to the film) and resin traps. Load the model with its supports to check them too.</p>`;
       return;
     }
     if (st.resinTab === 'summary') { body.innerHTML = resinSummaryHtml(rr); return; }
+    if (st.resinTab === 'fixes' && st.fix) {
+      const fx = st.fix;
+      body.innerHTML = fixTabHtml(fx.r, st.fixDirty);
+      body.querySelectorAll<HTMLInputElement>('input[data-fixon]').forEach((cb) => {
+        if (cb.dataset.mixed) cb.indeterminate = true;
+        cb.onclick = (e) => {
+          e.stopPropagation();
+          const ids = new Set(cb.dataset.fixon!.split(',').map(Number));
+          for (const f of fx.r.fixes) if (ids.has(f.id)) f.on = cb.checked;
+          st.fixDirty = true; st.fixShow = 'after';
+          showResinLayer(); renderMetrics(); renderTabs();
+        };
+      });
+      body.querySelectorAll<HTMLElement>('tr[data-fixgroup]').forEach((tr) => {
+        tr.onclick = () => { const f = fx.r.fixes.find((q) => q.id === +tr.dataset.fixgroup!.split(',')[0]); if (f) goToZ(f.for.at[2]); };
+      });
+      body.querySelectorAll<HTMLElement>('tr[data-outcome]').forEach((tr) => { tr.onclick = () => goToZ(fx.r.outcomes[+tr.dataset.outcome!].at[2]); });
+      const rc = document.getElementById('fix-recheck');
+      if (rc) rc.onclick = () => void recheckFixes();
+      $('fix-save2').onclick = () => void saveFixedPart();
+      $('fix-drop').onclick = () => { dropFix(); showResinLayer(); renderViewControls(); renderMetrics(); renderTabs(); updateRunButtons(); };
+      return;
+    }
     const list = issueList(rr);
     body.innerHTML = resinIssuesHtml(rr, list);
     body.querySelectorAll<HTMLElement>('tr[data-issue]').forEach((tr) => {

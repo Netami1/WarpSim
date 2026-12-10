@@ -1,0 +1,149 @@
+// Auto-fix: plans fixes for what a resin run found, checks the print again with them, and repeats for what is
+// left (a support can uncover an overhang the island hid; a hole can miss), at most MAX_ROUNDS times. The
+// layers come from `FixEnv`, the worker pool in the app and the same code in one thread in the tests.
+import { gapLayers } from '../cure';
+import type { At } from '../issues';
+import type { Grid, LayerFacts, Runs } from '../layerscan';
+import { AT_RISK } from '../peel';
+import { resinRun, type ResinRun } from '../result';
+import type { ResinSettings } from '../types';
+import type { ColumnHits } from './columns';
+import { buildFixes, columnQueries, layersNeeded, planRequests, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
+import { shapesBox, type FixGeom } from './shapes';
+
+export const MAX_ROUNDS = 4;
+
+export interface FixEnv {
+  s: ResinSettings;
+  /** overhang reach, mm */
+  reach: number;
+  scan(g: Grid, fix: FixGeom, gaps: Uint8Array, onProgress: (f: number) => void): Promise<LayerFacts[]>;
+  layers(g: Grid, fix: FixGeom, ks: Set<number>): Promise<Map<number, Runs>>;
+  columns(g: Grid, fix: FixGeom, q: Float64Array): Promise<ColumnHits>;
+}
+
+export type OutcomeState = 'fixed' | 'improved' | 'left' | 'new';
+export interface Outcome { kind: FixFor; at: At; state: OutcomeState; text: string }
+
+export interface AutoFix {
+  fixes: Fix[];
+  /** what could not be fixed, and why (last word per issue) */
+  skips: Skip[];
+  rounds: number;
+  before: ResinRun;
+  after: ResinRun;
+  afterFacts: LayerFacts[];
+  outcomes: Outcome[];
+}
+
+/** The shapes of the fixes switched on. */
+export function geomOf(fixes: Fix[]): FixGeom {
+  const g: FixGeom = { add: [], cut: [] };
+  for (const f of fixes) if (f.on) (f.op === 'add' ? g.add : g.cut).push(...f.shapes);
+  return g;
+}
+
+/** Grid g grown to hold the fixes too (a support's foot can reach past the part), on the same pixels and layers. */
+export function gridWith(g: Grid, fixes: Fix[]): Grid {
+  const b = shapesBox(fixes.filter((f) => f.on && f.op === 'add').flatMap((f) => f.shapes));
+  if (!b) return g;
+  const p = g.pitch, h = g.layerHeight;
+  const left = Math.max(0, Math.ceil((g.origin[0] - b[0]) / p) + 2), down = Math.max(0, Math.ceil((g.origin[1] - b[1]) / p) + 2);
+  const right = Math.max(0, Math.ceil((b[3] - (g.origin[0] + g.nx * p)) / p) + 2), up = Math.max(0, Math.ceil((b[4] - (g.origin[1] + g.ny * p)) / p) + 2);
+  const below = Math.max(0, Math.min(Math.floor(g.z0 / h + 1e-6), Math.ceil((g.z0 - Math.max(0, b[2])) / h - 1e-6)));
+  return {
+    ...g, origin: [g.origin[0] - left * p, g.origin[1] - down * p], nx: g.nx + left + right, ny: g.ny + down + up,
+    z0: g.z0 - below * h, nLayers: g.nLayers + below,
+  };
+}
+
+/** Every issue of a run worth fixing, as (kind, place, size) for comparing runs. */
+function issueList(r: ResinRun) {
+  const out: { kind: FixFor; at: At; size: number; text: string }[] = [];
+  for (const i of r.issues.islands) if (!i.minor) out.push({ kind: 'island', at: i.at, size: i.area, text: `island ${i.area.toFixed(1)} mm²` });
+  for (const o of r.issues.overhangs) out.push({ kind: 'overhang', at: o.at, size: o.area, text: `overhang ${o.area.toFixed(1)} mm²` });
+  for (const w of r.loads.weak) if (w.ratio >= AT_RISK) out.push({ kind: 'weak', at: w.at, size: w.ratio, text: `weak spot at ${Math.round(w.ratio * 100)}%` });
+  for (const c of r.issues.cups) out.push({ kind: 'cup', at: c.at, size: c.area, text: `suction cup ${c.area.toFixed(0)} mm²` });
+  for (const t of r.issues.traps) out.push({ kind: 'trap', at: t.at, size: t.volume, text: `resin trap ${t.volume.toFixed(0)} mm³` });
+  return out;
+}
+
+/** How many issues of a run auto-fix would try. */
+export const fixableCount = (r: ResinRun) => issueList(r).length;
+
+/** Is b the same issue as a, after fixing (same kind, near the same place)? */
+const sameIssue = (a: { kind: FixFor; at: At }, b: { kind: FixFor; at: At }) => {
+  if (a.kind !== b.kind) return false;
+  const dxy = Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1]), dz = Math.abs(a.at[2] - b.at[2]);
+  // a weak spot's place is the centre of the piece pulled, which moves when supports are added under it
+  return a.kind === 'weak' ? dxy < 8 && dz < 3 : dxy < 3 && dz < 1.5;
+};
+
+/** How each issue of the first check fared in the last, and what is new. */
+export function compareRuns(before: ResinRun, after: ResinRun): Outcome[] {
+  const A = issueList(before), B = issueList(after), used = new Set<number>(), out: Outcome[] = [];
+  for (const a of A) {
+    let m = -1;
+    B.forEach((b, i) => { if (m < 0 && !used.has(i) && sameIssue(a, b)) m = i; });
+    if (m < 0) { out.push({ kind: a.kind, at: a.at, state: 'fixed', text: a.text }); continue; }
+    used.add(m);
+    const b = B[m];
+    out.push({ kind: a.kind, at: a.at, state: b.size < a.size * 0.8 ? 'improved' : 'left', text: b.size < a.size * 0.8 ? `${a.text} → ${b.text}` : b.text });
+  }
+  B.forEach((b, i) => { if (!used.has(i)) out.push({ kind: b.kind, at: b.at, state: 'new', text: b.text }); });
+  return out;
+}
+
+/**
+ * Fixes what `first` found on grid g (`facts` its layer facts) and checks the print again, up to MAX_ROUNDS
+ * rounds. `onProgress(text, fraction)` reports each step.
+ */
+export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts: LayerFacts[], onProgress: (text: string, f: number) => void = () => {}): Promise<AutoFix> {
+  const fixes: Fix[] = [];
+  let run = first, facts = firstFacts, g = g0, rounds = 0;
+  const skipOf = new Map<string, Skip>();
+  const key = (f: Skip['for']) => `${f.kind}:${f.at.map((v) => v.toFixed(1)).join(',')}`;
+  for (let round = 1; round <= MAX_ROUNDS; round++) {
+    const tries = (kind: FixFor, at: At) => fixes.filter((f) => sameIssue(f.for, { kind, at })).length;
+    const p: PlanIn = { run, facts, g, s: env.s, tries };
+    const step = (t: string, f: number) => onProgress(`Round ${round}: ${t}`, ((round - 1) + f) / MAX_ROUNDS);
+    step('reading the layers to fix', 0);
+    const geom = geomOf(fixes);
+    const layers = await env.layers(g, geom, layersNeeded(p));
+    const plan = planRequests(p, layers);
+    // issues already tried twice are left: a third identical answer would not do better
+    const fresh = <T extends { for: Skip['for'] }>(list: T[]) => list.filter((r) => {
+      const n = tries(r.for.kind, r.for.at);
+      if (n < 2) return true;
+      skipOf.set(key(r.for), { for: r.for, why: 'still there after two tries' });
+      return false;
+    });
+    plan.supports = fresh(plan.supports); plan.holes = fresh(plan.holes); plan.side = fresh(plan.side);
+    if (!plan.supports.length && !plan.holes.length && !plan.side.length) { for (const s of plan.skips) skipOf.set(key(s.for), s); break; }
+    step('finding where supports land', 0.25);
+    const hits = await env.columns(g, geom, columnQueries(plan.supports, plan.holes));
+    const built = buildFixes(g, plan, hits, fixes.length + 1, round);
+    for (const s of built.skips) skipOf.set(key(s.for), s);
+    if (!built.fixes.length) break;
+    fixes.push(...built.fixes);
+    rounds = round;
+    g = gridWith(g0, fixes);
+    step('checking the print again', 0.4);
+    const gaps = gapLayers(env.s, g.nLayers);
+    facts = await env.scan(g, geomOf(fixes), gaps, (f) => step('checking the print again', 0.4 + 0.6 * f));
+    run = resinRun(facts, g, env.s, env.reach, gaps);
+    if (!issueList(run).length) break;
+  }
+  // skips for issues that ended up fixed anyway are dropped
+  const left = issueList(run);
+  const skips = [...skipOf.values()].filter((s) => left.some((i) => sameIssue(i, s.for)));
+  return { fixes, skips, rounds, before: first, after: run, afterFacts: facts, outcomes: compareRuns(first, run) };
+}
+
+/** Re-checks with the fixes switched on now (after the user turns some off). */
+export async function recheck(env: FixEnv, g0: Grid, fix: AutoFix, onProgress: (f: number) => void = () => {}): Promise<AutoFix> {
+  const g = gridWith(g0, fix.fixes), gaps = gapLayers(env.s, g.nLayers);
+  const facts = await env.scan(g, geomOf(fix.fixes), gaps, onProgress);
+  const after = resinRun(facts, g, env.s, env.reach, gaps);
+  return { ...fix, after, afterFacts: facts, outcomes: compareRuns(fix.before, after) };
+}

@@ -45,6 +45,8 @@ export const LAYER_COLORS = {
   cup: [155, 108, 240],
   trap: [232, 90, 173],
   gap: [240, 240, 240],
+  added: [47, 191, 113],
+  cut: [224, 69, 58],
 } as const;
 const hex = (c: readonly number[]) => `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 export const LAYER_LEGEND = {
@@ -57,6 +59,11 @@ export const LAYER_LEGEND = {
     { color: hex(LAYER_COLORS.trap), label: 'Resin trap: a void that stays sealed' },
     { color: hex(LAYER_COLORS.gap), label: 'Gap fills in: light shining through cures the short gap under this face' },
   ],
+};
+/** The Layers legend with auto-fix's colours added. */
+export const FIX_LAYER_LEGEND = {
+  ...LAYER_LEGEND,
+  items: [...LAYER_LEGEND.items, { color: hex(LAYER_COLORS.added), label: 'Added by auto-fix (supports)' }, { color: hex(LAYER_COLORS.cut), label: 'Cut away by auto-fix (vents, drains)' }],
 };
 
 export const PEEL_COLORS = { good: [10, 172, 35], warning: [251, 179, 21], critical: [220, 60, 61], floating: [120, 124, 130] } as const;
@@ -77,7 +84,7 @@ const MAX_SIDE = 4096;
  * Layer k drawn by class: slices it (and the layer below) again at the analysis pixel and colours each span
  * with the run's verdicts. Row 0 is the lowest y.
  */
-export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mode: 'issues' | 'peel' = 'issues') {
+export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mode: 'issues' | 'peel' = 'issues', fix: { add: Runs | null; cut: Runs | null } | null = null) {
   const g = run.grid, f = Math.max(1, Math.ceil(Math.max(g.nx, g.ny) / MAX_SIDE));
   const w = Math.ceil(g.nx / f), h = Math.ceil(g.ny / f);
   const rgba = new Uint8Array(w * h * 4);
@@ -90,6 +97,12 @@ export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mo
   };
   const C = at(k);
   const parts = layerParts(C, g.nx);
+  // auto-fix: what it added (where cured) and what it cut away, over the verdict colours
+  const paintFix = () => {
+    if (!fix) return;
+    if (fix.add) { const A = runsOp(fix.add, C, 'and'); for (let j = 0; j < g.ny; j++) for (let q = A.start[j]; q < A.start[j + 1]; q++) paint(j, A.x0[q], A.x1[q], LAYER_COLORS.added, 245); }
+    if (fix.cut) for (let j = 0; j < g.ny; j++) for (let q = fix.cut.start[j]; q < fix.cut.start[j + 1]; q++) paint(j, fix.cut.x0[q], fix.cut.x1[q], LAYER_COLORS.cut, 230);
+  };
   const sFlags = run.issues.solidFlags[k], hFlags = run.issues.holeFlags[k];
   if (mode === 'peel') {
     const R = run.loads.ratio[k];
@@ -98,6 +111,7 @@ export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mo
         const r = R?.[parts.sl.label[q]] ?? NaN;
         paint(j, C.x0[q], C.x1[q], Number.isNaN(r) ? PEEL_COLORS.floating : r >= 1 ? PEEL_COLORS.critical : r >= AT_RISK ? PEEL_COLORS.warning : PEEL_COLORS.good, 235);
       }
+    paintFix();
     return { rgba, w, h, size: [w * f * g.pitch, h * f * g.pitch] as [number, number] };
   }
   for (let j = 0; j < g.ny; j++) {
@@ -122,6 +136,7 @@ export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mo
       for (let j = 0; j < g.ny; j++) for (let q = F.start[j]; q < F.start[j + 1]; q++) paint(j, F.x0[q], F.x1[q], LAYER_COLORS.gap, 250);
     }
   }
+  paintFix();
   /** plate mm the picture covers (a whole number of analysis pixels per picture pixel) */
   const size: [number, number] = [w * f * g.pitch, h * f * g.pitch];
   return { rgba, w, h, size };

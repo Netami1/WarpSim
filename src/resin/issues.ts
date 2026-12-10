@@ -48,6 +48,8 @@ export interface Island {
   /** reached within MINOR_ISLAND_LAYERS layers */
   minor: boolean;
   at: At;
+  /** (layer, component) of each piece of it with nothing under it: where it needs holding */
+  seeds: number[];
 }
 export interface Overhang {
   kind: 'overhang';
@@ -59,6 +61,8 @@ export interface Overhang {
   /** unsupported area summed over its layers, mm² */
   total: number;
   at: At;
+  /** (layer, component) of each overhanging piece */
+  members: number[];
 }
 export interface Cup {
   kind: 'cup';
@@ -71,6 +75,8 @@ export interface Cup {
   /** closed over at the top and never vented: it ends as a resin trap */
   sealed: boolean;
   at: At;
+  /** (layer, hole) of its bottom: its first layer's empty regions */
+  seeds: number[];
 }
 export interface Trap {
   kind: 'trap';
@@ -79,6 +85,9 @@ export interface Trap {
   /** mm³ */
   volume: number;
   at: At;
+  /** (layer, hole) of its bottom and of its top */
+  seeds: number[];
+  tops: number[];
 }
 export type Issue = Island | Overhang | Cup | Trap;
 
@@ -131,14 +140,16 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
   }
   const islandOf = new Map<number, Island>();
   for (let k = 0; k < n; k++) {
-    const f = facts[k];
+    const f = facts[k], linked = new Uint8Array(f.solid.n);
+    for (let o = 0; o < f.solidLinks.length; o += 3) linked[f.solidLinks[o]] = 1;
     for (let c = 0; c < f.solid.n; c++) {
       if (!solidFlags[k][c]) continue;
       const root = floatSet.find(sBase[k] + c), a = f.solid.area[c] * px2;
       let isl = islandOf.get(root);
-      if (!isl) islandOf.set(root, (isl = { kind: 'island', start: k, end: k, attached: null, area: 0, minor: false, at: at(f.solid.sx[c], f.solid.sy[c], f.solid.area[c], k) }));
+      if (!isl) islandOf.set(root, (isl = { kind: 'island', start: k, end: k, attached: null, area: 0, minor: false, at: at(f.solid.sx[c], f.solid.sy[c], f.solid.area[c], k), seeds: [] }));
       isl.end = Math.max(isl.end, k);
       isl.area = Math.max(isl.area, a);
+      if (!linked[c]) isl.seeds.push(k, c);
     }
     // a grounded component sitting on a floating one: the island is reached here
     const L = f.solidLinks;
@@ -168,8 +179,9 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       if (!hit(k, c)) continue;
       const root = overSet.find(sBase[k] + c), a = f.unsup[c] * px2;
       let ov = overOf.get(root);
-      if (!ov) overOf.set(root, (ov = { kind: 'overhang', start: k, end: k, peak: k, area: 0, total: 0, at: [0, 0, 0] }));
+      if (!ov) overOf.set(root, (ov = { kind: 'overhang', start: k, end: k, peak: k, area: 0, total: 0, at: [0, 0, 0], members: [] }));
       ov.end = Math.max(ov.end, k);
+      ov.members.push(k, c);
       ov.total += a;
       if (a > ov.area) { ov.area = a; ov.peak = k; ov.at = at(f.usx[c], f.usy[c], f.unsup[c], k); }
     }
@@ -202,8 +214,11 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       holeFlags[k][c] |= 2;
       const root = voids.find(node);
       let t = trapOf.get(root);
-      if (!t) trapOf.set(root, (t = { kind: 'trap', start: k, end: k, volume: 0, at: at(f.hole.sx[c], f.hole.sy[c], f.hole.area[c], k) }));
+      if (!t) trapOf.set(root, (t = { kind: 'trap', start: k, end: k, volume: 0, at: at(f.hole.sx[c], f.hole.sy[c], f.hole.area[c], k), seeds: [], tops: [] }));
+      if (k === t.start) t.seeds.push(k, c);
+      if (k > t.end) t.tops = [];
       t.end = Math.max(t.end, k);
+      if (k === t.end) t.tops.push(k, c);
       t.volume += f.hole.area[c] * px2 * h;
     }
   }
@@ -214,7 +229,8 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       if (!(holeFlags[k][c] & 1)) continue;
       const root = cupSet.find(hBase[k] + c), a = f.hole.area[c] * px2;
       let cup = cupOf.get(root);
-      if (!cup) cupOf.set(root, (cup = { kind: 'cup', start: k, end: k, area: 0, vented: null, sealed: false, at: [0, 0, 0] }));
+      if (!cup) cupOf.set(root, (cup = { kind: 'cup', start: k, end: k, area: 0, vented: null, sealed: false, at: [0, 0, 0], seeds: [] }));
+      if (k === cup.start) cup.seeds.push(k, c);
       cup.end = Math.max(cup.end, k);
       if (holeFlags[k][c] & 2) cup.sealed = true;
       if (a > cup.area) { cup.area = a; cup.at = at(f.hole.sx[c], f.hole.sy[c], f.hole.area[c], k); }

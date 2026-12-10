@@ -1,0 +1,473 @@
+// What to add or cut for each issue a resin run found. Designed from WarpSim's own checks, so that the
+// re-check accepts what it makes:
+// - a pixel needs holding when nothing cured on the layer below lies within the overhang reach. A support tip
+//   under a face holds the pixels within reach + its own radius, so tips go on a square lattice of that radius
+//   × √2 over the pixels that need holding (islands: their whole first layer; overhangs: the unsupported part),
+//   and any pixel the lattice leaves uncovered gets a tip of its own;
+// - a weak spot passes more peel pull than its narrowest section holds. Tips under the piece being pulled, on
+//   its downward faces, share the pull (WarpSim splits a pull among the branches below by what each holds),
+//   enough of them to bring the ratio under TARGET_RATIO;
+// - a suction cup is an empty region closed toward the plate: a hole straight down through its floor, at the
+//   floor's roomiest point, lets resin in. Where the floor reaches the plate or is too thick to drill, the hole
+//   goes sideways through the thinnest wall at the bottom instead;
+// - a resin trap gets the same drain at its bottom and a vent straight up through its ceiling.
+// Supports go straight down to whatever is under them (or the plate); where they land is found by probing the
+// layers (fix/columns.ts), so planning happens in two steps: requests, then fixes once the probe is back.
+import { complement, labelRuns, layerParts, unsupportedSpans, type Grid, type LayerFacts, type Runs } from '../layerscan';
+import type { ResinRun } from '../result';
+import type { ResinSettings } from '../types';
+import type { At } from '../issues';
+import { AT_RISK } from '../peel';
+import { solidAt, packQueries, type ColumnHits } from './columns';
+import type { Shape } from './shapes';
+
+/** Contact diameter of a support tip, and of the thicker tips added for weak spots, mm. */
+export const TIP_D = 0.4;
+export const WEAK_TIP_D = 0.6;
+/** Shaft and foot of a support, mm. */
+export const SHAFT_D = 0.9;
+export const CONE_L = 1.0;
+export const FOOT_D = 2.4;
+export const FOOT_H = 0.4;
+/** Drilled holes: diameter (at most), smallest worth drilling, deepest drill, thickest wall drilled sideways, mm. */
+export const HOLE_D = 1.6;
+export const HOLE_MIN_D = 0.8;
+export const MAX_DRILL = 8;
+export const MAX_SIDE_WALL = 6;
+/** Weak spots are fixed down to this load ratio (under AT_RISK, with room for the tips' own spread). */
+export const TARGET_RATIO = 0.6;
+/** At most this many tips added for one weak spot in one round. */
+const MAX_WEAK_TIPS = 40;
+
+export type FixFor = 'island' | 'overhang' | 'weak' | 'cup' | 'trap';
+export interface Fix {
+  id: number;
+  op: 'add' | 'cut';
+  what: 'support' | 'vent' | 'drain';
+  shapes: Shape[];
+  /** the issue it answers: kind, where, and its layer */
+  for: { kind: FixFor; at: At; layer: number };
+  /** the round of fixing that made it (1 = from the first check) */
+  round: number;
+  on: boolean;
+}
+
+export interface SupportReq { x: number; y: number; k: number; d: number; for: Fix['for'] }
+export interface HoleReq { x: number; y: number; k: number; up: boolean; d: number; for: Fix['for']; what: 'vent' | 'drain'; /** sideways instead, if this one can't be drilled */ alt?: Shape | null }
+/** Something that could not be fixed, and why. */
+export interface Skip { for: Fix['for']; why: string }
+
+export interface PlanIn {
+  run: ResinRun;
+  facts: LayerFacts[];
+  g: Grid;
+  s: ResinSettings;
+  /** how many times each issue (by kind and place) was answered already: a second miss changes approach */
+  tries: (kind: FixFor, at: At) => number;
+}
+
+const layerOfZ = (g: Grid, z: number) => Math.max(0, Math.min(g.nLayers - 1, Math.round((z - g.z0) / g.layerHeight - 0.5)));
+const xOf = (g: Grid, i: number) => g.origin[0] + (i + 0.5) * g.pitch;
+const yOf = (g: Grid, j: number) => g.origin[1] + (j + 0.5) * g.pitch;
+
+/** The layers the planner looks at: each issue's first layers and the one under, for the weak spots a few more. */
+export function layersNeeded(p: PlanIn): Set<number> {
+  const { run, g } = p, ks = new Set<number>();
+  const both = (k: number) => { ks.add(k); if (k > 0) ks.add(k - 1); };
+  for (const i of run.issues.islands) if (!i.minor) for (let o = 0; o < i.seeds.length; o += 2) both(i.seeds[o]);
+  for (const ov of run.issues.overhangs) for (let o = 0; o < ov.members.length; o += 2) both(ov.members[o]);
+  for (const w of weakToFix(run)) { const k = layerOfZ(g, w.at[2]); for (let q = k; q < Math.min(g.nLayers, k + WEAK_SPAN); q++) both(q); }
+  const side = (k: number) => k + Math.ceil((HOLE_D / 2 + 0.15) / g.layerHeight);
+  for (const c of run.issues.cups) for (let o = 0; o < c.seeds.length; o += 2) { both(c.seeds[o]); ks.add(Math.min(g.nLayers - 1, side(c.seeds[o]))); }
+  for (const t of run.issues.traps) {
+    for (let o = 0; o < t.seeds.length; o += 2) { both(t.seeds[o]); ks.add(Math.min(g.nLayers - 1, side(t.seeds[o]))); }
+    for (let o = 0; o < t.tops.length; o += 2) ks.add(t.tops[o]);
+  }
+  return ks;
+}
+
+/** Layers above a weak piece's bottom searched for downward faces to put tips under. */
+const WEAK_SPAN = 24;
+export const weakToFix = (run: ResinRun) => run.loads.weak.filter((w) => w.ratio >= AT_RISK);
+
+// ------------------------------------------------------------------ pixel sets
+
+interface SpanSet { row: number[]; x0: number[]; x1: number[] }
+const spanSet = (): SpanSet => ({ row: [], x0: [], x1: [] });
+
+/** The runs of R labelled c. */
+function compSpans(R: Runs, label: Int32Array, c: number): SpanSet {
+  const out = spanSet();
+  for (let j = 0; j < R.start.length - 1; j++) for (let q = R.start[j]; q < R.start[j + 1]; q++) if (label[q] === c) { out.row.push(j); out.x0.push(R.x0[q]); out.x1.push(R.x1[q]); }
+  return out;
+}
+
+/** A coarse bitmap of a span set: cells of f × f pixels, set where any pixel is. */
+class Cells {
+  i0 = 0; j0 = 0; w = 0; h = 0; bits = new Uint8Array(0);
+  constructor(readonly sp: SpanSet, readonly f: number) {
+    if (!sp.row.length) return;
+    let i0 = Infinity, i1 = -Infinity, j0 = Infinity, j1 = -Infinity;
+    for (let s = 0; s < sp.row.length; s++) { i0 = Math.min(i0, sp.x0[s]); i1 = Math.max(i1, sp.x1[s]); j0 = Math.min(j0, sp.row[s]); j1 = Math.max(j1, sp.row[s]); }
+    this.i0 = Math.floor(i0 / f); this.j0 = Math.floor(j0 / f);
+    this.w = Math.floor(i1 / f) - this.i0 + 1; this.h = Math.floor(j1 / f) - this.j0 + 1;
+    this.bits = new Uint8Array(this.w * this.h);
+    for (let s = 0; s < sp.row.length; s++) {
+      const cj = Math.floor(sp.row[s] / f) - this.j0;
+      for (let ci = Math.floor(sp.x0[s] / f); ci <= Math.floor(sp.x1[s] / f); ci++) this.bits[cj * this.w + ci - this.i0] = 1;
+    }
+  }
+  /** a pixel of the set inside cell (ci, cj) (local), nearest its centre */
+  pixelIn(ci: number, cj: number): [number, number] | null {
+    const f = this.f, gi = (ci + this.i0) * f, gj = (cj + this.j0) * f, mid = gi + (f - 1) / 2;
+    let best: [number, number] | null = null, bd = Infinity;
+    for (let s = 0; s < this.sp.row.length; s++) {
+      const j = this.sp.row[s];
+      if (j < gj || j >= gj + f) continue;
+      const a = Math.max(gi, this.sp.x0[s]), b = Math.min(gi + f - 1, this.sp.x1[s]);
+      if (a > b) continue;
+      const i = Math.min(b, Math.max(a, Math.round(mid))), d = Math.abs(i - mid) + Math.abs(j - (gj + (f - 1) / 2));
+      if (d < bd) { bd = d; best = [i, j]; }
+    }
+    return best;
+  }
+}
+
+const has = (sp: SpanSet, i: number, j: number) => {
+  for (let s = 0; s < sp.row.length; s++) if (sp.row[s] === j && sp.x0[s] <= i && i <= sp.x1[s]) return true;
+  return false;
+};
+
+/** Planning cell: about 0.1 mm, a whole number of pixels. */
+const cellPx = (g: Grid) => Math.max(1, Math.round(0.1 / g.pitch));
+
+/**
+ * Support points covering a pixel set: lattice nodes (spacing `a` mm, fixed in plate coordinates so tips line up
+ * from layer to layer) that fall on the set, then a tip at every cell still farther than `R` mm from all tips.
+ */
+export function coverPoints(sp: SpanSet, g: Grid, R: number, a: number): [number, number][] {
+  const f = cellPx(g), C = new Cells(sp, f), cell = f * g.pitch;
+  if (!C.w) return [];
+  const covered = new Uint8Array(C.w * C.h), pts: [number, number][] = [];
+  const rc = R / cell;
+  const stamp = (x: number, y: number) => {
+    const cx = (x - g.origin[0]) / cell - C.i0 - 0.5, cy = (y - g.origin[1]) / cell - C.j0 - 0.5;
+    for (let cj = Math.max(0, Math.floor(cy - rc)); cj <= Math.min(C.h - 1, Math.ceil(cy + rc)); cj++)
+      for (let ci = Math.max(0, Math.floor(cx - rc)); ci <= Math.min(C.w - 1, Math.ceil(cx + rc)); ci++)
+        if ((ci - cx) ** 2 + (cj - cy) ** 2 <= rc * rc) covered[cj * C.w + ci] = 1;
+  };
+  const place = (i: number, j: number) => { const x = xOf(g, i), y = yOf(g, j); pts.push([x, y]); stamp(x, y); };
+  // lattice nodes over the set's box
+  const x0 = g.origin[0] + C.i0 * cell, y0 = g.origin[1] + C.j0 * cell, x1 = x0 + C.w * cell, y1 = y0 + C.h * cell;
+  for (let ny = Math.ceil(y0 / a); ny * a <= y1; ny++)
+    for (let nx = Math.ceil(x0 / a); nx * a <= x1; nx++) {
+      const i = Math.floor((nx * a - g.origin[0]) / g.pitch), j = Math.floor((ny * a - g.origin[1]) / g.pitch);
+      const ci = Math.floor(i / f) - C.i0, cj = Math.floor(j / f) - C.j0;
+      if (ci < 0 || cj < 0 || ci >= C.w || cj >= C.h || !C.bits[cj * C.w + ci]) continue;
+      if (has(sp, i, j)) place(i, j);
+    }
+  // whatever the lattice missed
+  for (let cj = 0; cj < C.h; cj++)
+    for (let ci = 0; ci < C.w; ci++) {
+      const c = cj * C.w + ci;
+      if (!C.bits[c] || covered[c]) continue;
+      const px = C.pixelIn(ci, cj);
+      if (px) place(px[0], px[1]);
+    }
+  return pts;
+}
+
+/**
+ * `n` points of a pixel set spread out (each the farthest from those picked so far), at least `gap` mm apart;
+ * cells within `keep` (mm) of `avoid` points are left out.
+ */
+function spreadPoints(sp: SpanSet, g: Grid, n: number, gap: number, avoid: [number, number][] = [], keep = 0): [number, number][] {
+  const f = cellPx(g), C = new Cells(sp, f), cand: [number, number][] = [];
+  for (let cj = 0; cj < C.h; cj++) for (let ci = 0; ci < C.w; ci++) {
+    if (!C.bits[cj * C.w + ci]) continue;
+    const px = C.pixelIn(ci, cj);
+    if (!px) continue;
+    const x = xOf(g, px[0]), y = yOf(g, px[1]);
+    if (avoid.some(([ax, ay]) => Math.hypot(ax - x, ay - y) < keep)) continue;
+    cand.push([x, y]);
+  }
+  const out: [number, number][] = [];
+  if (!cand.length) return out;
+  const d = new Float64Array(cand.length).fill(Infinity);
+  // start from the point farthest from the set's centre
+  let cx = 0, cy = 0;
+  for (const [x, y] of cand) { cx += x; cy += y; }
+  cx /= cand.length; cy /= cand.length;
+  let pick = 0, far = -1;
+  cand.forEach(([x, y], i) => { const r = Math.hypot(x - cx, y - cy); if (r > far) { far = r; pick = i; } });
+  while (out.length < n) {
+    const [px, py] = cand[pick];
+    out.push([px, py]);
+    let best = -1;
+    for (let i = 0; i < cand.length; i++) {
+      d[i] = Math.min(d[i], Math.hypot(cand[i][0] - px, cand[i][1] - py));
+      if (best < 0 || d[i] > d[best]) best = i;
+    }
+    if (best < 0 || d[best] < gap) break;
+    pick = best;
+  }
+  return out;
+}
+
+/** The point of a region farthest inside it (coarse chamfer distance), and that distance, mm. */
+function innermost(sp: SpanSet, g: Grid): { x: number; y: number; r: number } | null {
+  const f = cellPx(g), C = new Cells(sp, f), cell = f * g.pitch;
+  if (!C.w) return null;
+  const W = C.w + 2, H = C.h + 2, D = new Float32Array(W * H);
+  for (let cj = 0; cj < C.h; cj++) for (let ci = 0; ci < C.w; ci++) D[(cj + 1) * W + ci + 1] = C.bits[cj * C.w + ci] ? 1e9 : 0;
+  const s2 = Math.SQRT2;
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const o = y * W + x;
+    if (!D[o]) continue;
+    D[o] = Math.min(D[o], D[o - 1] + 1, D[o - W] + 1, D[o - W - 1] + s2, D[o - W + 1] + s2);
+  }
+  for (let y = H - 2; y >= 1; y--) for (let x = W - 2; x >= 1; x--) {
+    const o = y * W + x;
+    if (!D[o]) continue;
+    D[o] = Math.min(D[o], D[o + 1] + 1, D[o + W] + 1, D[o + W + 1] + s2, D[o + W - 1] + s2);
+  }
+  let best = -1, bd = 0;
+  for (let o = 0; o < D.length; o++) if (D[o] > bd) { bd = D[o]; best = o; }
+  if (best < 0) return null;
+  const ci = (best % W) - 1, cj = Math.floor(best / W) - 1, px = C.pixelIn(ci, cj);
+  if (!px) return null;
+  return { x: xOf(g, px[0]), y: yOf(g, px[1]), r: (bd - 0.5) * cell };
+}
+
+/** The empty region `h` (hole numbering of layerParts) of layer R. */
+function holeSpans(R: Runs, nx: number, h: number): SpanSet {
+  const P = layerParts(R, nx);
+  return compSpans(P.E, P.hl, h);
+}
+
+// ------------------------------------------------------------------ requests
+
+/** Supports for the pixels `sp` of face layer k. */
+function supportsFor(sp: SpanSet, g: Grid, reachMm: number, k: number, d: number, f: Fix['for']): SupportReq[] {
+  // held within reach + the tip's radius; spaced a little closer, as pixels make every distance a little longer
+  const R = 0.85 * reachMm + 0.5 * d;
+  return coverPoints(sp, g, R, R * Math.SQRT2).map(([x, y]) => ({ x, y, k, d, for: f }));
+}
+
+/**
+ * A hole sideways through the thinnest wall of the empty region `cav` of layer R, from inside it to the empty
+ * space outside the part: a rod at that layer's height, or null when every wall is thicker than MAX_SIDE_WALL.
+ */
+function sideHole(R: Runs, cav: SpanSet, g: Grid, k: number, d: number, zc: number): Shape | null {
+  const P = layerParts(R, g.nx);
+  const outsideAt = (i: number, j: number) => {
+    if (j < 0 || j >= g.ny || i < 0 || i >= g.nx) return true;
+    for (let q = P.E.start[j]; q < P.E.start[j + 1]; q++) if (P.E.x0[q] <= i && i <= P.E.x1[q]) return P.hl[q] < 0;
+    return false;
+  };
+  // edge pixels of the region, at most ~200 of them
+  const edge: [number, number][] = [];
+  for (let s = 0; s < cav.row.length; s++) { edge.push([cav.x0[s], cav.row[s]], [cav.x1[s], cav.row[s]]); }
+  const step = Math.max(1, Math.floor(edge.length / 200));
+  let best: { t: number; a: [number, number]; b: [number, number] } | null = null;
+  const maxPx = MAX_SIDE_WALL / g.pitch;
+  for (let e = 0; e < edge.length; e += step) {
+    const [i0, j0] = edge[e];
+    for (let a = 0; a < 16; a++) {
+      const dx = Math.cos((a * Math.PI) / 8), dy = Math.sin((a * Math.PI) / 8);
+      // out of the cavity, through the wall, to empty space; the wall must be the outside's
+      let t = 1, inWall = -1, exit = -1;
+      for (; t <= maxPx + 2; t++) {
+        const i = Math.round(i0 + dx * t), j = Math.round(j0 + dy * t), sol = solidAt(R, i, j);
+        if (inWall < 0) { if (sol) inWall = t; else if (t > 3) break; }
+        else if (!sol) { exit = t; break; }
+      }
+      if (inWall < 0 || exit < 0) continue;
+      const ie = Math.round(i0 + dx * exit), je = Math.round(j0 + dy * exit);
+      if (!outsideAt(ie, je)) continue;
+      const w = exit - inWall;
+      if (w > maxPx) continue;
+      if (!best || w < best.t) best = { t: w, a: [xOf(g, i0) - dx * (d / 2 + 0.3), yOf(g, j0) - dy * (d / 2 + 0.3)], b: [xOf(g, ie) + dx * 0.4, yOf(g, je) + dy * 0.4] };
+    }
+  }
+  if (!best) return null;
+  void k;
+  return { t: 'rod', a: [best.a[0], best.a[1], zc], b: [best.b[0], best.b[1], zc], r: d / 2 };
+}
+
+/**
+ * Step 1 of planning: supports and vertical holes to probe for, and the sideways holes (and refusals) that the
+ * layers settle on their own. `layers` must hold every layer of layersNeeded.
+ */
+export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
+  const { run, facts, g, s } = p, reachMm = run.reach;
+  const supports: SupportReq[] = [], holes: HoleReq[] = [], side: { shape: Shape; what: 'vent' | 'drain'; for: Fix['for'] }[] = [], skips: Skip[] = [];
+  const layer = (k: number) => {
+    const R = layers.get(k);
+    if (!R) throw new Error(`auto-fix: layer ${k} was not fetched`);
+    return R;
+  };
+  const label = new Map<number, Int32Array>();
+  const labels = (k: number) => { let l = label.get(k); if (!l) label.set(k, (l = labelRuns(layer(k), 1).label)); return l; };
+
+  // islands: every piece of them that has nothing under it
+  for (const isl of run.issues.islands) {
+    if (isl.minor) continue;
+    const f: Fix['for'] = { kind: 'island', at: isl.at, layer: isl.start };
+    let n = 0;
+    for (let o = 0; o < isl.seeds.length; o += 2) {
+      const k = isl.seeds[o], c = isl.seeds[o + 1];
+      const r = supportsFor(compSpans(layer(k), labels(k), c), g, reachMm, k, TIP_D, f);
+      supports.push(...r); n += r.length;
+    }
+    if (!n) skips.push({ for: f, why: 'no place found for a support under it' });
+  }
+  // overhangs: the unsupported pixels of each overhanging piece
+  for (const ov of run.issues.overhangs) {
+    const f: Fix['for'] = { kind: 'overhang', at: ov.at, layer: ov.start };
+    for (let o = 0; o < ov.members.length; o += 2) {
+      const k = ov.members[o], c = ov.members[o + 1];
+      if (k === 0) continue;
+      const u = unsupportedSpans(layer(k), labels(k), layer(k - 1), reachMm / g.pitch), sp = spanSet();
+      for (let q = 0; q < u.row.length; q++) if (u.comp[q] === c) { sp.row.push(u.row[q]); sp.x0.push(u.x0[q]); sp.x1.push(u.x1[q]); }
+      supports.push(...supportsFor(sp, g, reachMm, k, TIP_D, f));
+    }
+  }
+  // weak spots: thicker tips under the downward faces of the piece being pulled
+  const S = s.material.strengthGreen, aTip = Math.PI * (WEAK_TIP_D / 2) ** 2;
+  for (const w of weakToFix(run)) {
+    const f: Fix['for'] = { kind: 'weak', at: w.at, layer: w.peak };
+    const need = w.force / (S * TARGET_RATIO) - w.neckArea * Math.max(1, w.count);
+    const n = Math.max(1, Math.min(MAX_WEAK_TIPS, Math.ceil(need / aTip)));
+    const kp = layerOfZ(g, w.at[2]);
+    // the piece at kp nearest the pull's centre, and its box grown by 1 mm: downward faces there, up to WEAK_SPAN layers up
+    const F = facts[kp], cx = (w.at[0] - g.origin[0]) / g.pitch, cy = (w.at[1] - g.origin[1]) / g.pitch;
+    let pc = -1, pd = Infinity;
+    for (let c = 0; c < F.solid.n; c++) {
+      if (!F.solid.area[c]) continue;
+      const d = Math.hypot(F.solid.sx[c] / F.solid.area[c] - cx, F.solid.sy[c] / F.solid.area[c] - cy);
+      if (d < pd) { pd = d; pc = c; }
+    }
+    if (pc < 0) { skips.push({ for: f, why: 'could not find the piece being pulled' }); continue; }
+    const m = Math.round(1 / g.pitch), b = F.solid.box;
+    const bx0 = b[4 * pc] - m, by0 = b[4 * pc + 1] - m, bx1 = b[4 * pc + 2] + m, by1 = b[4 * pc + 3] + m;
+    const down = spanSet(), downK: number[] = [];
+    for (let k = Math.max(1, kp); k < Math.min(g.nLayers, kp + WEAK_SPAN); k++) {
+      if (!layers.has(k) || !layers.has(k - 1)) continue;
+      const C = layer(k), B = layer(k - 1), E = complement(B, g.nx);
+      // C less B: pixels with nothing directly under them, inside the box
+      for (let j = Math.max(0, by0); j <= Math.min(g.ny - 1, by1); j++)
+        for (let q = C.start[j]; q < C.start[j + 1]; q++)
+          for (let e = E.start[j]; e < E.start[j + 1]; e++) {
+            const a = Math.max(C.x0[q], E.x0[e], bx0), z = Math.min(C.x1[q], E.x1[e], bx1);
+            if (a <= z) { down.row.push(j); down.x0.push(a); down.x1.push(z); downK.push(k); }
+          }
+      if (down.row.length > 4000) break;
+    }
+    if (!down.row.length) { skips.push({ for: f, why: 'the piece being pulled has no downward face to put a support under' }); continue; }
+    // points spread over those faces; each support starts at the layer its point came from
+    const pts = spreadPoints(down, g, n, SHAFT_D);
+    for (const [x, y] of pts) {
+      const i = Math.floor((x - g.origin[0]) / g.pitch), j = Math.floor((y - g.origin[1]) / g.pitch);
+      let k = kp;
+      for (let s2 = 0; s2 < down.row.length; s2++) if (down.row[s2] === j && down.x0[s2] <= i && i <= down.x1[s2]) { k = downK[s2]; break; }
+      supports.push({ x, y, k, d: WEAK_TIP_D, for: f });
+    }
+  }
+  // cups and traps: a hole through the floor (or sideways) at the bottom; traps also a vent up through the top
+  const bottomHole = (kind: 'cup' | 'trap', at: At, start: number, seeds: number[], what: 'vent' | 'drain') => {
+    const f: Fix['for'] = { kind, at, layer: start };
+    const sideways = p.tries(kind, at) > 0;
+    for (let o = 0; o < seeds.length; o += 2) {
+      const k = seeds[o], cav = holeSpans(layer(k), g.nx, seeds[o + 1]), c = innermost(cav, g);
+      if (!c) continue;
+      const d = Math.min(HOLE_D, 2 * c.r * 0.8);
+      // sideways, a little above the floor: the region there that holds the bottom's innermost point
+      const ks = Math.min(g.nLayers - 1, k + Math.ceil((HOLE_D / 2 + 0.15) / g.layerHeight));
+      const R = layer(ks), P = layerParts(R, g.nx);
+      const i = Math.floor((c.x - g.origin[0]) / g.pitch), j = Math.floor((c.y - g.origin[1]) / g.pitch);
+      let hh = -2;
+      for (let q = P.E.start[j]; q < P.E.start[j + 1]; q++) if (P.E.x0[q] <= i && i <= P.E.x1[q]) hh = P.hl[q];
+      // level with the floor: the hole must open the cup's very first layer, so it dips 0.3 r into the floor
+      const ds = Math.max(HOLE_MIN_D, Math.min(HOLE_D, d)), zc = g.z0 + (k + 0.5) * g.layerHeight + 0.7 * ds / 2;
+      const sh = hh >= 0 ? sideHole(R, compSpans(P.E, P.hl, hh), g, ks, ds, zc) : null;
+      if (!sideways && d >= HOLE_MIN_D) { holes.push({ x: c.x, y: c.y, k, up: false, d, for: f, what, alt: sh }); return; }
+      if (sh) { side.push({ shape: sh, what, for: f }); return; }
+    }
+    skips.push({ for: f, why: sideways ? 'the hole through its floor did not open it, and no wall is thin enough to drill sideways' : 'no room for a hole and no wall thin enough to drill' });
+  };
+  // a cup that ends as a trap gets the trap's drain
+  for (const c of run.issues.cups) if (!c.sealed) bottomHole('cup', c.at, c.start, c.seeds, 'vent');
+  for (const t of run.issues.traps) {
+    bottomHole('trap', t.at, t.start, t.seeds, 'drain');
+    for (let o = 0; o < t.tops.length; o += 2) {
+      const k = t.tops[o], c = innermost(holeSpans(layer(k), g.nx, t.tops[o + 1]), g);
+      if (c && 2 * c.r * 0.8 >= HOLE_MIN_D) { holes.push({ x: c.x, y: c.y, k, up: true, d: Math.min(HOLE_D, 2 * c.r * 0.8), for: { kind: 'trap', at: t.at, layer: t.start }, what: 'vent' }); break; }
+    }
+  }
+  return { supports, holes, side, skips };
+}
+
+/** Step 2: the column probe for the requests (support footprints below, holes' floors and ceilings). */
+export function columnQueries(supports: SupportReq[], holes: HoleReq[]) {
+  return packQueries([
+    // a support lands where its own axis meets something (a shaft brushing a neighbour just joins it)
+    ...supports.map((r) => ({ x: r.x, y: r.y, r: 0, k: r.k })),
+    ...holes.map((h) => ({ x: h.x, y: h.y, r: 0, k: h.k })),
+  ]);
+}
+
+/**
+ * A support from face layer k down to layer L (−1: the plate): a tip of diameter d touching the face, a shaft,
+ * and a foot on the plate or a tip into the part below. Its top reaches a little into the face's layer and its
+ * bottom into layer L, so the slicer joins both.
+ */
+export function supportShapes(g: Grid, x: number, y: number, k: number, L: number, d: number): Shape[] {
+  const h = g.layerHeight, top = g.z0 + (k + 0.3) * h, onPlate = L < 0;
+  const bot = onPlate ? 0 : g.z0 + (L + 0.4) * h, H = top - bot, rt = d / 2, rs = Math.max(rt, SHAFT_D / 2);
+  if (H <= 0) return [];
+  if (H < 2 * h || rs === rt) return [{ t: 'cone', x, y, z0: bot, z1: top, r0: rs, r1: rt }];
+  const shapes: Shape[] = [];
+  const cone = Math.min(CONE_L, H * 0.4);
+  shapes.push({ t: 'cone', x, y, z0: top - cone, z1: top, r0: rs, r1: rt });
+  let shaftBot = bot;
+  if (onPlate) {
+    const fh = Math.min(FOOT_H, H * 0.2);
+    shapes.push({ t: 'cone', x, y, z0: 0, z1: fh, r0: FOOT_D / 2, r1: rs });
+    shaftBot = fh;
+  } else {
+    const c2 = Math.min(CONE_L, H * 0.4);
+    shapes.push({ t: 'cone', x, y, z0: bot, z1: bot + c2, r0: rt, r1: rs });
+    shaftBot = bot + c2;
+  }
+  if (top - cone > shaftBot) shapes.push({ t: 'cone', x, y, z0: shaftBot, z1: top - cone, r0: rs, r1: rs });
+  return shapes;
+}
+
+/** Step 3: fixes from the requests and what the probe found. */
+export function buildFixes(g: Grid, plan: ReturnType<typeof planRequests>, hits: ColumnHits, nextId: number, round: number): { fixes: Fix[]; skips: Skip[] } {
+  const fixes: Fix[] = [], skips = [...plan.skips], h = g.layerHeight;
+  plan.supports.forEach((r, i) => {
+    const L = hits.solidBelow[i];
+    const shapes = supportShapes(g, r.x, r.y, r.k, L, r.d);
+    if (shapes.length) fixes.push({ id: nextId++, op: 'add', what: 'support', shapes, for: r.for, round, on: true });
+  });
+  const off = plan.supports.length;
+  plan.holes.forEach((r, i) => {
+    const zFrom = g.z0 + (r.k + 0.5) * h;
+    // down: to the first empty layer under the floor; up: to the first empty layer over the ceiling
+    const to = r.up ? hits.emptyAbove[off + i] : hits.emptyBelow[off + i];
+    const ok = r.up || to >= 0;
+    // up through the print's top layer: out past it
+    const zTo = r.up && to >= g.nLayers ? g.z0 + g.nLayers * h + 0.3 : g.z0 + (to + 0.5) * h;
+    if (!ok || Math.abs(zTo - zFrom) > MAX_DRILL) {
+      if (r.alt) { fixes.push({ id: nextId++, op: 'cut', what: r.what, shapes: [r.alt], for: r.for, round, on: true }); return; }
+      skips.push({ for: r.for, why: r.up ? 'its ceiling is too thick to drill' : ok ? 'its floor is too thick to drill, and no wall is thin enough to drill sideways'
+        : `its floor sits on the plate, and every wall is thicker than ${MAX_SIDE_WALL} mm to drill sideways` });
+      return;
+    }
+    fixes.push({ id: nextId++, op: 'cut', what: r.what, shapes: [{ t: 'rod', a: [r.x, r.y, Math.min(zFrom, zTo)], b: [r.x, r.y, Math.max(zFrom, zTo)], r: r.d / 2 }], for: r.for, round, on: true });
+  });
+  for (const sd of plan.side) fixes.push({ id: nextId++, op: 'cut', what: sd.what, shapes: [sd.shape], for: sd.for, round, on: true });
+  return { fixes, skips };
+}

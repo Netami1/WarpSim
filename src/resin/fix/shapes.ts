@@ -1,0 +1,210 @@
+// The solids an auto-fix adds or cuts away: upright cones (support tips, shafts, foot pads) and rods (drilled
+// holes, any direction). Each is drawn into a layer the way the slicer would: the pixels whose centre lies
+// inside it at the layer's slicing plane. The same shapes give triangles for the view and for the saved model.
+import { layerZ, runsOp, type Grid, type Runs } from '../layerscan';
+
+export type Vec3 = [number, number, number];
+
+/** An upright cone frustum: radius r0 at z0, r1 at z1 (z0 < z1). */
+export interface Cone { t: 'cone'; x: number; y: number; z0: number; z1: number; r0: number; r1: number }
+/** A cylinder of radius r from a to b, flat ends. */
+export interface Rod { t: 'rod'; a: Vec3; b: Vec3; r: number }
+export type Shape = Cone | Rod;
+
+/** The shapes switched on, split by what they do. */
+export interface FixGeom { add: Shape[]; cut: Shape[] }
+
+export const noGeom = (): FixGeom => ({ add: [], cut: [] });
+export const geomEmpty = (f: FixGeom | null | undefined) => !f || (f.add.length === 0 && f.cut.length === 0);
+
+/** The shapes moved by (dx, dy, dz). */
+export function moveGeom(f: FixGeom, dx: number, dy: number, dz: number): FixGeom {
+  const mv = (s: Shape): Shape => s.t === 'cone' ? { ...s, x: s.x + dx, y: s.y + dy, z0: s.z0 + dz, z1: s.z1 + dz }
+    : { ...s, a: [s.a[0] + dx, s.a[1] + dy, s.a[2] + dz], b: [s.b[0] + dx, s.b[1] + dy, s.b[2] + dz] };
+  return { add: f.add.map(mv), cut: f.cut.map(mv) };
+}
+
+/** z extent of a shape, mm. */
+export function zSpan(s: Shape): [number, number] {
+  if (s.t === 'cone') return [s.z0, s.z1];
+  const d = s.b.map((v, i) => v - s.a[i]), L = Math.hypot(d[0], d[1], d[2]) || 1, hz = s.r * Math.sqrt(Math.max(0, 1 - (d[2] / L) ** 2));
+  return [Math.min(s.a[2], s.b[2]) - hz, Math.max(s.a[2], s.b[2]) + hz];
+}
+
+/** The shapes of `f` that reach any slicing plane from layer k0 to k1 − 1 (what a worker for that range needs). */
+export function geomFor(f: FixGeom, g: Grid, k0: number, k1: number): FixGeom {
+  const lo = layerZ(g, k0), hi = layerZ(g, k1 - 1);
+  const keep = (s: Shape) => { const [a, b] = zSpan(s); return b >= lo && a <= hi; };
+  return { add: f.add.filter(keep), cut: f.cut.filter(keep) };
+}
+
+/** Row spans collected from many shapes, merged into runs once. */
+class Spans {
+  rows = new Map<number, number[]>();
+  push(j: number, a: number, b: number) {
+    if (b < a) return;
+    let r = this.rows.get(j);
+    if (!r) this.rows.set(j, (r = []));
+    r.push(a, b);
+  }
+  runs(ny: number): Runs {
+    const start = new Int32Array(ny + 1), x0: number[] = [], x1: number[] = [];
+    for (let j = 0; j < ny; j++) {
+      start[j] = x0.length;
+      const r = this.rows.get(j);
+      if (!r) continue;
+      const idx = Array.from({ length: r.length / 2 }, (_, i) => i).sort((p, q) => r[2 * p] - r[2 * q]);
+      let a = r[2 * idx[0]], b = r[2 * idx[0] + 1];
+      for (let i = 1; i < idx.length; i++) {
+        const lo = r[2 * idx[i]], hi = r[2 * idx[i] + 1];
+        if (lo <= b + 1) b = Math.max(b, hi); else { x0.push(a); x1.push(b); a = lo; b = hi; }
+      }
+      x0.push(a); x1.push(b);
+    }
+    start[ny] = x0.length;
+    return { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) };
+  }
+}
+
+/** A pixel frame: pixel (i, j) has its centre at (ox + (i + ½) px, oy + (j + ½) py). */
+export interface Frame { ox: number; oy: number; px: number; py: number; nx: number; ny: number }
+export const frameOf = (g: Grid): Frame => ({ ox: g.origin[0], oy: g.origin[1], px: g.pitch, py: g.pitch, nx: g.nx, ny: g.ny });
+
+/**
+ * Draws shape `s` at plane z into `out`: pixels whose centre is inside. An added cone always gets at least the
+ * pixel under its axis, so a tip finer than a pixel still joins what it holds (as the printer's anti-aliasing
+ * would cure it).
+ */
+function drawShape(s: Shape, z: number, F: Frame, out: Spans, atLeastOne: boolean) {
+  const { ox, oy, px, py } = F;
+  const iLo = (x: number) => Math.max(0, Math.ceil((x - ox) / px - 0.5));
+  const iHi = (x: number) => Math.min(F.nx - 1, Math.floor((x - ox) / px - 0.5));
+  const jLo = (y: number) => Math.max(0, Math.ceil((y - oy) / py - 0.5));
+  const jHi = (y: number) => Math.min(F.ny - 1, Math.floor((y - oy) / py - 0.5));
+  if (s.t === 'cone') {
+    if (z < s.z0 || z > s.z1) return;
+    const r = s.r0 + ((s.r1 - s.r0) * (z - s.z0)) / Math.max(1e-9, s.z1 - s.z0);
+    let any = false;
+    for (let j = jLo(s.y - r), j1 = jHi(s.y + r); j <= j1; j++) {
+      const dy = oy + (j + 0.5) * py - s.y, w2 = r * r - dy * dy;
+      if (w2 < 0) continue;
+      const w = Math.sqrt(w2), a = iLo(s.x - w), b = iHi(s.x + w);
+      if (b >= a) { out.push(j, a, b); any = true; }
+    }
+    if (!any && atLeastOne) {
+      const i = Math.floor((s.x - ox) / px), j = Math.floor((s.y - oy) / py);
+      if (i >= 0 && i < F.nx && j >= 0 && j < F.ny) out.push(j, i, i);
+    }
+    return;
+  }
+  // rod: per pixel row, the x interval inside the infinite cylinder, cut by the two end planes
+  const d = [s.b[0] - s.a[0], s.b[1] - s.a[1], s.b[2] - s.a[2]], L = Math.hypot(d[0], d[1], d[2]);
+  if (L < 1e-9) return;
+  d[0] /= L; d[1] /= L; d[2] /= L;
+  const [zl, zh] = zSpan(s);
+  if (z < zl || z > zh) return;
+  const Z = z - s.a[2], A = 1 - d[0] * d[0];
+  for (let j = jLo(Math.min(s.a[1], s.b[1]) - s.r), j1 = jHi(Math.max(s.a[1], s.b[1]) + s.r); j <= j1; j++) {
+    const Y = oy + (j + 0.5) * py - s.a[1], c = Y * d[1] + Z * d[2];
+    // inside the cylinder: A X² − 2 d0 c X + (Y² + Z² − c² − r²) ≤ 0, with X = x − a.x
+    const C = Y * Y + Z * Z - c * c - s.r * s.r;
+    let lo = -Infinity, hi = Infinity;
+    if (A > 1e-12) {
+      const B = -d[0] * c, disc = B * B - A * C;
+      if (disc < 0) continue;
+      const sq = Math.sqrt(disc);
+      lo = (-B - sq) / A; hi = (-B + sq) / A;
+    } else if (C > 0) continue;
+    // between the ends: 0 ≤ X d0 + c ≤ L
+    if (Math.abs(d[0]) > 1e-12) {
+      let e0 = -c / d[0], e1 = (L - c) / d[0];
+      if (e0 > e1) [e0, e1] = [e1, e0];
+      lo = Math.max(lo, e0); hi = Math.min(hi, e1);
+    } else if (c < 0 || c > L) continue;
+    if (!(hi >= lo) || !Number.isFinite(lo) || !Number.isFinite(hi)) continue;
+    out.push(j, iLo(s.a[0] + lo), iHi(s.a[0] + hi));
+  }
+}
+
+/** The fix pixels at plane z on any frame (e.g. a printer's screen). */
+export function fixPixels(f: FixGeom, F: Frame, z: number): { add: Runs | null; cut: Runs | null } {
+  const add = new Spans(), cut = new Spans();
+  for (const s of f.add) drawShape(s, z, F, add, true);
+  for (const s of f.cut) drawShape(s, z, F, cut, false);
+  return { add: add.rows.size ? add.runs(F.ny) : null, cut: cut.rows.size ? cut.runs(F.ny) : null };
+}
+
+/** The fix pixels of layer k: what is added and what is cut away (null when nothing). */
+export const fixLayer = (f: FixGeom, g: Grid, k: number) => fixPixels(f, frameOf(g), layerZ(g, k));
+
+/** Layer k with the fixes: the part, joined with what is added, less what is cut. */
+export function withFixes(base: Runs, f: FixGeom | null | undefined, g: Grid, k: number): Runs {
+  if (geomEmpty(f)) return base;
+  const { add, cut } = fixLayer(f!, g, k);
+  let r = base;
+  if (add) r = runsOp(r, add, 'or');
+  if (cut) r = runsOp(r, cut, 'sub');
+  return r;
+}
+
+/** A layer source with the fixes drawn in. */
+export const fixedSource = (at: (k: number) => Runs, f: FixGeom | null | undefined, g: Grid) =>
+  geomEmpty(f) ? at : (k: number) => withFixes(at(k), f, g, k);
+
+// ------------------------------------------------------------------ triangles
+
+/** Closed triangles of a shape, as plain xyz (9 floats each), faces out. */
+export function shapeTris(s: Shape, seg = 24): number[] {
+  const out: number[] = [];
+  const tri = (a: number[], b: number[], c: number[]) => out.push(...a, ...b, ...c);
+  // a frame around the axis: centre points and radii at both ends
+  let c0: Vec3, c1: Vec3, r0: number, r1: number, u: Vec3, v: Vec3;
+  if (s.t === 'cone') {
+    c0 = [s.x, s.y, s.z0]; c1 = [s.x, s.y, s.z1]; r0 = s.r0; r1 = s.r1; u = [1, 0, 0]; v = [0, 1, 0];
+  } else {
+    c0 = s.a; c1 = s.b; r0 = r1 = s.r;
+    const d = [s.b[0] - s.a[0], s.b[1] - s.a[1], s.b[2] - s.a[2]], L = Math.hypot(d[0], d[1], d[2]) || 1;
+    const w: Vec3 = [d[0] / L, d[1] / L, d[2] / L];
+    const h: Vec3 = Math.abs(w[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    u = norm(cross(h, w)); v = cross(w, u);
+  }
+  const ring = (c: Vec3, r: number) => Array.from({ length: seg }, (_, i) => {
+    const a = (2 * Math.PI * i) / seg, ca = Math.cos(a) * r, sa = Math.sin(a) * r;
+    return [c[0] + ca * u[0] + sa * v[0], c[1] + ca * u[1] + sa * v[1], c[2] + ca * u[2] + sa * v[2]];
+  });
+  const lo = ring(c0, r0), hi = ring(c1, r1);
+  for (let i = 0; i < seg; i++) {
+    const j = (i + 1) % seg;
+    tri(lo[i], lo[j], hi[j]); tri(lo[i], hi[j], hi[i]);
+    tri(c0, lo[j], lo[i]);
+    tri(c1, hi[i], hi[j]);
+  }
+  return out;
+}
+
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a: Vec3): Vec3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+/** Triangles of many shapes, as one plain xyz array. */
+export function shapesTris(list: Shape[], seg = 24): Float32Array {
+  const parts = list.map((s) => shapeTris(s, seg));
+  const out = new Float32Array(parts.reduce((a, p) => a + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+/** The xy box of the shapes, mm (null when none). */
+export function shapesBox(list: Shape[]): [number, number, number, number, number, number] | null {
+  if (!list.length) return null;
+  const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  const grow = (x: number, y: number, z: number, r: number) => {
+    b[0] = Math.min(b[0], x - r); b[1] = Math.min(b[1], y - r); b[2] = Math.min(b[2], z - r);
+    b[3] = Math.max(b[3], x + r); b[4] = Math.max(b[4], y + r); b[5] = Math.max(b[5], z + r);
+  };
+  for (const s of list) {
+    if (s.t === 'cone') { const r = Math.max(s.r0, s.r1); grow(s.x, s.y, s.z0, 0); grow(s.x, s.y, s.z1, 0); b[0] = Math.min(b[0], s.x - r); b[1] = Math.min(b[1], s.y - r); b[3] = Math.max(b[3], s.x + r); b[4] = Math.max(b[4], s.y + r); }
+    else { grow(...s.a, s.r); grow(...s.b, s.r); }
+  }
+  return b as [number, number, number, number, number, number];
+}

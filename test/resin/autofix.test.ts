@@ -1,0 +1,126 @@
+import { describe, expect, it } from 'vitest';
+import { gapLayers } from '../../src/resin/cure';
+import { overhangReach } from '../../src/resin/issues';
+import { gridFor, LayerSweep, scanLayers, sliceOne, zRanges, type Grid, type Tris } from '../../src/resin/layerscan';
+import { findResinPrinter } from '../../src/resin/printers';
+import { resinRun } from '../../src/resin/result';
+import { defaultResinSettings } from '../../src/resin/settings';
+import { autoFix, geomOf, recheck, type FixEnv } from '../../src/resin/fix/autofix';
+import { probeColumns } from '../../src/resin/fix/columns';
+import { fixedSource, fixLayer, withFixes, type FixGeom } from '../../src/resin/fix/shapes';
+import { boxes } from './shapes';
+
+type Box = [number, number, number, number, number, number];
+const P = 0.1;
+const settings = () => ({ ...defaultResinSettings(findResinPrinter('heygears-reflex-rs')!), pitch: P });
+
+/** The fix loop in this thread, as the worker pool runs it in the app. */
+function env(t: Tris): FixEnv {
+  const s = settings(), zr = zRanges(t);
+  const sweep = (g: Grid, fix: FixGeom) => { const sw = new LayerSweep(t, g); return fixedSource((k) => sw.at(k), fix, g); };
+  return {
+    s, reach: overhangReach(s),
+    scan: async (g, fix, gaps) => scanLayers(sweep(g, fix), g, overhangReach(s) / g.pitch, 0, g.nLayers, gaps),
+    layers: async (g, fix, ks) => new Map([...ks].sort((a, b) => a - b).map((k) => [k, withFixes(sliceOne(t, zr, g, k), fix, g, k)])),
+    columns: async (g, fix, q) => probeColumns(sweep(g, fix), g, 0, g.nLayers, q),
+  };
+}
+
+async function fix(list: Box[]) {
+  const m = boxes(list), t: Tris = { P: m.positions, I: m.indices }, e = env(t);
+  const g = gridFor(t, P, e.s.layerHeight), gaps = gapLayers(e.s, g.nLayers);
+  const facts = await e.scan(g, { add: [], cut: [] }, gaps, () => {});
+  const before = resinRun(facts, g, e.s, e.reach, gaps);
+  return { before, r: await autoFix(e, g, before, facts), e, g };
+}
+
+const count = (r: ReturnType<typeof resinRun>) => ({
+  islands: r.issues.islands.filter((i) => !i.minor).length, overhangs: r.issues.overhangs.length, cups: r.issues.cups.length, traps: r.issues.traps.length,
+});
+
+/** A box with an open pocket: floor `fl` thick from z0, walls 2 mm, w × w, `h` tall. */
+const cup = (x: number, y: number, z0: number, w: number, h: number, fl: number): Box[] => [
+  [x, y, z0, x + w, y + w, z0 + fl], [x, y, z0, x + 2, y + w, z0 + h], [x + w - 2, y, z0, x + w, y + w, z0 + h],
+  [x, y, z0, x + w, y + 2, z0 + h], [x, y + w - 2, z0, x + w, y + w, z0 + h],
+];
+const pillars = (x: number, y: number, w: number, top: number): Box[] =>
+  [[0, 0], [w - 2, 0], [0, w - 2], [w - 2, w - 2]].map(([a, b]) => [x + a, y + b, 0, x + a + 2, y + b + 2, top] as Box);
+
+describe('fix shapes in the layers', () => {
+  it('draws cones and rods where their pixel centres are, and cuts after adding', () => {
+    const g: Grid = { pitch: 0.1, nx: 100, ny: 100, origin: [0, 0], z0: 0, layerHeight: 0.05, nLayers: 100 };
+    const f: FixGeom = { add: [{ t: 'cone', x: 5, y: 5, z0: 0, z1: 5, r0: 1, r1: 1 }], cut: [{ t: 'rod', a: [5, 0, 2.5], b: [5, 10, 2.5], r: 0.3 }] };
+    const L = fixLayer(f, g, 50);
+    let added = 0;
+    for (let q = 0; q < L.add!.x0.length; q++) added += L.add!.x1[q] - L.add!.x0[q] + 1;
+    expect(added * 0.01).toBeGreaterThan(Math.PI * 0.9);
+    expect(added * 0.01).toBeLessThan(Math.PI * 1.1);
+    const empty = { start: new Int32Array(101), x0: new Int32Array(0), x1: new Int32Array(0) };
+    const R = withFixes(empty, f, g, 50);
+    // the rod along y at the layer's height takes a 0.6 mm strip out of the disc's middle
+    let left = 0;
+    for (let q = 0; q < R.x0.length; q++) left += R.x1[q] - R.x0[q] + 1;
+    expect(left).toBeLessThan(added - 100);
+    // a tip finer than a pixel still gets one
+    const tiny = fixLayer({ add: [{ t: 'cone', x: 5.03, y: 5.03, z0: 0, z1: 5, r0: 0.01, r1: 0.01 }], cut: [] }, g, 10);
+    expect(tiny.add!.x0.length).toBe(1);
+  });
+});
+
+describe('auto-fix', () => {
+  it('holds a floating block with supports to the plate, and the re-check finds it held', async () => {
+    const { before, r } = await fix([[0, 0, 0, 10, 10, 3], [20, 0, 2, 26, 6, 4]]);
+    expect(count(before).islands).toBe(1);
+    expect(count(r.after).islands).toBe(0);
+    expect(count(r.after).overhangs).toBe(0);
+    const sup = r.fixes.filter((f) => f.what === 'support');
+    expect(sup.length).toBeGreaterThan(4); // a 6 × 6 mm face needs a lattice of tips
+    // each stands on the plate (a foot at z 0)
+    for (const f of sup) expect(Math.min(...f.shapes.map((s) => (s.t === 'cone' ? s.z0 : 0)))).toBe(0);
+    expect(r.outcomes.find((o) => o.kind === 'island')!.state).toBe('fixed');
+  }, 60_000);
+
+  it('vents a cup through its floor, and drains and vents a sealed box', async () => {
+    const raised = [...cup(0, 0, 3, 16, 3, 1), ...pillars(0, 0, 16, 3)];
+    const sealed = [...cup(30, 0, 3, 16, 4, 1), [30, 0, 6.5, 46, 16, 7] as Box, ...pillars(30, 0, 16, 3)];
+    const { before, r } = await fix([...raised, ...sealed]);
+    expect(count(before).cups).toBeGreaterThanOrEqual(2);
+    expect(count(before).traps).toBe(1);
+    expect(count(r.after).cups).toBe(0);
+    expect(count(r.after).traps).toBe(0);
+    const holes = r.fixes.filter((f) => f.op === 'cut');
+    expect(holes.some((f) => f.what === 'drain')).toBe(true);
+    expect(holes.some((f) => f.what === 'vent' && f.for.kind === 'trap')).toBe(true);
+    // the cup's vent goes straight down through its 1 mm floor
+    const v = holes.find((f) => f.for.kind === 'cup')!.shapes[0];
+    expect(v.t === 'rod' && Math.abs(v.a[0] - v.b[0]) < 1e-9 && v.a[2] < 3 && v.b[2] > 4).toBe(true);
+  }, 60_000);
+
+  it('drills sideways when the cup sits on the plate', async () => {
+    const { before, r } = await fix(cup(0, 0, 0, 16, 4, 1));
+    expect(count(before).cups).toBe(1);
+    expect(count(r.after).cups).toBe(0);
+    const v = r.fixes.find((f) => f.op === 'cut')!.shapes[0];
+    expect(v.t === 'rod' && Math.abs(v.a[2] - v.b[2]) < 1e-9).toBe(true); // level
+  }, 60_000);
+
+  it('supports a mushroom cap overhang, and shares a pad pull over more tips', async () => {
+    // a 3 × 3 mm stem with a 12 × 12 mm cap; a raft with a 12 mm pad on one 0.3 mm pin
+    const { before, r } = await fix([[0, 0, 0, 3, 3, 4], [-4.5, -4.5, 4, 7.5, 7.5, 5], [20, 0, 0, 40, 20, 1], [29.85, 9.85, 1, 30.15, 10.15, 3], [24, 4, 3, 36, 16, 3.5]]);
+    expect(count(before).overhangs).toBeGreaterThanOrEqual(2);
+    expect(before.loads.weak.some((w) => w.ratio >= 1)).toBe(true);
+    expect(count(r.after).overhangs).toBe(0);
+    expect(count(r.after).islands).toBe(0);
+    expect(r.after.loads.weak.filter((w) => w.ratio >= 0.7)).toHaveLength(0);
+  }, 60_000);
+
+  it('switching a fix off and checking again brings its issue back', async () => {
+    const m = boxes([[0, 0, 0, 10, 10, 3], [20, 0, 2, 26, 6, 4]]), t: Tris = { P: m.positions, I: m.indices };
+    const { r, e, g } = await fix([[0, 0, 0, 10, 10, 3], [20, 0, 2, 26, 6, 4]]);
+    void t;
+    for (const f of r.fixes) f.on = false;
+    expect(geomOf(r.fixes).add.length).toBe(0);
+    const again = await recheck(e, g, r);
+    expect(count(again.after).islands).toBe(1);
+  }, 60_000);
+});

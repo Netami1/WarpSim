@@ -289,8 +289,11 @@ export function gooRuns(d: Uint8Array, nx: number, ny: number, threshold: number
 
 // ------------------------------------------------------------------ PNG
 
-/** A PNG layer image as runs on the screen: pixels whose grey (brightest channel) is at or above threshold. */
-export function pngRuns(png: Uint8Array, map: ScreenMap, threshold: number): Runs {
+/**
+ * Decodes a PNG layer image row by row: `row(y, grey)` gets each image row's grey levels (the brightest channel).
+ * The image is the screen, or the screen turned a quarter (`turned`: image column x is screen row x).
+ */
+export function pngRows(png: Uint8Array, map: ScreenMap, row: (y: number, grey: Uint8Array) => void): { w: number; h: number; turned: boolean } {
   const v = new DataView(png.buffer, png.byteOffset, png.byteLength);
   if (v.getUint32(0) !== 0x89504e47) throw new Error('a layer image is not a PNG');
   let o = 8, w = 0, h = 0, depth = 0, color = 0, interlace = 0;
@@ -322,8 +325,6 @@ export function pngRuns(png: Uint8Array, map: ScreenMap, threshold: number): Run
   let prev = new Uint8Array(stride), cur = new Uint8Array(stride);
   const grey = new Uint8Array(w);
   const pal = palette ? Uint8Array.from({ length: palette.length / 3 }, (_, i) => Math.max(palette![3 * i], palette![3 * i + 1], palette![3 * i + 2])) : null;
-  // runs in image rows first; a turned image is transposed below
-  const rowRuns: { x0: number[]; x1: number[] }[] = [];
   for (let y = 0; y < h; y++) {
     const f = raw[y * (stride + 1)], src = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
     for (let i = 0; i < stride; i++) {
@@ -345,7 +346,18 @@ export function pngRuns(png: Uint8Array, map: ScreenMap, threshold: number): Run
       for (let x = 0; x < w; x++) { const s = (cur[Math.floor(x / per)] >> (8 - depth * (1 + (x % per)))) & max; grey[x] = color === 3 ? s : Math.round((s * 255) / max); }
     }
     if (pal) for (let x = 0; x < w; x++) grey[x] = pal[grey[x]] ?? 0;
-    const x0: number[] = [], x1: number[] = [];
+    row(y, grey);
+    const t = prev; prev = cur; cur = t;
+  }
+  return { w, h, turned };
+}
+
+/** A PNG layer image as runs on the screen: pixels whose grey (brightest channel) is at or above threshold. */
+export function pngRuns(png: Uint8Array, map: ScreenMap, threshold: number): Runs {
+  // runs in image rows first; a turned image is transposed below
+  const rowRuns: { x0: number[]; x1: number[] }[] = [];
+  const { turned } = pngRows(png, map, (_y, grey) => {
+    const x0: number[] = [], x1: number[] = [], w = grey.length;
     for (let x = 0; x < w; ) {
       if (grey[x] < threshold) { x++; continue; }
       const s = x;
@@ -353,8 +365,7 @@ export function pngRuns(png: Uint8Array, map: ScreenMap, threshold: number): Run
       x0.push(s); x1.push(x - 1);
     }
     rowRuns.push({ x0, x1 });
-    const t = prev; prev = cur; cur = t;
-  }
+  });
   const out = new RunBuilder(map.nx, map.ny);
   if (!turned) { rowRuns.forEach((r, y) => r.x0.forEach((a, q) => out.add(y * map.nx + a, r.x1[q] - a + 1))); return out.done(); }
   // turned: image column x is screen row x, image row y screen column y
@@ -391,7 +402,7 @@ export function zipEntries(b: Uint8Array): ZipEntry[] {
   }
   return out;
 }
-const entryBytes = (e: ZipEntry) => {
+export const entryBytes = (e: ZipEntry) => {
   if (e.method === 0) return e.data;
   if (e.method === 8) return inflateSync(e.data);
   throw new Error(`zip entry ${e.name} uses compression method ${e.method}`);

@@ -64,7 +64,7 @@ input[type='range'] { padding: 0; }
 .brand .tag a:hover { color: var(--text-primary); }
 .actions { display: flex; gap: 8px; align-items: center; }
 /* Simulate, then Optimize: the next step is the filled button (updateRunButtons in main.ts) */
-.actions button { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
+.actions button { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; white-space: nowrap; }
 .actions .ico { width: 14px; height: 14px; fill: currentColor; }
 .actions .run-opt:not(.primary) { color: var(--accent); border-color: var(--accent); }
 .actions .run-opt.primary .ico { animation: opt-glint 2.4s ease-in-out infinite; }

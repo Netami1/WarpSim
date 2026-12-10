@@ -2,9 +2,11 @@
 // what its range needs (the triangles that reach into it, as plain xyz, or a sliced file's encoded layers),
 // makes the layers, and sends back the per-layer facts.
 import type { MeshData } from '../sim/types';
-import { firstSliced, layerZ, zRanges, type Grid, type LayerFacts } from './layerscan';
+import { firstSliced, layerZ, zRanges, type Grid, type LayerFacts, type Runs } from './layerscan';
 import { fileLayers, type SlicedFile } from './formats/sliced';
-import type { CoarseLayer, ScanReply, ScanRequest } from './worker';
+import { geomEmpty, geomFor, type FixGeom } from './fix/shapes';
+import { mergeHits, type ColumnHits } from './fix/columns';
+import type { CoarseLayer, LayerFrom, ScanReply, ScanRequest } from './worker';
 
 const POOL = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
 
@@ -28,9 +30,9 @@ function soupFor(mesh: MeshData, zr: { zlo: Float32Array; zhi: Float32Array }, g
  * transfer), `take` stores a reply and says how many layers it covered.
  */
 async function pool(n: number, make: (k0: number, k1: number, id: number) => [ScanRequest, ArrayBuffer[]], take: (r: ScanReply) => number,
-  onProgress: (f: number) => void, signal?: AbortSignal) {
+  onProgress: (f: number) => void, signal?: AbortSignal, step?: number) {
   if (!n) return;
-  const chunk = Math.max(4, Math.ceil(n / (POOL * 8)));
+  const chunk = step ?? Math.max(4, Math.ceil(n / (POOL * 8)));
   const ranges: [number, number][] = [];
   for (let k = 0; k < n; k += chunk) ranges.push([k, Math.min(n, k + chunk)]);
   const workers = Array.from({ length: Math.min(POOL, ranges.length) }, () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }));
@@ -67,29 +69,75 @@ const storeFacts = (facts: LayerFacts[]) => (r: ScanReply) => {
   return r.facts.length;
 };
 
+/** What the layers are made from: a mesh (plate mm) or a sliced file (its own coordinates, as `g` is). */
+export type LayerInput = { mesh: MeshData; zr?: { zlo: Float32Array; zhi: Float32Array } } | { file: SlicedFile };
+
+/** What a worker needs for layers `first` … k1 − 1, and the buffers to hand over. */
+function fromFor(input: LayerInput, g: Grid, first: number, k1: number, fix: FixGeom | null | undefined): [LayerFrom, ArrayBuffer[]] {
+  const f = geomEmpty(fix) ? undefined : geomFor(fix!, g, first, k1);
+  if ('file' in input) {
+    const src = fileLayers(input.file, first, k1);
+    return [{ src, fix: f }, src.blobs.map((b) => b.buffer as ArrayBuffer)];
+  }
+  input.zr ??= zRanges({ P: input.mesh.positions, I: input.mesh.indices });
+  const soup = soupFor(input.mesh, input.zr, g, first, k1);
+  return [{ soup, fix: f }, [soup.buffer]];
+}
+
 /**
- * Scans every layer of `mesh` on `g` across the worker pool. `reach` is the overhang reach in pixels, `gaps` the
- * gap heights (layers) that fill in under each layer's downward faces. `onProgress` gets the fraction done;
- * aborting `signal` stops the workers and rejects.
+ * Scans every layer on `g` across the worker pool, with the fixes drawn in. `reach` is the overhang reach in
+ * pixels, `gaps` the gap heights (layers) that fill in under each layer's downward faces. `onProgress` gets the
+ * fraction done; aborting `signal` stops the workers and rejects.
  */
-export async function scanInWorkers(mesh: MeshData, g: Grid, reach: number, gaps: Uint8Array, onProgress: (f: number) => void, signal?: AbortSignal): Promise<LayerFacts[]> {
+export async function scanWith(input: LayerInput, g: Grid, reach: number, gaps: Uint8Array, fix: FixGeom | null, onProgress: (f: number) => void, signal?: AbortSignal): Promise<LayerFacts[]> {
   const facts: LayerFacts[] = new Array(g.nLayers);
-  const zr = zRanges({ P: mesh.positions, I: mesh.indices });
   await pool(g.nLayers, (k0, k1, id) => {
-    const soup = soupFor(mesh, zr, g, firstSliced(k0, gaps), k1);
-    return [{ kind: 'mesh', id, soup, grid: g, reach, k0, k1, gaps }, [soup.buffer]];
+    const [from, tr] = fromFor(input, g, firstSliced(k0, gaps), k1, fix);
+    return [{ kind: 'scan', id, grid: g, reach, k0, k1, gaps, ...from } as ScanRequest, tr];
   }, storeFacts(facts), onProgress, signal);
   return facts;
 }
 
+export const scanInWorkers = (mesh: MeshData, g: Grid, reach: number, gaps: Uint8Array, onProgress: (f: number) => void, signal?: AbortSignal) =>
+  scanWith({ mesh }, g, reach, gaps, null, onProgress, signal);
 /** scanInWorkers on a sliced file's own layers; `g` is in the file's plate coordinates. */
-export async function scanFileInWorkers(f: SlicedFile, g: Grid, reach: number, gaps: Uint8Array, onProgress: (f: number) => void, signal?: AbortSignal): Promise<LayerFacts[]> {
-  const facts: LayerFacts[] = new Array(g.nLayers);
+export const scanFileInWorkers = (f: SlicedFile, g: Grid, reach: number, gaps: Uint8Array, onProgress: (f: number) => void, signal?: AbortSignal) =>
+  scanWith({ file: f }, g, reach, gaps, null, onProgress, signal);
+
+/** Layers `ks` (any order) with the fixes drawn in, made on the pool. */
+export async function layersWith(input: LayerInput, g: Grid, ks: Iterable<number>, fix: FixGeom | null, signal?: AbortSignal): Promise<Map<number, Runs>> {
+  const want = [...new Set(ks)].filter((k) => k >= 0 && k < g.nLayers).sort((a, b) => a - b), out = new Map<number, Runs>();
+  if (!want.length) return out;
+  // ranges of nearby layers, each sliced by one worker
+  const groups: number[][] = [];
+  for (const k of want) { const last = groups[groups.length - 1]; if (last && k - last[last.length - 1] <= 8 && last.length < 32) last.push(k); else groups.push([k]); }
+  let gi = 0;
+  await pool(groups.length, (_a, _b, id) => {
+    const gr = groups[gi++], k0 = gr[0], k1 = gr[gr.length - 1] + 1;
+    const [from, tr] = fromFor(input, g, k0, k1, fix);
+    return [{ kind: 'layers', id, grid: g, k0, k1, want: Int32Array.from(gr), ...from } as ScanRequest, tr];
+  }, (r) => {
+    if (r.kind !== 'layers') return 0;
+    r.ks.forEach((k, i) => out.set(k, r.runs[i]));
+    return 1;
+  }, () => {}, signal, 1);
+  return out;
+}
+
+/** probeColumns (fix/columns.ts) over the whole print, on the pool. */
+export async function columnsWith(input: LayerInput, g: Grid, q: Float64Array, fix: FixGeom | null, signal?: AbortSignal): Promise<ColumnHits> {
+  const n = q.length / 4;
+  const hits: ColumnHits = { solidBelow: new Int32Array(n).fill(-1), emptyBelow: new Int32Array(n).fill(-1), emptyAbove: new Int32Array(n).fill(g.nLayers) };
+  if (!n) return hits;
   await pool(g.nLayers, (k0, k1, id) => {
-    const src = fileLayers(f, firstSliced(k0, gaps), k1);
-    return [{ kind: 'file', id, src, grid: g, reach, k0, k1, gaps }, src.blobs.map((b) => b.buffer as ArrayBuffer)];
-  }, storeFacts(facts), onProgress, signal);
-  return facts;
+    const [from, tr] = fromFor(input, g, k0, k1, fix);
+    return [{ kind: 'columns', id, grid: g, k0, k1, q, ...from } as ScanRequest, tr];
+  }, (r) => {
+    if (r.kind !== 'columns') return 0;
+    mergeHits(hits, r.hits);
+    return r.k1 - r.k0;
+  }, () => {}, signal);
+  return hits;
 }
 
 /**

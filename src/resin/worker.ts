@@ -1,16 +1,23 @@
 // Resin worker: scans a range of layers at the analysis pixel and returns what each layer says (LayerFacts).
 // The layers come from slicing the triangles it is sent, or from decoding a sliced file's layer images. It
 // also surveys a sliced file when it is opened: each layer's extent and a coarse grid for the preview mesh.
-import { factBuffers, scanLayers, scanStack, type Grid, type LayerFacts } from './layerscan';
+import { factBuffers, LayerSweep, scanLayers, type Grid, type LayerFacts, type Runs } from './layerscan';
 import { coarseCells, decodeLayer, runsBox, toGrid, type FileLayers } from './formats/sliced';
+import { fixedSource, type FixGeom } from './fix/shapes';
+import { probeColumns, type ColumnHits } from './fix/columns';
 
+/** Where a scan's layers come from: triangles (plain xyz) or a sliced file's layers, with fixes drawn in. */
+export type LayerFrom = { soup: Float32Array; src?: undefined; fix?: FixGeom } | { src: FileLayers; soup?: undefined; fix?: FixGeom };
 export type ScanRequest =
-  | { kind: 'mesh'; id: number; soup: Float32Array; grid: Grid; reach: number; k0: number; k1: number; gaps: Uint8Array }
-  | { kind: 'file'; id: number; src: FileLayers; grid: Grid; reach: number; k0: number; k1: number; gaps: Uint8Array }
+  | ({ kind: 'scan'; id: number; grid: Grid; reach: number; k0: number; k1: number; gaps: Uint8Array } & LayerFrom)
+  | ({ kind: 'layers'; id: number; grid: Grid; k0: number; k1: number; want: Int32Array } & LayerFrom)
+  | ({ kind: 'columns'; id: number; grid: Grid; k0: number; k1: number; q: Float64Array } & LayerFrom)
   | { kind: 'survey'; id: number; src: FileLayers; k0: number; k1: number; ci: number; cj: number; every: number; phase: number };
 export interface CoarseLayer { k: number; I0: number; J0: number; w: number; h: number; cells: Uint8Array }
 export type ScanReply =
   | { kind: 'facts'; id: number; k0: number; facts: LayerFacts[] }
+  | { kind: 'layers'; id: number; k0: number; k1: number; ks: number[]; runs: Runs[] }
+  | { kind: 'columns'; id: number; k0: number; k1: number; hits: ColumnHits }
   | { kind: 'survey'; id: number; k0: number; boxes: Int32Array; coarse: CoarseLayer[] }
   | { kind: 'error'; id: number; message: string };
 
@@ -29,10 +36,21 @@ self.onmessage = (ev: MessageEvent<ScanRequest>) => {
       post({ kind: 'survey', id: q.id, k0: q.k0, boxes, coarse }, [boxes.buffer, ...coarse.map((c) => c.cells.buffer as ArrayBuffer)]);
       return;
     }
-    const facts = q.kind === 'mesh'
-      ? scanStack({ P: q.soup, I: null }, q.grid, q.reach, q.k0, q.k1, q.gaps)
-      : scanLayers((k) => toGrid(decodeLayer(q.src, k), q.src.map, q.grid), q.grid, q.reach, q.k0, q.k1, q.gaps);
-    post({ kind: 'facts', id: q.id, k0: q.k0, facts }, facts.flatMap(factBuffers));
+    // layers asked for in increasing order, from the triangles (a sweep) or the file
+    let at: (k: number) => Runs;
+    if (q.soup) { const sw = new LayerSweep({ P: q.soup, I: null }, q.grid); at = (k) => sw.at(k); }
+    else { const src = q.src!; at = (k) => toGrid(decodeLayer(src, k), src.map, q.grid); }
+    at = fixedSource(at, q.fix, q.grid);
+    if (q.kind === 'scan') {
+      const facts = scanLayers(at, q.grid, q.reach, q.k0, q.k1, q.gaps);
+      post({ kind: 'facts', id: q.id, k0: q.k0, facts }, facts.flatMap(factBuffers));
+    } else if (q.kind === 'layers') {
+      const ks = [...q.want].sort((a, b) => a - b), runs = ks.map(at);
+      post({ kind: 'layers', id: q.id, k0: q.k0, k1: q.k1, ks, runs }, runs.flatMap((r) => [r.start.buffer, r.x0.buffer, r.x1.buffer] as ArrayBuffer[]));
+    } else {
+      const hits = probeColumns(at, q.grid, q.k0, q.k1, q.q);
+      post({ kind: 'columns', id: q.id, k0: q.k0, k1: q.k1, hits }, [hits.solidBelow.buffer, hits.emptyBelow.buffer, hits.emptyAbove.buffer] as ArrayBuffer[]);
+    }
   } catch (e) {
     post({ kind: 'error', id: q.id, message: (e as Error).message });
   }
