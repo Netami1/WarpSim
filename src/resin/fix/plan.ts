@@ -22,6 +22,7 @@ import type { ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import type { At } from '../issues';
 import { AT_RISK, PLATE_GRIP } from '../peel';
+import { bleedDepth } from '../cure';
 import { solidAt, packQueries, type ColumnHits } from './columns';
 import type { Shape } from './shapes';
 
@@ -37,6 +38,11 @@ export const SHAFT_D = 0.9;
 export const CONE_L = 1.0;
 export const FOOT_D = 2.4;
 export const FOOT_H = 0.4;
+/**
+ * Shortest support auto-fix makes, mm: about what a tip needs to taper so it snaps off at the part. A face closer
+ * than this to the part below (or the plate) gets none: a stub that short fuses both faces and cannot be removed.
+ */
+export const MIN_SUPPORT_L = 1.0;
 /** Drilled holes: diameter (at most), smallest worth drilling, deepest drill, thickest wall drilled sideways, mm. */
 export const HOLE_D = 1.6;
 export const HOLE_MIN_D = 0.8;
@@ -594,10 +600,22 @@ export function supportShapes(g: Grid, x: number, y: number, k: number, L: numbe
 }
 
 /** Step 3: fixes from the requests and what the probe found. */
-export function buildFixes(g: Grid, plan: ReturnType<typeof planRequests>, hits: ColumnHits, nextId: number, round: number): { fixes: Fix[]; skips: Skip[] } {
-  const fixes: Fix[] = [], skips = [...plan.skips], h = g.layerHeight;
+export function buildFixes(g: Grid, plan: ReturnType<typeof planRequests>, hits: ColumnHits, nextId: number, round: number, s?: ResinSettings): { fixes: Fix[]; skips: Skip[] } {
+  const fixes: Fix[] = [], skips = [...plan.skips], h = g.layerHeight, short = new Set<string>();
   plan.supports.forEach((r, i) => {
     const L = hits.solidBelow[i];
+    // the gap under the face: empty layers down to the part, or down to the plate
+    const gap = L < 0 ? g.z0 + r.k * h : (r.k - L - 1) * h;
+    if (gap < MIN_SUPPORT_L) {
+      const key = `${r.for.kind}|${r.for.layer}|${r.for.at.join(',')}`;
+      if (short.has(key)) return;
+      short.add(key);
+      const fills = s && L >= 0 && gap <= bleedDepth(s, r.k, g.nLayers);
+      skips.push({ for: r.for, why: `the gap under it is only ${gap.toFixed(2)} mm, too short for a support (auto-fix makes none under ${MIN_SUPPORT_L} mm)${
+        fills ? ': light bleeding through fills a gap this thin, so it fuses to the part below instead'
+          : L < 0 ? ': raise the part further off the plate' : ': close the gap in the model, or leave it to hang'}` });
+      return;
+    }
     const shapes = supportShapes(g, r.x, r.y, r.k, L, r.d);
     if (shapes.length) fixes.push({ id: nextId++, op: 'add', what: 'support', shapes, for: r.for, round, on: true });
   });

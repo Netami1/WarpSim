@@ -7,6 +7,7 @@ import { resinRun } from '../../src/resin/result';
 import { defaultResinSettings } from '../../src/resin/settings';
 import { autoFix, geomOf, recheck, type FixEnv } from '../../src/resin/fix/autofix';
 import { probeColumns } from '../../src/resin/fix/columns';
+import { MIN_SUPPORT_L } from '../../src/resin/fix/plan';
 import { fixedSource, fixLayer, withFixes, type FixGeom } from '../../src/resin/fix/shapes';
 import { boxes, cone } from './shapes';
 
@@ -140,6 +141,24 @@ describe('plate grip', () => {
 });
 
 describe('faces too flat to build alone', () => {
+  it('makes no support shorter than MIN_SUPPORT_L: a ledge over a thin gap is left, with the reason', async () => {
+    // a 20 × 10 slab on a post, over a base: the slab's underside hangs `gap` mm over the base
+    const ledge = (gap: number): Box[] => [[0, 0, 0, 20, 10, 2], [8, 3, 2, 12, 7, 2 + gap], [0, 0, 2 + gap, 20, 10, 3 + gap]];
+    const thin = await fix(ledge(0.5));
+    expect(count(thin.before).overhangs).toBeGreaterThan(0);
+    expect(thin.r.fixes.filter((f) => f.what === 'support')).toHaveLength(0);
+    expect(thin.r.skips.map((k) => k.why).join(' ')).toMatch(/gap under it is only 0\.50 mm, too short for a support/);
+    const tall = await fix(ledge(3));
+    const sup = tall.r.fixes.filter((f) => f.what === 'support');
+    expect(sup.length).toBeGreaterThan(0);
+    expect(count(tall.r.after).overhangs).toBe(0);
+    // every support it makes is at least MIN_SUPPORT_L long
+    for (const f of sup) {
+      const z = f.shapes.flatMap((q) => (q.t === 'cone' ? [q.z0, q.z1] : []));
+      expect(Math.max(...z) - Math.min(...z)).toBeGreaterThan(MIN_SUPPORT_L - 0.1);
+    }
+  });
+
   it('puts one grid of supports under a 25° cone and the re-check finds nothing left hanging', async () => {
     const { before, r } = await fix(cone(25, 8));
     expect(before.issues.overhangs.length).toBeGreaterThan(0);

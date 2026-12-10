@@ -125,7 +125,7 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
     if (!plan.supports.length && !plan.holes.length && !plan.side.length && !plan.pads.length) { for (const s of plan.skips) skipOf.set(key(s.for), s); break; }
     step('finding where supports land', 0.25);
     const hits = await env.columns(g, geom, columnQueries(plan.supports, plan.holes));
-    const built = buildFixes(g, plan, hits, fixes.length + 1, round);
+    const built = buildFixes(g, plan, hits, fixes.length + 1, round, env.s);
     for (const s of built.skips) skipOf.set(key(s.for), s);
     if (!built.fixes.length) break;
     fixes.push(...built.fixes);
