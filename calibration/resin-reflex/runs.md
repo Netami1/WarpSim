@@ -18,6 +18,21 @@ harder (suction under the film), or both. Plate B's tip ladder and cups will spl
 redrawn with the curl plates tilted 45°: its reprint at 1.9 s is run 1b (the walls and slot coupons of run 1
 still count).
 
+**Run 1, the printer's own record (Blueprint's job review, 320 layers, 1 h 13 min).** Resin tank: HeyGears'
+Pulsing Release Resin Tank (WarpSim had the Reflex as FEP film). Resin heating on; at the start the job
+logged ambient 19.03 °C and resin 18.55 °C (the printer's screen showed 23.8 °C as printing began). The
+Reflex has a load cell, and its force curve settles the run:
+- Peel force on the raft layers (1–16, 10 s / 8 s exposure): peaks 45–48 N over about 5,200 mm² of raft,
+  about 0.009 MPa. Pressing force on layers 1–4: about −260 N.
+- Layers 24–92 (tips, walls and slot coupons, about 600 mm²): a few N, the same 0.008–0.01 MPa.
+- Layers 99–106: the curl plates start at layer 100 (5.0 mm). The force jumps from about 5 N to 25–28 N for
+  about 2,930 mm², again about 0.009 MPa, then falls back to the walls' and coupons' level after layer 106:
+  the plates let go after about six lifts.
+- So the film pulls about 0.009 MPa, half WarpSim's 0.0188, and each plate's 7 N through its 32 tip
+  contacts (9.05 mm²) tore them at about 0.8 MPa, against WarpSim's 25 MPa green strength. The tips (one
+  layer of contact, at the normal 1.9 s exposure) hold some 30 times less than WarpSim assumes; the bulk
+  green resin may not.
+
 | Run | Piece | Flatness after removal | Flatness after post-cure | Predicted (removal / post-cure) | Notes |
 |---|---|---|---|---|---|
 | 1 | curl plate 1 mm (flat) | tore off | | | onto the film, first layer |
