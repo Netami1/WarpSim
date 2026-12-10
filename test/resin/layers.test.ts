@@ -198,6 +198,18 @@ describe('suction cups and resin traps', () => {
     expect(issues.cups[0].minor).toBe(true);
   });
 
+  it('a raft hole that widens upward is minor however much it pulls, and its pull stays in the loads', () => {
+    // 6 × 6 hole through a 1 mm raft, narrowed to 2 × 2 for its first 0.5 mm
+    const { issues } = check(boxes([[0, 0, 0, 12, 30, 1], [18, 0, 0, 30, 30, 1], [12, 0, 0, 18, 12, 1], [12, 18, 0, 18, 30, 1],
+      [12, 12, 0, 14, 18, 0.5], [16, 12, 0, 18, 18, 0.5], [14, 12, 0, 16, 14, 0.5], [14, 16, 0, 16, 18, 0.5]]));
+    expect(issues.cups.length).toBe(1);
+    const c = issues.cups[0];
+    expect(c.start).toBe(0);
+    expect(c.pull).toBeGreaterThan(MINOR_CUP_AREA);
+    expect(c.minor).toBe(true);
+    expect(Math.max(...issues.cupPull.flatMap((L) => [...L]))).toBeGreaterThan(0);
+  });
+
   it('a small pocket is minor; a large one is not, and both pull on the part', () => {
     const pocket = (w: number) => boxes([[0, 0, 0, 20, 20, 1], [0, 0, 1, 10 - w / 2, 20, 4], [10 + w / 2, 0, 1, 20, 20, 4], [10 - w / 2, 0, 1, 10 + w / 2, 10 - w / 2, 4], [10 - w / 2, 10 + w / 2, 1, 10 + w / 2, 20, 4]]);
     const small = check(pocket(3)).issues.cups, big = check(pocket(10)).issues.cups;

@@ -42,7 +42,7 @@ export function issueTitle(i: Issue) {
   switch (i.kind) {
     case 'island': return i.attached === null ? 'Island, never joined to the part' : i.minor ? 'Minor island' : 'Island';
     case 'overhang': return i.minor ? 'Minor overhang' : 'Unsupported overhang';
-    case 'cup': return i.sealed ? 'Suction cup, then a resin trap' : i.minor ? (i.plateFloor > 0 ? 'Suction cup on the plate' : 'Small suction cup') : 'Suction cup';
+    case 'cup': return i.sealed ? 'Suction cup, then a resin trap' : i.minor ? (i.start === 0 ? 'Suction cup on the plate' : 'Small suction cup') : 'Suction cup';
     case 'trap': return 'Resin trap';
     case 'weak': return i.ratio >= 1 ? 'Too weak for the peel' : 'Close to its limit in the peel';
     case 'gap': return 'Gap fills in';
@@ -64,8 +64,8 @@ export function issueText(i: Issue, run: ResinRun) {
       return `At ${layers(run, i.start, i.end)}, up to ${f1(i.area)} mm² of a layer hangs more than ${run.reach.toFixed(2)} mm past the layer below, or lies on a downward face flatter than ${SLOPE_DEG}° (worst at layer ${i.peak + 1}). Expect sagging, a shelf that peels away, or a rough underside there: add supports, or tilt the part so the face is steeper.`;
     case 'cup':
       if (i.minor && !i.sealed)
-        return i.plateFloor > 0
-          ? `A ${f1(i.area)} mm² opening, ${layers(run, i.start, i.end)}, with the plate as its floor (a hole through a raft, say). Its suction holds the film to the plate, not to the part: the lift pulls a little harder, but nothing on the part breaks. Nothing to fix.`
+        return i.start === 0
+          ? `A ${f1(i.area)} mm² opening, ${layers(run, i.start, i.end)}, standing on the plate (a hole through a raft, say). Its suction holds the film to the plate and to what is printed straight on it: the lift pulls a little harder, and that is in the plate grip check, but nothing on the part breaks. Nothing to fix.`
           : `A small cup, ${layers(run, i.start, i.end)}: its suction pulls the part by ${f1(i.pull)} mm², under ${f1(CUP_PRESSURE * MINOR_CUP_AREA)} N. That pull is in the peel loads, so if it mattered the spot would show as a weak spot. A vent hole removes it if you want to be sure.`;
       return `A ${f1(i.area)} mm² opening, ${layers(run, i.start, i.end)}, closed toward the plate and open to the film: every lift pulls a vacuum in it, adding to the peel force. `
         + (i.vented !== null ? `It opens to the vat at layer ${i.vented + 1}; a vent nearer the plate would remove the suction sooner.`

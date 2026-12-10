@@ -41,6 +41,9 @@ export const MIN_CUP_AREA = 2;
  * A cup whose suction pulls on the part over less than this (mm²) is minor: at CUP_PRESSURE that is under 1 N, and
  * its pull still goes into the peel loads, so a piece it would break shows there as a weak spot. Blueprint's
  * Printability, on the same models, passed over cups of 2–13 mm² and listed one of about 20–30 mm² and up.
+ * A cup that starts on the plate (a hole through a raft) is minor at any size: everything under it is the plate or
+ * stands on it (the raft's walls, a support's foot), so its suction loads the plate grip, which the peel check
+ * covers, and can tear nothing off. Its size would only measure how its walls taper and what stands in it.
  */
 export const MINOR_CUP_AREA = 15;
 export const MIN_TRAP_VOLUME = 1;
@@ -100,7 +103,7 @@ export interface Cup {
   plateFloor: number;
   /** the most area its suction pulls the part by, in any layer, mm² (its opening less the floor on the plate) */
   pull: number;
-  /** pulls on the part over less than MINOR_CUP_AREA (a raft hole, or a small cup) */
+  /** starts on the plate (a raft hole), or pulls on the part over less than MINOR_CUP_AREA */
   minor: boolean;
 }
 export interface Trap {
@@ -298,7 +301,7 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       const k = M[o], c = M[o + 1], A = byK.get(k)!, a = facts[k].hole.area[c] * px2;
       cupPull[k][c] = A > 0 ? (a * Math.max(0, A - cup.plateFloor)) / A : 0;
     }
-    cup.minor = cup.pull < MINOR_CUP_AREA;
+    cup.minor = cup.start === 0 || cup.pull < MINOR_CUP_AREA;
   }
   const cups = [...cupOf.values()].filter((c) => c.area >= MIN_CUP_AREA);
   const traps = [...trapOf.values()].filter((t) => t.volume >= MIN_TRAP_VOLUME);
