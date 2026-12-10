@@ -316,6 +316,7 @@ function renderViewControls() {
   host.innerHTML = `${overlayButton('view-controls', 'view controls')}
     <label class="vc-keep">View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : r || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
     ${st.mode === 'resin' && st.resinRun && isLayerView() ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${shownRun()!.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
+    ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label title="Show the part see-through, with each issue as a coloured solid inside it"><input id="vc-see" type="checkbox" ${viewer.seeThrough ? 'checked' : ''}> See-through</label>` : ''}
     ${r && (isWarpMode(viewer.mode) || ['bed', 'strain'].includes(viewer.mode)) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && isWarpMode(viewer.mode) ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
@@ -337,6 +338,8 @@ function renderViewControls() {
     updateBed(); sceneChanged(); viewer.frameSelected();
   };
   $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; if (st.mode === 'resin') showResinLayer(); else viewer.refresh(); renderViewControls(); };
+  const see = document.getElementById('vc-see') as HTMLInputElement | null;
+  if (see) see.onchange = () => { viewer.seeThrough = see.checked; showResinLayer(); };
   const ly = document.getElementById('vc-layer') as HTMLInputElement | null;
   if (ly) ly.oninput = () => { st.resinLayer = +ly.value - 1; $('vc-layerv').textContent = resinLayerLabel(); showResinLayerSoon(); };
   const ex = document.getElementById('vc-ex') as HTMLInputElement | null;
@@ -640,8 +643,8 @@ async function simulateResin() {
     st.resinFacts = facts;
     st.resinOff = sl ? sl.off : [0, 0, 0];
     dropFix();
-    const first = issueList(st.resinRun)[0];
-    st.resinLayer = first ? issueLayer(first) : st.resinRun.peakLayer;
+    // the whole print, its issues seen through it
+    st.resinLayer = g.nLayers - 1;
     lastRun.resin = key;
     st.stale = false;
     viewer.mode = 'layer';
@@ -655,10 +658,35 @@ async function simulateResin() {
     renderViewControls(); renderMetrics(); renderTabs();
   }
 }
+/**
+ * Every issue of run r as a solid where it is, for the Layers view: an upright cylinder over its layers, as wide
+ * as its largest area (a trap: its volume spread over its height; a weak spot: its narrowest section), and never
+ * thinner than can be seen.
+ */
+const solidsOf = new WeakMap<ResinRun, Parameters<Viewer['setIssueSolids']>[0]>();
+function issueSolids(r: ResinRun) {
+  let out = solidsOf.get(r);
+  if (out) return out;
+  const g = r.grid, h = g.layerHeight, rMin = Math.max(0.15, (Math.max(g.nx, g.ny) * g.pitch) / 250), hMin = 0.15;
+  out = issueList(r).flatMap((i) => {
+    if (i.kind === 'bond') return [];
+    const weak = i.kind === 'weak';
+    const k0 = weak ? i.neckLayer : i.start, k1 = weak ? i.neckLayer : i.end, at = weak ? i.neckAt : i.at;
+    const a = weak ? i.neckArea : i.kind === 'trap' ? i.volume / ((k1 - k0 + 1) * h) : i.area;
+    let z0 = g.z0 + k0 * h, z1 = g.z0 + (k1 + 1) * h;
+    if (z1 - z0 < hMin) { const c = (z0 + z1) / 2; z0 = c - hMin / 2; z1 = c + hMin / 2; }
+    return [{ x: at[0], y: at[1], r: Math.max(rMin, Math.sqrt(a / Math.PI)), z0, z1, color: ISSUE_COLORS[i.kind] }];
+  });
+  solidsOf.set(r, out);
+  return out;
+}
+const SEE_NOTE = 'Seen through the part: each issue as a solid where it is, as wide as its largest area';
+
 /** Draws the chosen layer, coloured by issue, over the part in the Layers view (nothing in the other views). */
 function showResinLayer() {
   const r = shownRun();
   showFixShapes();
+  viewer.setIssueSolids(r && st.mesh && viewer.mode === 'layer' ? issueSolids(r) : []);
   if (!r || !st.mesh || !isLayerView()) { viewer.setLayerOverlay(null); viewer.setMarkers([]); viewer.refresh(); return; }
   const peel = viewer.mode === 'peel';
   const g = r.grid, k = Math.max(0, Math.min(g.nLayers - 1, st.resinLayer));
@@ -675,7 +703,8 @@ function showResinLayer() {
     : issueList(r).flatMap((i) => (i.kind !== 'bond' && issueSpans(i, k) ? [{ at: i.at, color: ISSUE_COLORS[i.kind] }] : []));
   viewer.setMarkers(marks, Math.max(0.4, Math.max(g.nx, g.ny) * g.pitch / 120));
   viewer.refresh();
-  renderLegend(peel ? PEEL_LEGEND : fixShown() ? FIX_LAYER_LEGEND : LAYER_LEGEND);
+  const lg = fixShown() ? FIX_LAYER_LEGEND : LAYER_LEGEND;
+  renderLegend(peel ? PEEL_LEGEND : viewer.seeThrough ? { ...lg, note: SEE_NOTE } : lg);
 }
 /** The fix shapes in the view while the fixed print is shown. */
 function showFixShapes() {
@@ -754,7 +783,8 @@ async function runAutoFix() {
     const r = await autoFix(fixEnv(input), run.grid, run, facts, (t, f) => showProgress(`Auto-fix · ${t}`, f));
     if (run !== st.resinRun) return;
     st.fix = { r, input, g0: run.grid }; st.fixShow = 'after'; st.fixDirty = false; st.resinTab = 'fixes';
-    if (!isLayerView()) viewer.mode = 'layer';
+    // the whole fixed print, with what is left seen through it
+    viewer.mode = 'layer'; st.resinLayer = r.after.grid.nLayers - 1;
     showResinLayer();
   } catch (e) {
     if ((e as Error).name !== 'AbortError') alert(`Auto-fix failed: ${(e as Error).message}`);

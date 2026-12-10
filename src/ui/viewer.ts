@@ -197,6 +197,11 @@ export class Viewer {
   /** auto-fix: what is added (green) and cut away (red, see-through) */
   private fixGroup = new THREE.Group();
   private markerGeo = new THREE.SphereGeometry(1, 16, 12);
+  /** resin issues as solids where they are (Layers view), seen through the part */
+  private issueGroup = new THREE.Group();
+  private issueGeo = new THREE.CylinderGeometry(1, 1, 1, 24, 1).rotateX(Math.PI / 2);
+  /** In the Layers view, the part is drawn see-through so the issue solids inside it show. */
+  seeThrough = true;
   private stencilGeo: THREE.BufferGeometry | null = null;
   private cap: { h: number; layer: number; vals: Float32Array } | null = null;
   /** the simulated mesh, for telling whether a point of the cut is inside the part */
@@ -774,7 +779,7 @@ export class Viewer {
     this.applyOverlayClip();
   }
   private applyOverlayClip() {
-    for (const mesh of [...this.objMeshes.values(), ...(this.fixGroup.children as THREE.Mesh[])]) {
+    for (const mesh of [...this.objMeshes.values(), ...(this.fixGroup.children as THREE.Mesh[]), ...(this.issueGroup.children as THREE.Mesh[])]) {
       const m = mesh.material as THREE.MeshStandardMaterial;
       m.clippingPlanes = this.overlayOn ? [this.overlayClip] : null;
       m.needsUpdate = true;
@@ -797,8 +802,28 @@ export class Viewer {
       mesh.renderOrder = order;
       this.fixGroup.add(mesh);
     };
-    if (add?.length) make(add, new THREE.MeshStandardMaterial({ color: 0x2fbf71, roughness: 0.6, metalness: 0.05 }), 2);
+    if (add?.length) make(add, new THREE.MeshStandardMaterial({ color: 0x2fbf71, roughness: 0.6, metalness: 0.05, transparent: true, opacity: 1 }), 2);
     if (cut?.length) make(cut, new THREE.MeshBasicMaterial({ color: 0xe0453a, transparent: true, opacity: 0.55, depthTest: false, side: THREE.DoubleSide }), 5);
+    this.applyOverlayClip();
+  }
+
+/**
+ * Resin issues as solids: an upright cylinder each, centred at (x, y) from z0 to z1, radius r, in its colour.
+ * Shown in the Layers view, cut at the layer shown like the part; an empty list removes them.
+ */
+  setIssueSolids(list: { x: number; y: number; r: number; z0: number; z1: number; color: string }[]) {
+    const mats = new Map<string, THREE.Material>();
+    for (const m of this.issueGroup.children) ((m as THREE.Mesh).material as THREE.Material).dispose();
+    this.issueGroup.clear();
+    if (!this.issueGroup.parent) this.resultGroup.add(this.issueGroup);
+    for (const s of list) {
+      let mat = mats.get(s.color);
+      if (!mat) mats.set(s.color, (mat = new THREE.MeshStandardMaterial({ color: s.color, emissive: s.color, emissiveIntensity: 0.35, roughness: 0.6, metalness: 0 })));
+      const m = new THREE.Mesh(this.issueGeo, mat);
+      m.position.set(s.x, s.y, (s.z0 + s.z1) / 2);
+      m.scale.set(s.r, s.r, Math.max(1e-3, s.z1 - s.z0));
+      this.issueGroup.add(m);
+    }
     this.applyOverlayClip();
   }
 
@@ -853,13 +878,24 @@ export class Viewer {
     const ghost = !!r && this.mode !== 'model' && !overlay;
     this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || (this.showModel && ghost));
     this.fixGroup.visible = !this.busy && (this.mode === 'model' || overlay);
+    this.issueGroup.visible = this.mode === 'layer'; // hidden with the results while busy
     this.applyOverlayClip();
+    // the Layers view, see-through: the part (and auto-fix's supports, and the layer's image) faded, so the issue
+    // solids inside show
+    const see = this.seeThrough && this.mode === 'layer';
     for (const mesh of this.objMeshes.values()) {
       const m = mesh.material as THREE.MeshStandardMaterial;
-      m.opacity = ghost ? 0.18 : 1;
-      m.depthWrite = !ghost;
+      m.opacity = ghost ? 0.18 : see ? 0.22 : 1;
+      m.depthWrite = !ghost && !see;
       m.needsUpdate = true;
     }
+    for (const mesh of this.fixGroup.children as THREE.Mesh[]) {
+      const m = mesh.material as THREE.MeshStandardMaterial;
+      if (m.depthTest === false) continue; // the cuts are see-through already
+      m.opacity = see ? 0.35 : 1;
+      m.depthWrite = !see;
+    }
+    if (this.overlay) (this.overlay.material as THREE.MeshBasicMaterial).opacity = see ? 0.55 : 1;
     if (!r || this.mode === 'model' || overlay || !this.simMesh) { if (!overlay) this.onLegend(null); return; }
     if (isWarpMode(this.mode)) this.buildWarpSurface(r);
     else this.buildFieldSurface(r);
