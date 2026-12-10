@@ -2,7 +2,7 @@
 import { cureReport, findGaps, layerExposure, type CureReport, type Gap } from './cure';
 import { findIssues, type ResinIssues } from './issues';
 import { AT_RISK, findLoads, type ResinLoads } from './peel';
-import { fuseSpans, gapMargin, layerParts, runsOp, unsupportedSpans, type Grid, type LayerFacts, type Runs } from './layerscan';
+import { fuseSpans, gapMargin, layerParts, overhangSpans, runsOp, type Grid, type LayerFacts, type Runs } from './layerscan';
 import type { ResinSettings } from './types';
 
 export interface ResinRun {
@@ -126,7 +126,7 @@ export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mo
   }
   if (k > 0) {
     const B = at(k - 1);
-    const u = unsupportedSpans(C, parts.sl.label, B, run.reach / g.pitch);
+    const u = overhangSpans(C, parts.sl.label, B, run.reach / g.pitch, g.nx, g.pitch);
     for (let s = 0; s < u.row.length; s++) if (!sFlags?.[u.comp[s]]) paint(u.row[s], u.x0[s], u.x1[s], LAYER_COLORS.overhang, 245);
     // the downward face over a gap that fills in (as the scan found it)
     let under: Runs | null = null;

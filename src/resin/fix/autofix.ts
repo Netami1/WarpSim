@@ -104,7 +104,8 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
   const skipOf = new Map<string, Skip>();
   const key = (f: Skip['for']) => `${f.kind}:${f.at.map((v) => v.toFixed(1)).join(',')}`;
   for (let round = 1; round <= MAX_ROUNDS; round++) {
-    const tries = (kind: FixFor, at: At) => fixes.filter((f) => sameIssue(f.for, { kind, at })).length;
+    // rounds that tried the issue (a round adds many supports for one issue)
+    const tries = (kind: FixFor, at: At) => new Set(fixes.filter((f) => sameIssue(f.for, { kind, at })).map((f) => f.round)).size;
     const p: PlanIn = { run, facts, g, s: env.s, tries };
     const step = (t: string, f: number) => onProgress(`Round ${round}: ${t}`, ((round - 1) + f) / MAX_ROUNDS);
     step('reading the layers to fix', 0);

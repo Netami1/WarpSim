@@ -13,7 +13,7 @@
 // - a resin trap gets the same drain at its bottom and a vent straight up through its ceiling.
 // Supports go straight down to whatever is under them (or the plate); where they land is found by probing the
 // layers (fix/columns.ts), so planning happens in two steps: requests, then fixes once the probe is back.
-import { complement, labelRuns, layerParts, unsupportedSpans, type Grid, type LayerFacts, type Runs } from '../layerscan';
+import { complement, labelRuns, layerParts, overhangSpans, runsOp, type Grid, type LayerFacts, type Runs } from '../layerscan';
 import type { ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import type { At } from '../issues';
@@ -23,6 +23,10 @@ import type { Shape } from './shapes';
 
 /** Contact diameter of a support tip, and of the thicker tips added for weak spots, mm. */
 export const TIP_D = 0.4;
+/** Widest support grid spacing (mm): the layer bridges between supports this far apart (see BRIDGE_MM). */
+export const SUPPORT_GAP = 2.8;
+/** How far in from a face's edge its outer supports stand (mm): the rim hangs past them within the reach. */
+const EDGE_IN = 0.25;
 export const WEAK_TIP_D = 0.6;
 /** Shaft and foot of a support, mm. */
 export const SHAFT_D = 0.9;
@@ -94,6 +98,7 @@ export const weakToFix = (run: ResinRun) => run.loads.weak.filter((w) => w.ratio
 
 interface SpanSet { row: number[]; x0: number[]; x1: number[] }
 const spanSet = (): SpanSet => ({ row: [], x0: [], x1: [] });
+const emptyRuns = (ny: number): Runs => ({ start: new Int32Array(ny + 1), x0: new Int32Array(0), x1: new Int32Array(0) });
 
 /** The runs of R labelled c. */
 function compSpans(R: Runs, label: Int32Array, c: number): SpanSet {
@@ -157,17 +162,17 @@ export function coverPoints(sp: SpanSet, g: Grid, R: number, a: number): [number
         if ((ci - cx) ** 2 + (cj - cy) ** 2 <= rc * rc) covered[cj * C.w + ci] = 1;
   };
   const place = (i: number, j: number) => { const x = xOf(g, i), y = yOf(g, j); pts.push([x, y]); stamp(x, y); };
-  // lattice nodes over the set's box
+  // lattice nodes over the set's box (none when a is 0)
   const x0 = g.origin[0] + C.i0 * cell, y0 = g.origin[1] + C.j0 * cell, x1 = x0 + C.w * cell, y1 = y0 + C.h * cell;
-  for (let ny = Math.ceil(y0 / a); ny * a <= y1; ny++)
+  if (a > 0) for (let ny = Math.ceil(y0 / a); ny * a <= y1; ny++)
     for (let nx = Math.ceil(x0 / a); nx * a <= x1; nx++) {
       const i = Math.floor((nx * a - g.origin[0]) / g.pitch), j = Math.floor((ny * a - g.origin[1]) / g.pitch);
       const ci = Math.floor(i / f) - C.i0, cj = Math.floor(j / f) - C.j0;
       if (ci < 0 || cj < 0 || ci >= C.w || cj >= C.h || !C.bits[cj * C.w + ci]) continue;
       if (has(sp, i, j)) place(i, j);
     }
-  // whatever the lattice missed
-  for (let cj = 0; cj < C.h; cj++)
+  // whatever the lattice missed (none when R is 0)
+  if (R > 0) for (let cj = 0; cj < C.h; cj++)
     for (let ci = 0; ci < C.w; ci++) {
       const c = cj * C.w + ci;
       if (!C.bits[c] || covered[c]) continue;
@@ -247,11 +252,81 @@ function holeSpans(R: Runs, nx: number, h: number): SpanSet {
 
 // ------------------------------------------------------------------ requests
 
-/** Supports for the pixels `sp` of face layer k. */
-function supportsFor(sp: SpanSet, g: Grid, reachMm: number, k: number, d: number, f: Fix['for']): SupportReq[] {
-  // held within reach + the tip's radius; spaced a little closer, as pixels make every distance a little longer
-  const R = 0.85 * reachMm + 0.5 * d;
-  return coverPoints(sp, g, R, R * Math.SQRT2).map(([x, y]) => ({ x, y, k, d, for: f }));
+/** A span set as runs on grid g. */
+function spanRuns(sp: SpanSet, ny: number): Runs {
+  const order = sp.row.map((_, i) => i).sort((p, q) => sp.row[p] - sp.row[q] || sp.x0[p] - sp.x0[q]);
+  const start = new Int32Array(ny + 1), x0 = new Int32Array(order.length), x1 = new Int32Array(order.length);
+  let o = 0;
+  for (let j = 0; j < ny; j++) {
+    start[j] = o;
+    while (o < order.length && sp.row[order[o]] === j) { x0[o] = sp.x0[order[o]]; x1[o] = sp.x1[order[o]]; o++; }
+  }
+  start[ny] = o;
+  return { start, x0, x1 };
+}
+/** Tip discs of diameter d (at least the pixel under each) as runs on g. */
+function tipRuns(pts: [number, number][], d: number, g: Grid): Runs {
+  const sp = spanSet(), r = d / 2;
+  for (const [x, y] of pts) {
+    const ci = (x - g.origin[0]) / g.pitch - 0.5, cj = (y - g.origin[1]) / g.pitch - 0.5, rp = r / g.pitch;
+    let any = false;
+    for (let j = Math.max(0, Math.ceil(cj - rp)); j <= Math.min(g.ny - 1, Math.floor(cj + rp)); j++) {
+      const w = Math.sqrt(Math.max(0, rp * rp - (j - cj) ** 2)), a = Math.max(0, Math.ceil(ci - w)), b = Math.min(g.nx - 1, Math.floor(ci + w));
+      if (b >= a) { sp.row.push(j); sp.x0.push(a); sp.x1.push(b); any = true; }
+    }
+    if (!any) { const i = Math.round(ci), j = Math.round(cj); if (i >= 0 && j >= 0 && i < g.nx && j < g.ny) { sp.row.push(j); sp.x0.push(i); sp.x1.push(i); } }
+  }
+  // overlapping discs: merged row by row
+  const R = spanRuns(sp, g.ny), start = new Int32Array(g.ny + 1), x0: number[] = [], x1: number[] = [];
+  for (let j = 0; j < g.ny; j++) {
+    start[j] = x0.length;
+    for (let q = R.start[j]; q < R.start[j + 1]; q++) {
+      if (x0.length > start[j] && R.x0[q] <= x1[x1.length - 1] + 1) x1[x1.length - 1] = Math.max(x1[x1.length - 1], R.x1[q]);
+      else { x0.push(R.x0[q]); x1.push(R.x1[q]); }
+    }
+  }
+  start[g.ny] = x0.length;
+  return { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) };
+}
+
+/**
+ * An even grid of points over a pixel set's box, at most `gap` mm apart and `inset` mm in from the box's edges:
+ * the nodes that fall on the set.
+ */
+function fittedGrid(sp: SpanSet, g: Grid, gap: number, inset: number): [number, number][] {
+  if (!sp.row.length) return [];
+  let i0 = Infinity, i1 = -1, j0 = Infinity, j1 = -1;
+  for (let s = 0; s < sp.row.length; s++) { i0 = Math.min(i0, sp.x0[s]); i1 = Math.max(i1, sp.x1[s]); j0 = Math.min(j0, sp.row[s]); j1 = Math.max(j1, sp.row[s]); }
+  const axis = (a: number, b: number, o: number) => {
+    const lo = o + a * g.pitch + inset, hi = o + (b + 1) * g.pitch - inset;
+    if (hi <= lo) return [(o + (a + b + 1) * g.pitch / 2)];
+    const n = Math.ceil((hi - lo) / gap - 1e-9);
+    return Array.from({ length: n + 1 }, (_, q) => lo + ((hi - lo) * q) / n);
+  };
+  const xs = axis(i0, i1, g.origin[0]), ys = axis(j0, j1, g.origin[1]), out: [number, number][] = [];
+  for (const y of ys) for (const x of xs) {
+    const i = Math.floor((x - g.origin[0]) / g.pitch), j = Math.floor((y - g.origin[1]) / g.pitch);
+    if (has(sp, i, j)) out.push([xOf(g, i), yOf(g, j)]);
+  }
+  return out;
+}
+
+/**
+ * Supports for the pixels `sp` of face layer k, over layer `below`: a grid at most SUPPORT_GAP apart, then, checked as the
+ * overhang check sees it (bridging between supports), tips where the face still hangs free (mostly its rim), a
+ * few times; the last time close enough that every pixel is within reach of a tip.
+ */
+function supportsFor(sp: SpanSet, g: Grid, reachMm: number, k: number, d: number, f: Fix['for'], below: Runs): SupportReq[] {
+  const C = spanRuns(sp, g.ny), lc = new Int32Array(C.x0.length), reach = reachMm / g.pitch;
+  const pts = fittedGrid(sp, g, SUPPORT_GAP, Math.min(EDGE_IN, Math.max(0.1, 0.85 * reachMm - 0.2)));
+  for (let it = 0; it < 4; it++) {
+    const left = overhangSpans(C, lc, pts.length ? runsOp(below, tipRuns(pts, d, g), 'or') : below, reach, g.nx, g.pitch);
+    if (!left.row.length) break;
+    const ls: SpanSet = { row: Array.from(left.row), x0: Array.from(left.x0), x1: Array.from(left.x1) };
+    // held within reach + the tip's radius; spaced a little closer, as pixels make every distance a little longer
+    pts.push(...coverPoints(ls, g, it < 3 ? SUPPORT_GAP / 2 : 0.85 * reachMm + 0.5 * d, 0));
+  }
+  return pts.map(([x, y]) => ({ x, y, k, d, for: f }));
 }
 
 /**
@@ -317,7 +392,7 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
     let n = 0;
     for (let o = 0; o < isl.seeds.length; o += 2) {
       const k = isl.seeds[o], c = isl.seeds[o + 1];
-      const r = supportsFor(compSpans(layer(k), labels(k), c), g, reachMm, k, TIP_D, f);
+      const r = supportsFor(compSpans(layer(k), labels(k), c), g, reachMm, k, TIP_D, f, k > 0 ? layer(k - 1) : emptyRuns(g.ny));
       supports.push(...r); n += r.length;
     }
     if (!n) skips.push({ for: f, why: 'no place found for a support under it' });
@@ -328,9 +403,9 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
     for (let o = 0; o < ov.members.length; o += 2) {
       const k = ov.members[o], c = ov.members[o + 1];
       if (k === 0) continue;
-      const u = unsupportedSpans(layer(k), labels(k), layer(k - 1), reachMm / g.pitch), sp = spanSet();
+      const u = overhangSpans(layer(k), labels(k), layer(k - 1), reachMm / g.pitch, g.nx, g.pitch), sp = spanSet();
       for (let q = 0; q < u.row.length; q++) if (u.comp[q] === c) { sp.row.push(u.row[q]); sp.x0.push(u.x0[q]); sp.x1.push(u.x1[q]); }
-      supports.push(...supportsFor(sp, g, reachMm, k, TIP_D, f));
+      supports.push(...supportsFor(sp, g, reachMm, k, TIP_D, f, layer(k - 1)));
     }
   }
   // weak spots: thicker tips under the downward faces of the piece being pulled

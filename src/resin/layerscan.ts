@@ -430,6 +430,98 @@ export function unsupportedSpans(C: Runs, lc: Int32Array, B: Runs, reach: number
   return { row: Int32Array.from(row), x0: Int32Array.from(x0), x1: Int32Array.from(x1), comp: Int32Array.from(comp) };
 }
 
+/**
+ * How wide a gap a layer spans between the things holding it up, as the radius of the largest empty disc that
+ * still counts as bridged (mm). Between supports (or walls) that stand close on every side, the first layer over
+ * them cures as one skin held at all those points, as slicers' 2–3 mm support grids rely on; only past the outer
+ * ones does it hang free, where the overhang reach applies. An estimate, for the calibration ledges and pads.
+ */
+export const BRIDGE_MM = 2;
+
+/** Distance (cells, 1 and √2 steps) from each cell of a w × h grid to the nearest cell where `mask` is `want`. */
+function cellDistance(mask: Uint8Array, w: number, h: number, want: number): Float32Array {
+  const D = new Float32Array(w * h), s2 = Math.SQRT2, BIG = 1e9;
+  for (let o = 0; o < D.length; o++) D[o] = mask[o] === want ? 0 : BIG;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = y * w + x;
+    if (!D[o]) continue;
+    let d = D[o];
+    if (x > 0) d = Math.min(d, D[o - 1] + 1);
+    if (y > 0) { d = Math.min(d, D[o - w] + 1); if (x > 0) d = Math.min(d, D[o - w - 1] + s2); if (x < w - 1) d = Math.min(d, D[o - w + 1] + s2); }
+    D[o] = d;
+  }
+  for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+    const o = y * w + x;
+    if (!D[o]) continue;
+    let d = D[o];
+    if (x < w - 1) d = Math.min(d, D[o + 1] + 1);
+    if (y < h - 1) { d = Math.min(d, D[o + w] + 1); if (x < w - 1) d = Math.min(d, D[o + w + 1] + s2); if (x > 0) d = Math.min(d, D[o + w - 1] + s2); }
+    D[o] = d;
+  }
+  return D;
+}
+
+/**
+ * The gaps of B that a layer bridges, near the pixel box [i0, j0, i1, j1]: gaps no disc of BRIDGE_MM radius fits
+ * through without touching B (a closing of B, worked on a ~0.1 mm grid), less a thin ring round B itself, which
+ * the reach covers anyway. Null when there is nothing to bridge.
+ */
+export function bridgedGaps(B: Runs, nx: number, pitch: number, box: [number, number, number, number], reach: number): Runs | null {
+  const ny = B.start.length - 1, f = Math.max(1, Math.round(0.1 / pitch)), rc = BRIDGE_MM / (f * pitch);
+  // what decides the closing within reach of the box lies within 2 radii + reach of it
+  const m = Math.ceil((2 * BRIDGE_MM) / pitch + reach) + 2 * f;
+  const I0 = Math.max(0, box[0] - m), J0 = Math.max(0, box[1] - m), I1 = Math.min(nx - 1, box[2] + m), J1 = Math.min(ny - 1, box[3] + m);
+  // cells, with an empty border wider than the disc all round, so the disc can pass outside what holds the layer:
+  // the closing never reaches past the outer supports (past the window counts as empty, which can only fill less
+  // near the window's edge, far from the box)
+  const pad = Math.ceil(rc) + 2, wi = Math.ceil((I1 - I0 + 1) / f), hi = Math.ceil((J1 - J0 + 1) / f);
+  if (wi <= 0 || hi <= 0) return null;
+  const w = wi + 2 * pad, h = hi + 2 * pad, Bc = new Uint8Array(w * h);
+  let any = false;
+  for (let j = J0; j <= J1; j++) {
+    const row = ((((j - J0) / f) | 0) + pad) * w + pad;
+    for (let q = B.start[j]; q < B.start[j + 1]; q++) {
+      const a = Math.max(B.x0[q], I0), b = Math.min(B.x1[q], I1);
+      if (a > b) continue;
+      Bc.fill(1, row + (((a - I0) / f) | 0), row + (((b - I0) / f) | 0) + 1);
+      any = true;
+    }
+  }
+  if (!any) return null;
+  const d1 = cellDistance(Bc, w, h, 1), grown = new Uint8Array(w * h);
+  for (let o = 0; o < grown.length; o++) grown[o] = d1[o] <= rc ? 1 : 0;
+  const d2 = cellDistance(grown, w, h, 0);
+  const bridged = (o: number) => d2[o] > rc && d1[o] > 1.5;
+  const start = new Int32Array(ny + 1), x0: number[] = [], x1: number[] = [];
+  for (let j = 0; j < ny; j++) {
+    start[j] = x0.length;
+    if (j < J0 || j > J1) continue;
+    const row = ((((j - J0) / f) | 0) + pad) * w + pad;
+    for (let ci = 0; ci < wi; ) {
+      if (!bridged(row + ci)) { ci++; continue; }
+      let ce = ci;
+      while (ce + 1 < wi && bridged(row + ce + 1)) ce++;
+      x0.push(I0 + ci * f); x1.push(Math.min(I1, I0 + (ce + 1) * f - 1));
+      ci = ce + 1;
+    }
+  }
+  start[ny] = x0.length;
+  return x0.length ? { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) } : null;
+}
+
+/**
+ * The overhang of C over the layer below (B): cured pixels farther than `reach` pixels from B and from the gaps B
+ * bridges (see BRIDGE_MM; `pitch` mm per pixel, 0 for no bridging). Spans as unsupportedSpans gives them.
+ */
+export function overhangSpans(C: Runs, lc: Int32Array, B: Runs, reach: number, nx: number, pitch: number) {
+  const u = unsupportedSpans(C, lc, B, reach);
+  if (!u.row.length || !(pitch > 0)) return u;
+  let i0 = Infinity, j0 = Infinity, i1 = -1, j1 = -1;
+  for (let s = 0; s < u.row.length; s++) { i0 = Math.min(i0, u.x0[s]); i1 = Math.max(i1, u.x1[s]); j0 = Math.min(j0, u.row[s]); j1 = Math.max(j1, u.row[s]); }
+  const gaps = bridgedGaps(B, nx, pitch, [i0, j0, i1, j1], reach);
+  return gaps ? unsupportedSpans(C, lc, runsOp(B, gaps, 'or'), reach) : u;
+}
+
 /** Everything the cross-layer checks need from one layer, small enough to keep for a whole print. */
 export interface LayerFacts {
   /** cured pixels */
@@ -473,8 +565,8 @@ export function layerParts(C: Runs, nx: number) {
 
 export type LayerParts = ReturnType<typeof layerParts>;
 
-/** The facts of layer C, given the layer below (null on layer 0) and the overhang reach in pixels. */
-export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | null, nx: number, reach: number, under: Runs | null = null, margin = 1) {
+/** The facts of layer C, given the layer below (null on layer 0), the overhang reach in pixels and the pixel size (mm, for bridging). */
+export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | null, nx: number, reach: number, under: Runs | null = null, margin = 1, pitch = 0) {
   const parts = layerParts(C, nx);
   const { sl, E, hl, nHoles } = parts;
   const solid = compStats(C, sl.label, sl.count);
@@ -484,7 +576,7 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
   if (below) {
     solidLinks = touchPairs(C, sl.label, below.runs, below.parts.sl.label);
     holeLinks = overlapPairs(E, hl, below.parts.E, below.parts.hl);
-    const u = unsupportedSpans(C, sl.label, below.runs, reach);
+    const u = overhangSpans(C, sl.label, below.runs, reach, nx, pitch);
     for (let s = 0; s < u.row.length; s++) {
       const len = u.x1[s] - u.x0[s] + 1, c = u.comp[s];
       unsup[c] += len; usx[c] += ((u.x0[s] + u.x1[s] + 1) / 2) * len; usy[c] += (u.row[s] + 0.5) * len;
@@ -563,7 +655,7 @@ export function scanLayers(at: (k: number) => Runs, g: Grid, reach: number, k0 =
     let under: Runs | null = null;
     const m = gaps ? gaps[k] : 0;
     for (let i = 2; i <= m + 1 && k - i >= 0; i++) { const r = hist.get(k - i)!; under = under ? runsOp(under, r, 'or') : r; }
-    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach, under, gapMargin(g, m));
+    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach, under, gapMargin(g, m), g.pitch);
     out.push(r.facts);
     below = { runs, parts: r.parts };
   }
