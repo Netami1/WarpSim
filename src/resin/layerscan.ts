@@ -4,7 +4,9 @@
 // follows the outline rather than the area, so whole prints can be checked at the printer's own pixel.
 // Pixels are cured when their centre is inside the part; the cross-section is taken at the middle of the
 // layer and filled by the nonzero winding rule, as slicers do: shells that overlap (supports pushed into the
-// model, a raft under them) add up, and an inner shell facing inward (a hollow) takes away.
+// model, a raft under them) add up, and an inner shell facing inward (a hollow) takes away. A row whose crossings
+// do not pair up (a mesh that is not closed there: a support column ending open inside its tip) counts only the
+// way the layer's closed rows face and never below zero, so a stray crossing cannot fill the gap to the next part.
 //
 // Connectivity: cured pixels connect to their 8 neighbours (light bleeds across a pixel corner), empty pixels
 // to their 4 neighbours, the usual pairing that keeps the two from crossing each other.
@@ -93,8 +95,23 @@ function crossRows(t: Tris, tri: number, z: number, g: Grid, rows: RowCross) {
 
 const byValue = (u: number, v: number) => u - v;
 
-/** Turns each row's crossings into runs (pixels whose centre has nonzero winding), merging runs that touch. */
+/**
+ * Turns each row's crossings into runs (pixels whose centre has nonzero winding), merging runs that touch. Rows
+ * whose crossings do not pair up are swept one way only (see the top of the file).
+ */
 function rowsToRuns(rows: RowCross, g: Grid): Runs {
+  // which way the layer faces: in its closed rows, whether the first crossing goes into the solid or out of it
+  // (out first: a mesh saved inside out)
+  let inFirst = 0, outFirst = 0;
+  for (let j = 0; j < g.ny; j++) {
+    const up = rows.into[j], down = rows.outOf[j];
+    if (!up.length || up.length !== down.length) continue;
+    let a = Infinity, b = Infinity;
+    for (const x of up) if (x < a) a = x;
+    for (const x of down) if (x < b) b = x;
+    if (a <= b) inFirst++; else outFirst++;
+  }
+  const sense = inFirst >= outFirst ? 1 : -1;
   const start = new Int32Array(g.ny + 1);
   const x0: number[] = [], x1: number[] = [];
   const p = g.pitch, ox = g.origin[0];
@@ -112,12 +129,14 @@ function rowsToRuns(rows: RowCross, g: Grid): Runs {
     if (up.length + down.length >= 2) {
       up.sort(byValue); down.sort(byValue);
       // sweep both lists in x; a span is solid while the winding number is not zero
+      const open = up.length !== down.length;
       let a = 0, b = 0, wind = 0, from = 0;
       while (a < up.length || b < down.length) {
         const enter = b >= down.length || (a < up.length && up[a] <= down[b]);
         const x = enter ? up[a++] : down[b++];
         const was = wind;
         wind += enter ? 1 : -1;
+        if (open && wind * sense < 0) wind = 0;
         if (was === 0 && wind !== 0) from = x;
         else if (was !== 0 && wind === 0) push(j, from, x);
       }
