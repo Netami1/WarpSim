@@ -22,10 +22,10 @@ still count).
 Pulsing Release Resin Tank (WarpSim had the Reflex as FEP film). Resin heating on; at the start the job
 logged ambient 19.03 °C and resin 18.55 °C (the printer's screen showed 23.8 °C as printing began). The
 Reflex has a load cell, and its force curve settles the run:
-- Peel force on the raft layers (1–16, 10 s / 8 s exposure): peaks 45–48 N over about 5,200 mm² of raft,
+- Peel force on the raft layers (1–16, 10 s / 8 s exposure): peaks 45–48 N over 5,215 mm² of raft (layers 1–20),
   about 0.009 MPa. Pressing force on layers 1–4: about −260 N.
 - Layers 24–92 (tips, walls and slot coupons, about 600 mm²): a few N, the same 0.008–0.01 MPa.
-- Layers 99–106: the curl plates start at layer 100 (5.0 mm). The force jumps from about 5 N to 25–28 N for
+- Layers 99–106: the curl plates start at layer 101 (5.0 mm). The force jumps from about 5 N to 25–28 N for
   about 2,930 mm², again about 0.009 MPa, then falls back to the walls' and coupons' level after layer 106:
   the plates let go after about six lifts.
 - So the film pulls about 0.009 MPa, half WarpSim's 0.0188, and each plate's 7 N through its 32 tip
