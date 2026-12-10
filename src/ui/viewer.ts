@@ -6,7 +6,9 @@ import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { brimMesh } from './brim';
 import { buildWarpMesh, denseNodalField, fieldAt, gridPlaces, nodalFromVoxels, sampleDense, warpAt, type GridPlace, type WarpMesh } from './meshwarp';
 
-export type ViewMode = 'model' | 'onbed' | 'after' | 'temp' | 'strain' | 'bed' | 'fill' | 'layer' | 'peel';
+export type ViewMode = 'model' | 'onbed' | 'after' | 'cured' | 'temp' | 'strain' | 'bed' | 'fill' | 'layer' | 'peel';
+/** the views drawn as the part's warped shape */
+export const isWarpMode = (m: ViewMode) => m === 'onbed' || m === 'after' || m === 'cured';
 
 /** An image lying flat at height `z` over the selected plate (e.g. a slice), the parts cut away above it. */
 export interface LayerOverlay {
@@ -628,8 +630,9 @@ export class Viewer {
     }
     this.clearCap();
     const r = this.result;
-    const ghost = !!r && this.mode !== 'model';
-    this.objGroup.visible = !this.busy && (this.mode === 'model' || this.mode === 'layer' || this.mode === 'peel' || (this.showModel && ghost));
+    const overlay = this.mode === 'layer' || this.mode === 'peel';
+    const ghost = !!r && this.mode !== 'model' && !overlay;
+    this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || (this.showModel && ghost));
     this.applyOverlayClip();
     for (const mesh of this.objMeshes.values()) {
       const m = mesh.material as THREE.MeshStandardMaterial;
@@ -637,8 +640,8 @@ export class Viewer {
       m.depthWrite = !ghost;
       m.needsUpdate = true;
     }
-    if (!r || this.mode === 'model' || !this.simMesh) { this.onLegend(null); return; }
-    if (this.mode === 'onbed' || this.mode === 'after') this.buildWarpSurface(r);
+    if (!r || this.mode === 'model' || overlay || !this.simMesh) { if (!overlay) this.onLegend(null); return; }
+    if (isWarpMode(this.mode)) this.buildWarpSurface(r);
     else this.buildFieldSurface(r);
   }
 
@@ -876,12 +879,12 @@ export class Viewer {
    */
   private buildWarpSurface(r: SimResult) {
     const m = (this.warpMesh ??= buildWarpMesh(this.simMesh!, r, this.nodeMap!, this.voxMap!));
-    const onBed = this.mode === 'onbed';
-    const disp = onBed ? r.dispOnBed : removeRigid(r, r.dispAfter);
-    const label = onBed ? 'Warp on the bed' : 'Distortion after removal';
+    const onBed = this.mode === 'onbed', cured = this.mode === 'cured' && !!r.dispPost;
+    const disp = onBed ? r.dispOnBed : removeRigid(r, cured ? r.dispPost! : r.dispAfter);
+    const label = onBed ? (r.resin ? 'Curl on the plate' : 'Warp on the bed') : cured ? 'Distortion after post-cure' : 'Distortion after removal';
     const legend: LegendSpec = {
       title: `${label} (mm)`, kind: 'deviation', unit: 'mm', stepped: this.devStepped,
-      note: (onBed ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned · shape ×${this.exaggeration}`) + offBedNote(r),
+      note: (onBed && !r.resin ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned${r.resin && onBed ? ', overall shrink fitted out' : ''} · shape ×${this.exaggeration}`) + (r.resin ? ' · an estimate until calibrated' : offBedNote(r)),
     };
     const nv = m.pos.length / 3, ex = this.exaggeration;
     const pos = new Float32Array(3 * nv), val = new Float32Array(nv), col = new Float32Array(3 * nv);
@@ -955,7 +958,7 @@ export class Viewer {
     const lines: string[] = [];
     if (this.mode === 'bed') {
       lines.push(val < 0 ? 'Not on the bed' : val === 2 ? '<b>Lifted off the bed</b>' : `<b>Bond load ${(val * 100).toFixed(0)}%</b> of strength`);
-    } else if (this.mode === 'onbed' || this.mode === 'after') {
+    } else if (isWarpMode(this.mode)) {
       const where = Math.abs(val) < 0.5 * 10 ** -info.digits ? 'on the original surface' : val > 0 ? 'proud of the original surface' : 'sunk into the original surface';
       lines.push(`<b>${info.label}: ${val > 0 ? '+' : val < 0 ? '−' : ''}${Math.abs(val).toFixed(info.digits)} ${info.unit}</b> ${where}`);
     } else if (Number.isNaN(val)) {

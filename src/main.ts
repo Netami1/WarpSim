@@ -22,11 +22,13 @@ import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
 import { scanInWorkers } from './resin/run';
 import { gapLayers } from './resin/cure';
+import { curlSimResult, type CurlResult } from './resin/curl';
+import type { CurlReply, CurlRequest } from './resin/curlworker';
 import { gridFor, zRanges, type Tris } from './resin/layerscan';
 import { layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
 import { overhangReach } from './resin/issues';
 import { issueLayer, issueList, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
-import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
+import { fmtTime, isWarpMode, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 
 // ------------------------------------------------------------------ state
 
@@ -81,6 +83,9 @@ interface State {
   mode: 'fdm' | 'resin';
   resin: ResinSettings;
   resinRun: ResinRun | null;
+  /** curl of the last resin run, and how far along it is while it runs (null: not running) */
+  resinCurl: { result: CurlResult; sim: SimResult } | null;
+  resinCurlF: number | null;
   /** the layer the resin Layer view shows */
   resinLayer: number;
   resinTab: 'summary' | 'issues';
@@ -105,7 +110,7 @@ const st: State = {
   tab: 'summary',
   busy: false,
   slicer: '', server: null, local: null, localHandle: null, localMsg: '', pickExplain: false,
-  mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinLayer: 0, resinTab: 'summary',
+  mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinCurl: null, resinCurlF: null, resinLayer: 0, resinTab: 'summary',
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
@@ -241,7 +246,12 @@ const RESIN_VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: 'model', label: 'Model' },
   { id: 'layer', label: 'Layers' },
   { id: 'peel', label: 'Peel load' },
+  { id: 'onbed', label: 'Curl on the plate' },
+  { id: 'after', label: 'Curl after removal' },
+  { id: 'cured', label: 'Curl after post-cure' },
 ];
+/** Whether resin view `m` has what it needs to draw. */
+const resinViewReady = (m: ViewMode) => m === 'model' || (isWarpMode(m) ? !!st.resinCurl : !!st.resinRun);
 const isLayerView = () => viewer.mode === 'layer' || viewer.mode === 'peel';
 /** The Layer slider's readout: which layer, its height and its cured area. */
 function resinLayerLabel() {
@@ -252,17 +262,17 @@ function resinLayerLabel() {
 const plateCount = (i: number) => { const L = layout(); return st.objects.filter((o) => placement(o, L).plate === i).length; };
 
 function renderViewControls() {
-  const r = st.result;
+  const r = st.mode === 'resin' ? (st.resinCurl?.sim ?? null) : st.result;
   const host = $('view-controls');
   const snaps = r?.snapshots ?? [];
   host.innerHTML = `
-    <label>View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? st.resinRun : r) && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
+    <label>View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : r || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
     ${st.mode === 'resin' && st.resinRun && isLayerView() ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${st.resinRun.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
-    ${r && ['onbed', 'after', 'bed', 'strain'].includes(viewer.mode) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
-    ${r && (viewer.mode === 'onbed' || viewer.mode === 'after') ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
+    ${r && (isWarpMode(viewer.mode) || ['bed', 'strain'].includes(viewer.mode)) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
+    ${r && isWarpMode(viewer.mode) ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
     ${r && viewer.mode === 'temp' && snaps.length ? `<label>Print progress <input id="vc-t" type="range" min="0" max="${snaps.length - 1}" step="1" value="${viewer.snapshot}" style="width:180px"> <span id="vc-tv">${fmtTime(snaps[viewer.snapshot]?.t ?? 0)}</span></label>` : ''}
-    ${r && viewer.mode !== 'model' ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}
+    ${r && viewer.mode !== 'model' && !isLayerView() ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}
     ${st.objects.length ? `<label>Plate <select id="vc-plate">${Array.from({ length: st.plates }, (_, i) => `<option value="${i}" ${i === st.plateSel ? 'selected' : ''}>${i + 1}${plateCount(i) ? ` · ${plateCount(i)} part${plateCount(i) === 1 ? '' : 's'}` : ' · empty'}</option>`).join('')}</select></label>
     <button id="vc-addplate" class="link" title="Add an empty build plate">Add plate</button>` : ''}
     <button id="vc-below" class="link" title="Look at the underside through the plate">View from below</button>`;
@@ -552,6 +562,8 @@ function trisOf(m: MeshData) {
 async function simulateResin() {
   if (!st.mesh || st.busy) return;
   const s = st.resin, mesh = st.mesh, key = resinKey();
+  stopCurl();
+  viewer.setResult(null);
   // the printer's pixel, but no finer than 50 µm unless asked: finer finds nothing new for supports and costs time
   const pitch = s.pitch > 0 ? s.pitch : Math.max(0.05, (s.printer.pixelUm[0] + s.printer.pixelUm[1]) / 2000);
   const g = gridFor(trisOf(mesh).t, pitch, s.layerHeight), reach = overhangReach(s);
@@ -569,6 +581,7 @@ async function simulateResin() {
     st.stale = false;
     viewer.mode = 'layer';
     showResinLayer();
+    if (s.curl) startCurl(mesh, s);
   } catch (e) {
     if ((e as Error).name !== 'AbortError') alert(`Resin simulation failed: ${(e as Error).message}`);
   } finally {
@@ -729,7 +742,39 @@ function setScene(lm: Pick<LoadedModel, 'name' | 'parts' | 'plates' | 'layoutBed
   sceneChanged(true);
 }
 /** After parts moved or another plate was selected: rebuild what gets simulated; old results no longer apply. */
+let curlWorker: Worker | null = null;
+/** Stops a curl run and forgets its result. */
+function stopCurl() {
+  curlWorker?.terminate();
+  curlWorker = null;
+  st.resinCurl = null; st.resinCurlF = null;
+}
+/** Works out curl in its own worker after the layer checks; the card and views fill in when it is done. */
+function startCurl(mesh: MeshData, s: ResinSettings) {
+  stopCurl();
+  const w = new Worker(new URL('./resin/curlworker.ts', import.meta.url), { type: 'module' });
+  curlWorker = w;
+  st.resinCurlF = 0;
+  let shown = 0;
+  const done = () => { if (curlWorker === w) { w.terminate(); curlWorker = null; st.resinCurlF = null; } renderMetrics(); renderViewControls(); };
+  w.onmessage = (ev: MessageEvent<CurlReply>) => {
+    if (curlWorker !== w || mesh !== st.mesh) return;
+    const m = ev.data;
+    if (m.type === 'progress') { st.resinCurlF = m.f; if (m.f - shown >= 0.05) { shown = m.f; renderMetrics(); } return; }
+    if (m.type === 'done' && m.result) {
+      st.resinCurl = { result: m.result, sim: curlSimResult(m.result) };
+      viewer.setResult(st.resinCurl.sim, mesh);
+      showResinLayer();
+    } else if (m.type === 'error') console.warn('Curl failed:', m.message);
+    done();
+  };
+  w.onerror = (e) => { console.warn('Curl failed:', e.message); done(); };
+  const positions = mesh.positions.slice(), indices = mesh.indices.slice();
+  w.postMessage({ positions, indices, settings: s } satisfies CurlRequest, [positions.buffer, indices.buffer]);
+}
+
 function sceneChanged(reframe = false) {
+  stopCurl();
   if (!st.objects.some((o) => o.id === st.selId)) { st.selId = null; selectOnPlate(); }
   viewer.select(st.selId);
   st.mesh = plateMesh(st.objects, st.plateSel, layout());
@@ -1460,7 +1505,7 @@ function renderMetrics() {
   const host = $('metrics');
   if (st.mode === 'resin') {
     const rr = st.resinRun;
-    host.innerHTML = rr ? resinMetricsHtml(rr, st.resin, st.stale, fmtTime)
+    host.innerHTML = rr ? resinMetricsHtml(rr, st.resin, st.stale, fmtTime, st.resinCurl?.result ?? st.resinCurlF)
       : st.mesh ? '<p class="muted">Ready. Press <b>Simulate</b> to check each layer for islands, overhangs, suction cups and resin traps.</p>'
         : '<p class="muted">Load a model (with its supports, if it has them), choose the printer and resin, then press <b>Simulate</b>.</p>';
     return;

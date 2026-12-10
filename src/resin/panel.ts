@@ -6,6 +6,7 @@ import { AT_RISK, PLATE_GRIP, type WeakSpot } from './peel';
 /** Layers whose cure barely reaches, or does not reach, into the layer before. */
 export interface Bond { kind: 'bond'; start: number; end: number; step: CureStep }
 export type Issue = GeoIssue | WeakSpot | Gap | Bond;
+import type { CurlResult } from './curl';
 import type { ResinRun } from './result';
 import type { ResinSettings } from './types';
 
@@ -86,8 +87,11 @@ export function issueText(i: Issue, run: ResinRun) {
   }
 }
 
-/** The result cards. */
-export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean, fmtTime: (s: number) => string) {
+/** Curl past this (mm) gets the card's warning border: enough to show on a fitted part. */
+export const CURL_NOTICE = 0.2;
+
+/** The result cards; `curl` is the curl result, or the fraction done while it runs (null when off). */
+export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean, fmtTime: (s: number) => string, curl: CurlResult | number | null = null) {
   const g = run.grid, iss = run.issues;
   const tile = (k: string, v: string, sub: string, bad = false) =>
     `<div class="tile"${bad ? ' style="border-color:#dc3c3d"' : ''}><div class="k">${k}</div><div class="v">${v}</div><div class="s muted">${sub}</div></div>`;
@@ -109,6 +113,10 @@ export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean
     tile('Suction cups', String(iss.cups.length), iss.cups.length ? `largest ${f1(bigCup)} mm²` : 'none', iss.cups.length > 0),
     tile('Resin traps', String(iss.traps.length), iss.traps.length ? `${f1(trapVol)} mm³ sealed in` : 'none', iss.traps.length > 0),
     cureTile(run, tile),
+    curl === null ? '' : typeof curl === 'number'
+      ? tile('Curl', 'Working…', `${Math.round(curl * 100)}%: following the shrinkage through the print`)
+      : tile('Curl (est.)', `${curl.free.max.toFixed(2)} mm`,
+        `after removal; ${curl.plate.max.toFixed(2)} mm on the plate, ${curl.post.max.toFixed(2)} mm after post-cure`, curl.free.max >= CURL_NOTICE),
     tile('Print time (est.)', fmtTime(run.printTime), `${g.nLayers.toLocaleString()} layers of ${s.layerHeight} mm, checked at ${(g.pitch * 1000).toFixed(0)} µm`),
     stale ? '<div class="tile" style="align-self:center;border-style:dashed"><div class="k">Settings changed</div><div class="s">Press Simulate to update</div></div>' : '',
   ].join('');
@@ -132,6 +140,7 @@ export function resinSummaryHtml(run: ResinRun) {
   return `${none}${top ? `<h4>What to fix first</h4><ul class="warnings">${top}</ul>${list.length > 6 ? `<p class="muted">${list.length - 6} more on the Issues tab.</p>` : ''}` : ''}
     <p class="note">Checked layer by layer at ${(run.grid.pitch * 1000).toFixed(0)} µm pixels, from the plate up as the print grows. Supports in the model are part of the geometry, so a supported spot is not flagged. The overhang reach (${run.reach.toFixed(2)} mm) is how far a fresh layer can hang past the one below before the peel bends or breaks it, from the layer height, the film's peel stress and the green resin's stiffness and strength (estimates until calibrated).</p>
     <p class="note">Cure: each layer's dose (light × time) cures ${run.cure.normal.depth.toFixed(3)} mm on normal layers, from the resin's penetration depth and critical dose (Dp·ln(dose ÷ Ec)); it must reach well into the layer before for the layers to bond. Under a downward face the light goes on into the resin, and the later layers shine through too: the face grows ${run.cure.bleed.toFixed(2)} mm down${run.cure.bleedBottom > run.cure.bleed ? ` (${run.cure.bleedBottom.toFixed(2)} mm in the bottom layers)` : ''}, and shorter gaps under it fill in. The resin's cure numbers are estimates until a cure test.</p>
+    <p class="note">Curl: resin shrinks as it cures, and the part locked in after each layer gels onto the one before pulls on it like a bimetal strip. WarpSim follows that through the print on a coarse voxel model (held on the plate, then free, then after post-cure, which shrinks the skin more than the core) and reports the distortion with the overall shrink fitted out. How much is locked in is an estimate until the calibration scans, so read where it curls more than how much.</p>
     <p class="note">Peel: each piece of each layer is pulled by the film (${run.loads.peelStress.toFixed(3)} MPa for this film, lift speed and resin temperature) plus the suction of any open cup it rings. That pull must pass through the narrowest section between it and the plate, and parallel supports share it; the strength is that section times the green resin's strength. The plate grip (${PLATE_GRIP} MPa over the bottom layers) is checked for each separate body. The peel and grip numbers are estimates until the calibration prints.</p>`;
 }
 

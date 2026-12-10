@@ -72,4 +72,6 @@ export interface ResinSettings {
   resinTemp: number;
   /** analysis pixel pitch, mm; 0 = automatic (the printer's pitch, coarsened to fit memory) */
   pitch: number;
+  /** work out curl from cure shrinkage (a few seconds more, after the layer checks) */
+  curl: boolean;
 }

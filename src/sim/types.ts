@@ -273,6 +273,9 @@ export interface SimResult {
   removal?: RemovalPoint[];
   /** a quick run's bed solve, from which the same run with another glue or brim is scored without solving again (WarpSession.rescore) */
   quickBed?: QuickBed;
+  /** resin mode's curl: dispOnBed is on the plate, dispAfter after removal, and this after post-cure */
+  dispPost?: Float32Array;
+  resin?: boolean;
 }
 
 /**

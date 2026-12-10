@@ -48,6 +48,8 @@ export function resinSections(s: ResinSettings, onChange: (rebuild: boolean) => 
     sec('Analysis', [
       { label: 'Pixel size (mm, 0 = auto)', kind: 'number', min: 0, max: 1, step: 0.01, get: () => s.pitch, set: (v) => { s.pitch = v; },
         hint: "The pixel WarpSim checks each layer at. Auto uses the printer's own pixel, but no finer than 0.05 mm: finer finds nothing new about supports and takes longer." },
+      { label: 'Work out curl', kind: 'check', get: () => s.curl, set: (v) => { s.curl = !!v; },
+        hint: 'Follows the cure shrinkage through the print on a coarse voxel model: how the part curls on the plate, after removal and after post-cure. Runs after the layer checks, in the background.' },
     ], false),
   ];
 }
