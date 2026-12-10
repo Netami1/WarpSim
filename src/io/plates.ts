@@ -24,6 +24,8 @@ export interface SceneObject {
   rot: Mat3;
   /** resin mode: how far the part is raised off the plate on its supports, mm (0 or absent: on the plate) */
   lift?: number;
+  /** resin mode: triangles of `mesh` (the same in every turn of it) on the side to keep free of support marks */
+  clean?: number[];
 }
 
 export interface PlateLayout { n: number; w: number; d: number }

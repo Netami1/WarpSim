@@ -367,7 +367,7 @@ export type WorkerRequest =
   | { id: number; type: 'sweep'; mesh: MeshData; settings: SimSettings; temps: number[] }
   | { id: number; type: 'orient'; mesh: MeshData }
   /** resin orientation (src/resin/orient.ts): the candidates, their mesh scores, or their sliced scores */
-  | { id: number; type: 'resin-orient'; mesh: MeshData; step: 'candidates' | 'mesh' | 'slice'; downs?: [number, number, number][]; plate?: [number, number] };
+  | { id: number; type: 'resin-orient'; mesh: MeshData; step: 'candidates' | 'mesh' | 'slice'; downs?: [number, number, number][]; plate?: [number, number]; clean?: number[] };
 
 export type WorkerResponse =
   | { id: number; type: 'progress'; stage: string; fraction: number }

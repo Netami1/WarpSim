@@ -93,7 +93,7 @@ export function rotateMesh(m: MeshData, R: Mat3): MeshData {
 
 const adjacency = new WeakMap<MeshData, { start: Uint32Array; tris: Uint32Array }>();
 /** Triangles around each vertex (CSR). */
-function vertexTriangles(m: MeshData) {
+export function vertexTriangles(m: MeshData) {
   let a = adjacency.get(m);
   if (a) return a;
   const nv = m.positions.length / 3, idx = m.indices;

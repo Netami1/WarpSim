@@ -172,6 +172,16 @@ export class Viewer {
   selectedId: number | null = null;
   /** lay on face: the next click on a part picks the face to put down */
   private faceMode = false;
+  /** rotate mode: rings round the selected part, dragged to turn it about the plate's X, Y or Z */
+  private rotOn = false;
+  private gizmo: { id: number; group: THREE.Group; rings: THREE.Mesh[]; c: THREE.Vector3; Rs: number[]; key: string } | null = null;
+  private rotDrag: { axis: 0 | 1 | 2; id: number; a0: number; last: number; turned: number; deg: number; base: THREE.Vector3; c: THREE.Vector3; flat: boolean; y0: number } | null = null;
+  private rotLabel: HTMLDivElement;
+  /** keep-clean mode: a click on a part marks (or unmarks) the side round the triangle clicked */
+  private cleanMode = false;
+  onCleanPicked: (id: number, tri: number) => void = () => {};
+  /** a part was turned by dragging a ring: `deg` about the plate's axis, right-handed */
+  onObjectRotated: (id: number, axis: 'x' | 'y' | 'z', deg: number) => void = () => {};
   private faceHi: { id: number; tris: Set<number>; mesh: THREE.Mesh } | null = null;
   private surface: THREE.Mesh | null = null;
   private surfaceInfo: { triVoxel: Int32Array; vertVal: Float32Array; label: string; unit: string; digits: number } | null = null;
@@ -242,7 +252,11 @@ export class Viewer {
     const cv = this.renderer.domElement;
     // capture phase: runs before OrbitControls, so grabbing a part does not also orbit
     cv.addEventListener('pointerdown', (e) => this.pointerDown(e), { capture: true });
-    cv.addEventListener('pointermove', (e) => { if (this.drag) this.dragMove(e); else this.hover(e); });
+    cv.addEventListener('pointermove', (e) => { if (this.rotDrag) this.rotMove(e); else if (this.drag) this.dragMove(e); else this.hover(e); });
+    this.rotLabel = document.createElement('div');
+    this.rotLabel.className = 'rot-label';
+    this.rotLabel.hidden = true;
+    el.append(this.rotLabel);
     cv.addEventListener('pointerup', (e) => this.pointerUp(e));
     cv.addEventListener('pointerleave', () => { this.onHover(null); if (this.faceMode) this.clearFaceHi(); });
   }
@@ -268,6 +282,32 @@ export class Viewer {
     this.faceMode = on;
     this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
     if (!on) this.clearFaceHi();
+  }
+  setCleanMode(on: boolean) {
+    this.cleanMode = on;
+    this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
+  }
+  /** The side marked to keep clean, drawn over the part in teal (rebuilt when the marks or the mesh change). */
+  private showClean(m: THREE.Mesh, o: SceneObject) {
+    const key = o.clean?.length ? `${o.clean.length}|${o.clean[0]}|${o.clean[o.clean.length - 1]}` : '';
+    const old = m.getObjectByName('clean') as THREE.Mesh | undefined;
+    if (old && old.userData.key === key) return;
+    if (old) { m.remove(old); old.geometry.dispose(); (old.material as THREE.Material).dispose(); }
+    if (!key) return;
+    const P = o.mesh.positions, I = o.mesh.indices, pos = new Float32Array(9 * o.clean!.length);
+    let k = 0;
+    for (const t of o.clean!) {
+      const a = 3 * I[3 * t], b = 3 * I[3 * t + 1], c = 3 * I[3 * t + 2];
+      const n = new THREE.Vector3(P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]).cross(new THREE.Vector3(P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2])).normalize().multiplyScalar(0.04);
+      for (const v of [a, b, c]) { pos[k++] = P[v] + n.x; pos[k++] = P[v + 1] + n.y; pos[k++] = P[v + 2] + n.z; }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const hi = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x2ec4b6, transparent: true, opacity: 0.55, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    hi.name = 'clean';
+    hi.userData.key = key;
+    hi.raycast = () => {}; // clicks go through to the part
+    m.add(hi);
   }
   private clearFaceHi() {
     const h = this.faceHi;
@@ -306,6 +346,8 @@ export class Viewer {
     if (e.button !== 0) return;
     this.down = { x: e.clientX, y: e.clientY };
     if (this.faceMode) return; // a click picks a face; a drag still turns the view
+    if (this.rotStart(e)) return;
+    if (this.cleanMode) return; // a click marks a side; a drag still turns the view
     const id = this.pickObject(e);
     const p = id !== null ? this.bedPoint(e) : null;
     if (id === null || !p) return;
@@ -321,15 +363,23 @@ export class Viewer {
     const d = this.drag!, p = this.bedPoint(e);
     if (!p) return;
     const m = this.objMeshes.get(d.id)!;
-    m.position.set(p.x + d.off.x, p.y + d.off.y, 0);
+    m.position.set(p.x + d.off.x, p.y + d.off.y, m.position.z);
     d.moved = true;
+    if (this.gizmo?.id === d.id) this.clearGizmo();
     const o = this.objects.find((x) => x.id === d.id);
     if (o) { o.x = m.position.x; o.y = m.position.y; this.tintObjects(); }
   }
   private pointerUp(e: PointerEvent) {
+    if (this.rotDrag) { this.rotEnd(); this.down = null; return; }
     const d = this.drag;
     const click = this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 5;
     this.down = null;
+    if (this.cleanMode && !d) {
+      if (!click || this.busy) return;
+      const hit = this.pickHit(e);
+      if (hit && hit.faceIndex != null) { this.selectedId = hit.object.userData.id as number; this.onCleanPicked(this.selectedId, hit.faceIndex); }
+      return;
+    }
     if (this.faceMode) {
       if (!click || this.busy) return;
       const hit = this.pickHit(e);
@@ -451,6 +501,146 @@ export class Viewer {
   select(id: number | null) {
     this.selectedId = id;
     this.tintObjects();
+    this.updateGizmo();
+  }
+
+  // ------------------------------------------------------------------ rotate rings
+
+  /** Shows or hides the rotate rings round the selected part. */
+  setRotateMode(on: boolean) {
+    this.rotOn = on;
+    this.updateGizmo();
+  }
+  private clearGizmo() {
+    if (!this.gizmo) return;
+    this.scene.remove(this.gizmo.group);
+    this.gizmo.group.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
+    this.gizmo = null;
+  }
+  /** (Re)draws the rings round the selected part, sized to it, when rotate mode is on and the model is shown. */
+  private updateGizmo() {
+    if (this.rotDrag) return;
+    const id = this.selectedId ?? (this.objects.length === 1 ? this.objects[0].id : null);
+    const m = id !== null ? this.objMeshes.get(id) : undefined;
+    if (!this.rotOn || !m || this.busy || this.mode !== 'model') { this.clearGizmo(); return; }
+    m.geometry.computeBoundingBox();
+    const b = m.geometry.boundingBox!.clone().translate(m.position), c = b.getCenter(new THREE.Vector3()), S = b.getSize(new THREE.Vector3());
+    // each ring just clears the part's box in its own plane
+    const Rs = [0, 1, 2].map((a) => 0.5 * Math.hypot(S.getComponent((a + 1) % 3), S.getComponent((a + 2) % 3)) + Math.max(2, 0.06 * S.length()));
+    // none so small next to the others that it is hard to grab (a long thin part)
+    const Rmax = Math.max(...Rs);
+    for (let a = 0; a < 3; a++) Rs[a] = Math.max(Rs[a], 0.4 * Rmax);
+    const key = `${id}|${c.toArray().map((v) => v.toFixed(3)).join(',')}|${Rs.map((r) => r.toFixed(3)).join(',')}`;
+    if (this.gizmo?.key === key) return;
+    this.clearGizmo();
+    const group = new THREE.Group(), rings: THREE.Mesh[] = [];
+    const colors = [0xe5484d, 0x46a758, 0x3e8ed0];
+    for (let a = 0; a < 3; a++) {
+      const R = Rs[a];
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(R, Math.max(0.25, R * 0.008), 8, 128),
+        new THREE.MeshBasicMaterial({ color: colors[a], transparent: true, opacity: 0.75, depthTest: false, depthWrite: false }));
+      // a torus lies in its XY plane (axis Z): X's ring stands in YZ, Y's in XZ
+      if (a === 0) ring.rotation.y = Math.PI / 2;
+      if (a === 1) ring.rotation.x = Math.PI / 2;
+      ring.renderOrder = 10;
+      group.add(ring);
+      rings.push(ring);
+    }
+    group.position.copy(c);
+    this.scene.add(group);
+    this.gizmo = { id: id!, group, rings, c, Rs, key };
+  }
+  /** The ring within a few screen pixels of the pointer (the nearest), picked on screen so any zoom grabs as easily. */
+  private ringAt(e: PointerEvent): 0 | 1 | 2 | null {
+    const G = this.gizmo;
+    if (!G || this.busy || this.mode !== 'model') return null;
+    const rect = this.renderer.domElement.getBoundingClientRect(), px = e.clientX - rect.left, py = e.clientY - rect.top;
+    const scr = (p: THREE.Vector3) => { p.project(this.camera); return [(p.x + 1) * 0.5 * rect.width, (1 - p.y) * 0.5 * rect.height, p.z] as const; };
+    let best: 0 | 1 | 2 | null = null, bd = 9;
+    for (let a = 0; a < 3; a++) {
+      const u = (a + 1) % 3, v = (a + 2) % 3, N = 96;
+      let prev: readonly [number, number, number] | null = null;
+      for (let i = 0; i <= N; i++) {
+        const t = (2 * Math.PI * i) / N, p = G.c.clone();
+        p.setComponent(u, p.getComponent(u) + G.Rs[a] * Math.cos(t));
+        p.setComponent(v, p.getComponent(v) + G.Rs[a] * Math.sin(t));
+        const q = scr(p);
+        if (prev && q[2] < 1 && prev[2] < 1) {
+          // distance from the pointer to the segment prev–q
+          const dx = q[0] - prev[0], dy = q[1] - prev[1], L2 = dx * dx + dy * dy;
+          const f = L2 ? Math.max(0, Math.min(1, ((px - prev[0]) * dx + (py - prev[1]) * dy) / L2)) : 0;
+          const d = Math.hypot(px - (prev[0] + f * dx), py - (prev[1] + f * dy));
+          if (d < bd) { bd = d; best = a as 0 | 1 | 2; }
+        }
+        prev = q;
+      }
+    }
+    return best;
+  }
+  private showRing(axis: number | null) {
+    this.gizmo?.rings.forEach((r, a) => { (r.material as THREE.MeshBasicMaterial).opacity = axis === null ? 0.75 : a === axis ? 1 : 0.3; r.scale.setScalar(1); });
+  }
+  /** The pointer's angle round the ring of `axis` (radians), or null when the ring is seen edge-on. */
+  private ringAngle(e: PointerEvent, axis: number, c: THREE.Vector3): number | null {
+    const n = new THREE.Vector3().setComponent(axis, 1), r = this.ray(e).ray;
+    if (Math.abs(r.direction.dot(n)) < 0.12) return null;
+    const p = r.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n, c), new THREE.Vector3());
+    if (!p) return null;
+    p.sub(c);
+    // (u, v) with u × v = the axis, so the angle grows the right-handed way
+    const u = (axis + 1) % 3, v = (axis + 2) % 3;
+    return Math.atan2(p.getComponent(v), p.getComponent(u));
+  }
+  private rotStart(e: PointerEvent): boolean {
+    const axis = this.ringAt(e);
+    if (axis === null || !this.gizmo) return false;
+    const m = this.objMeshes.get(this.gizmo.id);
+    if (!m) return false;
+    const a0 = this.ringAngle(e, axis, this.gizmo.c);
+    this.rotDrag = { axis, id: this.gizmo.id, a0: a0 ?? 0, last: a0 ?? 0, turned: 0, deg: 0, base: m.position.clone(), c: this.gizmo.c.clone(), flat: a0 === null, y0: e.clientY };
+    this.showRing(axis);
+    this.controls.enabled = false;
+    this.renderer.domElement.setPointerCapture(e.pointerId);
+    this.renderer.domElement.style.cursor = 'grabbing';
+    e.stopImmediatePropagation();
+    return true;
+  }
+  private rotMove(e: PointerEvent) {
+    const d = this.rotDrag!, m = this.objMeshes.get(d.id);
+    if (!m) return;
+    if (d.flat) d.turned = ((d.y0 - e.clientY) * 0.5 * Math.PI) / 180;
+    else {
+      const a = this.ringAngle(e, d.axis, d.c);
+      if (a === null) return;
+      let da = a - d.last;
+      if (da > Math.PI) da -= 2 * Math.PI; else if (da < -Math.PI) da += 2 * Math.PI;
+      d.turned += da; d.last = a;
+    }
+    // whole degrees; Shift snaps to 15°
+    const step = e.shiftKey ? 15 : 1;
+    d.deg = Math.round((d.turned * 180) / Math.PI / step) * step;
+    const n = new THREE.Vector3().setComponent(d.axis, 1), q = new THREE.Quaternion().setFromAxisAngle(n, (d.deg * Math.PI) / 180);
+    // turned about the ring's centre: position = c + q (base − c)
+    m.quaternion.copy(q);
+    m.position.copy(d.base).sub(d.c).applyQuaternion(q).add(d.c);
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.rotLabel.hidden = false;
+    this.rotLabel.textContent = `${'XYZ'[d.axis]} ${d.deg > 0 ? '+' : ''}${d.deg}°`;
+    this.rotLabel.style.left = `${e.clientX - rect.left + 16}px`;
+    this.rotLabel.style.top = `${e.clientY - rect.top + 12}px`;
+  }
+  private rotEnd() {
+    const d = this.rotDrag!;
+    this.rotDrag = null;
+    this.rotLabel.hidden = true;
+    this.controls.enabled = true;
+    this.renderer.domElement.style.cursor = '';
+    this.showRing(null);
+    const m = this.objMeshes.get(d.id);
+    if (m) { m.quaternion.identity(); m.position.copy(d.base); }
+    const deg = ((d.deg % 360) + 360) % 360;
+    if (deg) this.onObjectRotated(d.id, 'xyz'[d.axis] as 'x', d.deg);
+    else this.updateGizmo();
   }
 
   /** The parts, each its own mesh so it can be dragged. */
@@ -476,6 +666,7 @@ export class Viewer {
         this.objMeshes.set(o.id, m);
       }
       m.position.set(o.x, o.y, this.lifted ? (o.lift ?? 0) : 0);
+      this.showClean(m, o);
     }
     this.tintObjects();
     this.refresh();
@@ -542,6 +733,7 @@ export class Viewer {
     this.objGroup.visible = !b;
     this.resultGroup.visible = !b;
     if (b) this.onHover(null);
+    this.updateGizmo();
   }
 
   frame(box: THREE.Box3) {
@@ -648,6 +840,7 @@ export class Viewer {
 
   refresh() {
     this.onHover(null); // what was under the pointer is redrawn
+    this.updateGizmo();
     if (this.surface) {
       this.resultGroup.remove(this.surface);
       if (this.surface.geometry !== this.fieldGeo?.geo) this.surface.geometry.dispose();
@@ -947,7 +1140,12 @@ export class Viewer {
 
   private hover(e: PointerEvent) {
     if (this.faceMode) { if (!this.busy && this.mode === 'model' && e.buttons === 0) this.showFaceHi(e); return; }
-    if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.pickObject(e) !== null ? 'grab' : '';
+    if (this.gizmo && e.buttons === 0) {
+      const ring = this.ringAt(e);
+      this.showRing(ring);
+      if (ring !== null) { this.renderer.domElement.style.cursor = 'grab'; this.onHover(null); return; }
+    }
+    if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.cleanMode ? 'crosshair' : this.pickObject(e) !== null ? 'grab' : '';
     if (!this.surface || !this.surfaceInfo || !this.result || this.busy) { this.onHover(null); return; }
     const ray = this.ray(e);
     const r = this.result, info = this.surfaceInfo;

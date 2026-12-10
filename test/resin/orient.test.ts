@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resinOrient } from '../../src/resin/orient';
+import { cleanRegion, resinOrient, surfaceWeights } from '../../src/resin/orient';
 import { rotateMesh } from '../../src/io/orient';
 import { gridFor, scanStack } from '../../src/resin/layerscan';
 import { findIssues } from '../../src/resin/issues';
@@ -69,4 +69,33 @@ describe('resin orientation', () => {
     expect(hi[2] - lo[2] + 5).toBeLessThanOrEqual(230);
     expect(r.best.cup ?? 0).toBe(0);
   });
+
+  it('turns fine detail away from the plate, so supports land on the plain side', () => {
+    // a 30 × 30 × 3 plate with a grid of 0.8 mm studs on its top (z = 3)
+    const bx: [number, number, number, number, number, number][] = [[0, 0, 0, 30, 30, 3]];
+    for (let x = 2; x < 28; x += 2.5) for (let y = 2; y < 28; y += 2.5) bx.push([x, y, 3, x + 0.8, y + 0.8, 3.6]);
+    const m = boxes(bx), w = surfaceWeights(m).w;
+    // studs count as detail, the plate's big faces do not
+    expect(Math.max(...w)).toBeGreaterThan(3);
+    expect(w[0]).toBeLessThan(1.5);
+    const r = resinOrient(m);
+    // the studded side's normal (0, 0, 1) after the turn points up, away from the plate
+    expect(r.rot[8]).toBeGreaterThan(0.2);
+  });
+
+  it('keeps the side marked clean off the supports', () => {
+    const m = boxes([[0, 0, 0, 30, 30, 3]]), P = m.positions, I = m.indices;
+    // the bottom face (z = 0): marked by clicking one of its triangles
+    let tri = -1;
+    for (let t = 0; t < I.length / 3 && tri < 0; t++) if ([0, 1, 2].every((k) => P[3 * I[3 * t + k] + 2] === 0)) tri = t;
+    const clean = cleanRegion(m, tri);
+    expect(clean.length).toBe(2);
+    const plain = resinOrient(m), kept = resinOrient(m, undefined, 0, clean);
+    expect(kept.best.clean).toBe(0);
+    // (0, 0, −1) after the turn: up, away from the plate
+    expect(-kept.rot[8]).toBeGreaterThan(0.2);
+    // unmarked, either big face may go down
+    expect(Math.abs(plain.rot[8])).toBeGreaterThan(0.2);
+  });
 });
+
