@@ -121,7 +121,7 @@ const MAX_SIDE = 4096;
  * Layer k drawn by class: slices it (and the layer below) again at the analysis pixel and colours each span
  * with the run's verdicts. Row 0 is the lowest y.
  */
-export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mode: 'issues' | 'peel' = 'issues', fix: { add: Runs | null; cut: Runs | null } | null = null) {
+export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mode: 'issues' | 'peel' = 'issues', fix: { add: Runs | null; cut: Runs | null } | null = null, all = true) {
   const g = run.grid, f = Math.max(1, Math.ceil(Math.max(g.nx, g.ny) / MAX_SIDE));
   const w = Math.ceil(g.nx / f), h = Math.ceil(g.ny / f);
   const rgba = new Uint8Array(w * h * 4);
@@ -140,6 +140,8 @@ export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mo
     if (fix.add) { const A = runsOp(fix.add, C, 'and'); for (let j = 0; j < g.ny; j++) for (let q = A.start[j]; q < A.start[j + 1]; q++) paint(j, A.x0[q], A.x1[q], LAYER_COLORS.added, 245); }
     if (fix.cut) for (let j = 0; j < g.ny; j++) for (let q = fix.cut.start[j]; q < fix.cut.start[j + 1]; q++) paint(j, fix.cut.x0[q], fix.cut.x1[q], LAYER_COLORS.cut, 230);
   };
+  // minor issues' pieces and holes stay plain unless all are asked for
+  const qs = all ? null : run.issues.quietSolid[k], qh = all ? null : run.issues.quietHole[k];
   const sFlags = run.issues.solidFlags[k], hFlags = run.issues.holeFlags[k];
   if (mode === 'peel') {
     const R = run.loads.ratio[k];
@@ -153,11 +155,11 @@ export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mo
   }
   for (let j = 0; j < g.ny; j++) {
     for (let q = C.start[j]; q < C.start[j + 1]; q++)
-      paint(j, C.x0[q], C.x1[q], sFlags?.[parts.sl.label[q]] ? LAYER_COLORS.island : LAYER_COLORS.solid, 235);
+      paint(j, C.x0[q], C.x1[q], sFlags?.[parts.sl.label[q]] && !qs?.[parts.sl.label[q]] ? LAYER_COLORS.island : LAYER_COLORS.solid, 235);
     const E = parts.E;
     for (let q = E.start[j]; q < E.start[j + 1]; q++) {
       const hl = parts.hl[q];
-      if (hl < 0 || !hFlags?.[hl]) continue;
+      if (hl < 0 || !hFlags?.[hl] || qh?.[hl]) continue;
       paint(j, E.x0[q], E.x1[q], hFlags[hl] & 2 ? LAYER_COLORS.trap : LAYER_COLORS.cup, 150);
     }
   }
@@ -165,7 +167,7 @@ export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mo
     const B = at(k - 1);
     const win = slopeWindow(g), far = k - win >= 0 ? { runs: at(k - win), reach: slopeReach(g) } : null;
     const u = needSpans(C, parts.sl.label, B, run.reach / g.pitch, g.nx, g.pitch, far);
-    for (let s = 0; s < u.row.length; s++) if (!sFlags?.[u.comp[s]]) paint(u.row[s], u.x0[s], u.x1[s], LAYER_COLORS.overhang, 245);
+    for (let s = 0; s < u.row.length; s++) if (!sFlags?.[u.comp[s]] && !qs?.[u.comp[s]]) paint(u.row[s], u.x0[s], u.x1[s], LAYER_COLORS.overhang, 245);
     // the downward face over a gap that fills in (as the scan found it)
     let under: Runs | null = null;
     for (let i = 2; i <= run.gapLayers[k] + 1 && k - i >= 0; i++) { const r = at(k - i); under = under ? runsOp(under, r, 'or') : r; }

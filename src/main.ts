@@ -38,7 +38,7 @@ import { allLayers, fileGrid, openSliced, type SlicedModel } from './resin/forma
 import { RESIN_PRINTERS } from './resin/printers';
 import { FIX_LAYER_LEGEND, layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
 import { overhangReach } from './resin/issues';
-import { issueLayer, issueList, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
+import { issueLayer, issueList, issueRows, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
 import { fmtTime, isWarpMode, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 
 // ------------------------------------------------------------------ state
@@ -116,6 +116,8 @@ interface State {
   fixDirty: boolean;
   /** the Fixes tab's filter and sort */
   fixView: FixView;
+  /** resin: list and draw minor issues too (raft holes, small cups, fringes, tips) */
+  allIssues: boolean;
 }
 
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
@@ -138,7 +140,7 @@ const st: State = {
   busy: false,
   slicer: '', server: null, local: null, localHandle: null, localMsg: '', pickExplain: false,
   mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinCurl: null, resinCurlF: null, resinLayer: 0, sliced: null, resinFile: null, resinTab: 'summary',
-  resinFacts: null, resinOff: [0, 0, 0], fix: null, fixShow: 'after', fixDirty: false, fixView: newFixView(),
+  resinFacts: null, resinOff: [0, 0, 0], fix: null, fixShow: 'after', fixDirty: false, fixView: newFixView(), allIssues: false,
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
@@ -665,12 +667,13 @@ async function simulateResin() {
  * as its largest area (a trap: its volume spread over its height; a weak spot: its narrowest section), and never
  * thinner than can be seen.
  */
-const solidsOf = new WeakMap<ResinRun, Parameters<Viewer['setIssueSolids']>[0]>();
+const solidsOf = [new WeakMap<ResinRun, Parameters<Viewer['setIssueSolids']>[0]>(), new WeakMap<ResinRun, Parameters<Viewer['setIssueSolids']>[0]>()];
 function issueSolids(r: ResinRun) {
-  let out = solidsOf.get(r);
+  const cache = solidsOf[+st.allIssues];
+  let out = cache.get(r);
   if (out) return out;
   const g = r.grid, h = g.layerHeight, rMin = Math.max(0.15, (Math.max(g.nx, g.ny) * g.pitch) / 250), hMin = 0.15;
-  out = issueList(r).flatMap((i) => {
+  out = issueList(r, st.allIssues).flatMap((i) => {
     if (i.kind === 'bond') return [];
     const weak = i.kind === 'weak';
     const k0 = weak ? i.neckLayer : i.start, k1 = weak ? i.neckLayer : i.end, at = weak ? i.neckAt : i.at;
@@ -679,7 +682,7 @@ function issueSolids(r: ResinRun) {
     if (z1 - z0 < hMin) { const c = (z0 + z1) / 2; z0 = c - hMin / 2; z1 = c + hMin / 2; }
     return [{ x: at[0], y: at[1], r: Math.max(rMin, Math.sqrt(a / Math.PI)), z0, z1, color: ISSUE_COLORS[i.kind] }];
   });
-  solidsOf.set(r, out);
+  cache.set(r, out);
   return out;
 }
 const SEE_NOTE = 'Seen through the part: each issue as a solid where it is, as wide as its largest area';
@@ -697,12 +700,12 @@ function showResinLayer() {
     const fl = fixLayer(geomOf(st.fix!.r.fixes), g, k), base = baseSource(g)(k);
     fixPx = { add: fl.add, cut: fl.cut ? runsOp(fl.cut, base, 'and') : null };
   }
-  const img = layerImage(layerSource(r), r, k, peel ? 'peel' : 'issues', fixPx);
+  const img = layerImage(layerSource(r), r, k, peel ? 'peel' : 'issues', fixPx, st.allIssues);
   viewer.setLayerOverlay({ rgba: img.rgba, w: img.w, h: img.h, origin: g.origin, size: img.size, z: g.z0 + (k + 1) * g.layerHeight });
   // Peel load: the narrowest sections of the weak spots on this layer; Layers: every issue on it
   const marks = peel
     ? r.loads.weak.filter((w) => issueSpans(w, k)).map((w) => ({ at: w.neckAt, color: ISSUE_COLORS.weak }))
-    : issueList(r).flatMap((i) => (i.kind !== 'bond' && issueSpans(i, k) ? [{ at: i.at, color: ISSUE_COLORS[i.kind] }] : []));
+    : issueList(r, st.allIssues).flatMap((i) => (i.kind !== 'bond' && issueSpans(i, k) ? [{ at: i.at, color: ISSUE_COLORS[i.kind] }] : []));
   viewer.setMarkers(marks, Math.max(0.4, Math.max(g.nx, g.ny) * g.pitch / 120));
   viewer.refresh();
   const lg = fixShown() ? FIX_LAYER_LEGEND : LAYER_LEGEND;
@@ -2084,12 +2087,15 @@ function renderTabs() {
       $('fix-drop').onclick = () => { dropFix(); showResinLayer(); renderViewControls(); renderMetrics(); renderTabs(); updateRunButtons(); };
       return;
     }
-    const list = issueList(rr);
-    body.innerHTML = resinIssuesHtml(rr, list);
+    const rows = issueRows(issueList(rr, st.allIssues)), hidden = issueList(rr, true).length - issueList(rr).length;
+    body.innerHTML = resinIssuesHtml(rr, rows, st.allIssues, hidden);
+    const all = document.getElementById('issues-all') as HTMLInputElement | null;
+    if (all) all.onchange = () => { st.allIssues = all.checked; showResinLayer(); renderTabs(); };
     body.querySelectorAll<HTMLElement>('tr[data-issue]').forEach((tr) => {
       tr.onclick = () => {
-        st.resinLayer = issueLayer(list[+tr.dataset.issue!]);
-        viewer.mode = list[+tr.dataset.issue!].kind === 'weak' ? 'peel' : 'layer';
+        const i = rows[+tr.dataset.issue!].issue;
+        st.resinLayer = issueLayer(i);
+        viewer.mode = i.kind === 'weak' ? 'peel' : 'layer';
         showResinLayer(); renderViewControls();
       };
     });

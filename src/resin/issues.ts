@@ -29,13 +29,19 @@ export function overhangReach(s: ResinSettings) {
 export const MIN_ISLAND_AREA = 0.04;
 /** Islands reached within this many layers usually get pulled into the next layer, at most leaving a blemish. */
 export const MINOR_ISLAND_LAYERS = 2;
+/**
+ * An island that the part reaches, with less than this floating (mm³, about a 1 mm cube), is minor too: the tip of
+ * a pin or a fine detail that may come out a little short or rough. Judged by volume, not area, so a thin spike
+ * that floats for millimetres (and is lost) still counts.
+ */
+export const MINOR_ISLAND_VOLUME = 1;
 export const MIN_OVERHANG_AREA = 0.05;
 /**
  * An overhang whose hanging area, summed over its layers, is under this (mm²) is minor: a fringe of a few pixels
- * (about 0.7 × 0.7 mm in all) that sags or roughens a little, no more. Summed, not per layer, so a wide face
+ * (about 1 × 1 mm in all) that sags or roughens a little, no more. Summed, not per layer, so a wide face
  * that builds a thin strip at a time still counts in full. Minor overhangs are listed last and left by auto-fix.
  */
-export const MINOR_OVERHANG_AREA = 0.5;
+export const MINOR_OVERHANG_AREA = 1;
 export const MIN_CUP_AREA = 2;
 /**
  * A cup whose suction pulls on the part over less than this (mm²) is minor: at CUP_PRESSURE that is under 1 N, and
@@ -60,7 +66,9 @@ export interface Island {
   attached: number | null;
   /** largest cross-section while floating, mm² */
   area: number;
-  /** reached within MINOR_ISLAND_LAYERS layers */
+  /** what floats before the part reaches it (all of it, if never), mm³ */
+  volume: number;
+  /** reached within MINOR_ISLAND_LAYERS layers, or with less than MINOR_ISLAND_VOLUME floating */
   minor: boolean;
   at: At;
   /** (layer, component) of each piece of it with nothing under it: where it needs holding */
@@ -132,6 +140,12 @@ export interface ResinIssues {
    */
   solidFlags: Uint8Array[];
   holeFlags: Uint8Array[];
+  /**
+   * Per layer, per component, 1 where it belongs only to minor issues (or ones too small to list): a minor island's
+   * pieces, a minor overhang's, a minor cup's holes. The Layers view leaves them uncoloured unless asked for all.
+   */
+  quietSolid: Uint8Array[];
+  quietHole: Uint8Array[];
   /** per layer, per hole: the area (mm²) a cup's suction pulls the part by there (0 for holes open to the vat) */
   cupPull: Float32Array[];
 }
@@ -189,9 +203,10 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       if (!solidFlags[k][c]) continue;
       const root = floatSet.find(sBase[k] + c), a = f.solid.area[c] * px2;
       let isl = islandOf.get(root);
-      if (!isl) islandOf.set(root, (isl = { kind: 'island', start: k, end: k, attached: null, area: 0, minor: false, at: at(f.solid.sx[c], f.solid.sy[c], f.solid.area[c], k), seeds: [] }));
+      if (!isl) islandOf.set(root, (isl = { kind: 'island', start: k, end: k, attached: null, area: 0, volume: 0, minor: false, at: at(f.solid.sx[c], f.solid.sy[c], f.solid.area[c], k), seeds: [] }));
       isl.end = Math.max(isl.end, k);
       isl.area = Math.max(isl.area, a);
+      isl.volume += a * h;
       if (!linked[c]) isl.seeds.push(k, c);
     }
     // a grounded component sitting on a floating one: the island is reached here
@@ -203,7 +218,14 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       }
   }
   const islands = [...islandOf.values()].filter((i) => i.area >= MIN_ISLAND_AREA);
-  for (const i of islands) i.minor = i.attached !== null && i.attached - i.start <= MINOR_ISLAND_LAYERS;
+  for (const i of islands) i.minor = i.attached !== null && (i.attached - i.start <= MINOR_ISLAND_LAYERS || i.volume < MINOR_ISLAND_VOLUME);
+  const quietSolid = facts.map((f) => new Uint8Array(f.solid.n)), quietHole = facts.map((f) => new Uint8Array(f.hole.n));
+  for (let k = 0; k < n; k++)
+    for (let c = 0; c < facts[k].solid.n; c++) {
+      if (!solidFlags[k][c]) continue;
+      const isl = islandOf.get(floatSet.find(sBase[k] + c))!;
+      if (isl.minor || isl.area < MIN_ISLAND_AREA) quietSolid[k][c] = 1;
+    }
 
   // ---- overhangs: unsupported pixels on grounded components, grouped through the layers
   const minOver = MIN_OVERHANG_AREA / px2;
@@ -230,7 +252,10 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
     }
   }
   const overhangs = [...overOf.values()];
-  for (const o of overhangs) o.minor = o.total < MINOR_OVERHANG_AREA;
+  for (const o of overhangs) {
+    o.minor = o.total < MINOR_OVERHANG_AREA;
+    if (o.minor) for (let m = 0; m < o.members.length; m += 2) quietSolid[o.members[m]][o.members[m + 1]] = 1;
+  }
 
   // ---- suction cups and traps: is an enclosed empty region joined to the open vat yet?
   const OUT = nH, toOut = new DSU(nH + 1), voids = new DSU(nH), cupSet = new DSU(nH);
@@ -302,9 +327,10 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       cupPull[k][c] = A > 0 ? (a * Math.max(0, A - cup.plateFloor)) / A : 0;
     }
     cup.minor = cup.start === 0 || cup.pull < MINOR_CUP_AREA;
+    if ((cup.minor && !cup.sealed) || cup.area < MIN_CUP_AREA) for (let m = 0; m < M.length; m += 2) quietHole[M[m]][M[m + 1]] = 1;
   }
   const cups = [...cupOf.values()].filter((c) => c.area >= MIN_CUP_AREA);
   const traps = [...trapOf.values()].filter((t) => t.volume >= MIN_TRAP_VOLUME);
 
-  return { islands, overhangs, cups, traps, perLayer, solidFlags, holeFlags, cupPull };
+  return { islands, overhangs, cups, traps, perLayer, solidFlags, holeFlags, quietSolid, quietHole, cupPull };
 }

@@ -1,7 +1,7 @@
 // Resin mode's cards, advice and issue list, as HTML for the results panel.
 import { SLOPE_DEG } from './layerscan';
 import { BOND_FAIL, BOND_WEAK, type CureStep, type Gap } from './cure';
-import { MINOR_CUP_AREA, MINOR_ISLAND_LAYERS, MINOR_OVERHANG_AREA, type Issue as GeoIssue } from './issues';
+import { MINOR_CUP_AREA, MINOR_ISLAND_LAYERS, MINOR_ISLAND_VOLUME, MINOR_OVERHANG_AREA, type Issue as GeoIssue } from './issues';
 import { AT_RISK, CUP_PRESSURE, PLATE_GRIP, type WeakSpot } from './peel';
 
 /** Layers whose cure barely reaches, or does not reach, into the layer before. */
@@ -24,7 +24,14 @@ export const issueSpans = (i: Issue, k: number) => k >= i.start && k <= i.end;
  * Worst first: layers that will not bond, breaking pieces and islands nothing reaches, traps, weak bonds, longer
  * islands and pieces at risk, cups by size, gaps that fill in, overhangs by size, then minor islands, cups and overhangs.
  */
-export function issueList(run: ResinRun): Issue[] {
+/**
+ * Minor issues, listed and drawn only when all are asked for: islands the part soon reaches or with under
+ * MINOR_ISLAND_VOLUME floating, overhangs under MINOR_OVERHANG_AREA in all, raft holes and cups pulling under
+ * MINOR_CUP_AREA (a cup that ends as a trap still counts). Auto-fix leaves them too.
+ */
+export const isMinor = (i: Issue) => (i.kind === 'island' || i.kind === 'overhang' ? i.minor : i.kind === 'cup' ? i.minor && !i.sealed : false);
+
+export function issueList(run: ResinRun, all = false): Issue[] {
   const iss = run.issues;
   const bonds: Bond[] = run.cure.steps.filter((c) => c.ratio < BOND_WEAK).map((c) => ({ kind: 'bond', start: c.layers[0], end: c.layers[1], step: c }));
   const rank = (i: Issue) =>
@@ -32,7 +39,34 @@ export function issueList(run: ResinRun): Issue[] {
       : i.kind === 'weak' ? (i.ratio >= 1 ? 0 : 2)
       : i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 6 : 2) : i.kind === 'jump' ? 2 : i.kind === 'trap' ? 1 : i.kind === 'cup' ? (i.minor ? 6 : 3) : i.kind === 'gap' ? 4 : i.kind === 'overhang' && i.minor ? 7 : 5;
   const size = (i: Issue) => (i.kind === 'trap' ? i.volume : i.kind === 'weak' ? i.ratio * 1e4 : i.kind === 'bond' ? -i.step.ratio : i.area);
-  return [...bonds, ...run.loads.weak, ...iss.islands, ...run.jumps, ...iss.traps, ...iss.cups, ...run.gaps, ...iss.overhangs].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
+  const list = [...bonds, ...run.loads.weak, ...iss.islands, ...run.jumps, ...iss.traps, ...iss.cups, ...run.gaps, ...iss.overhangs].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
+  return all ? list : list.filter((i) => !isMinor(i));
+}
+
+/** Weak spots under one piece within this distance of each other (mm) share a row: a row of support tips, say. */
+const WEAK_GROUP_MM = 10;
+/** A row of the Issues tab: an issue, and for a weak spot every weak section under the same piece (itself first). */
+export interface IssueRow { issue: Issue; group: WeakSpot[] }
+/** One row per issue, but the weak spots of one piece (same worst layer, near each other) together, worst first. */
+export function issueRows(list: Issue[]): IssueRow[] {
+  const rows: IssueRow[] = [], groups: WeakSpot[][] = [];
+  for (const i of list) {
+    if (i.kind !== 'weak') { rows.push({ issue: i, group: [] }); continue; }
+    const near = (w: WeakSpot) => Math.hypot(w.neckAt[0] - i.neckAt[0], w.neckAt[1] - i.neckAt[1]) <= WEAK_GROUP_MM;
+    const g = groups.find((gr) => gr[0].peak === i.peak && gr.some(near));
+    if (g) { g.push(i); continue; }
+    groups.push([i]);
+    rows.push({ issue: i, group: groups[groups.length - 1] });
+  }
+  return rows;
+}
+const sections = (g: WeakSpot[]) => g.reduce((s, w) => s + w.count, 0);
+export const rowTitle = (r: IssueRow) => issueTitle(r.issue) + (r.group.length > 1 ? ` · ${sections(r.group)} sections` : '');
+export function rowText(r: IssueRow, run: ResinRun) {
+  const g = r.group;
+  if (g.length < 2) return issueText(r.issue, run);
+  const pc = (v: number) => (v * 100).toFixed(0), lo = pc(Math.min(...g.map((w) => w.ratio))), hi = pc(g[1].ratio), n = sections(g) - g[0].count;
+  return `${issueText(r.issue, run)} The same piece pulls on ${n} more section${n > 1 ? 's' : ''} near it, at ${lo === hi ? hi : `${lo}–${hi}`}% (a row of support tips, typically): more or thicker supports under that piece relieve them all.`;
 }
 
 const layers = (run: ResinRun, a: number, b: number) =>
@@ -57,7 +91,8 @@ export function issueText(i: Issue, run: ResinRun) {
     case 'island':
       return i.attached === null
         ? `A ${f1(i.area)} mm² piece starts at ${layers(run, i.start, i.start)} with nothing under it, and nothing printed later joins it to the part. It will stay on the film or fall into the vat: put a support under it.`
-        : i.minor ? `A ${f1(i.area)} mm² piece at ${layers(run, i.start, i.start)} has nothing under it for ${i.attached! - i.start} layer${i.attached! - i.start > 1 ? 's' : ''} before the part reaches it. Usually the next layer pulls it in, at worst leaving a small blemish; a support removes the doubt.`
+        : i.minor && i.attached! - i.start <= MINOR_ISLAND_LAYERS ? `A ${f1(i.area)} mm² piece at ${layers(run, i.start, i.start)} has nothing under it for ${i.attached! - i.start} layer${i.attached! - i.start > 1 ? 's' : ''} before the part reaches it. Usually the next layer pulls it in, at worst leaving a small blemish; a support removes the doubt.`
+        : i.minor ? `A tiny piece (${f1(i.area)} mm² at most, ${f1(i.volume)} mm³ in all, under ${MINOR_ISLAND_VOLUME} mm³) floats from ${layers(run, i.start, i.start)} for ${i.attached! - i.start} layers before the part reaches it: the tip of a pin or a fine detail that may come out a little short or rough. Auto-fix leaves it; a support keeps the detail.`
         : `A ${f1(i.area)} mm² piece starts at ${layers(run, i.start, i.start)} with nothing under it and floats for ${i.end - i.start + 1} layers (${((i.end - i.start + 1) * h).toFixed(1)} mm) until the part reaches it at layer ${i.attached + 1}. Until then only the film holds it: put a support under it.`;
     case 'overhang':
       if (i.minor) return `A fringe of ${f1(i.total)} mm² in all at ${layers(run, i.start, i.end)} hangs past the reach or lies on a face flatter than ${SLOPE_DEG}°: a few pixels that may sag or come out a little rough, no more. Auto-fix leaves it.`;
@@ -146,8 +181,8 @@ function cureTile(run: ResinRun, tile: (k: string, v: string, sub: string, bad?:
 }
 
 export function resinSummaryHtml(run: ResinRun) {
-  const list = issueList(run);
-  const top = list.slice(0, 6).map((i) => `<li><b>${issueTitle(i)}.</b> ${issueText(i, run)}</li>`).join('');
+  const list = issueRows(issueList(run));
+  const top = list.slice(0, 6).map((r) => `<li><b>${rowTitle(r)}.</b> ${rowText(r, run)}</li>`).join('');
   const none = !list.length
     ? `<p>No cure problems, islands, unsupported overhangs, suction cups, resin traps or gaps that fill in found at ${(run.grid.pitch * 1000).toFixed(0)} µm pixels.</p>` : '';
   return `${none}${top ? `<h4>What to fix first</h4><ul class="warnings">${top}</ul>${list.length > 6 ? `<p class="muted">${list.length - 6} more on the Issues tab.</p>` : ''}` : ''}
@@ -157,10 +192,15 @@ export function resinSummaryHtml(run: ResinRun) {
     <p class="note">Peel: each piece of each layer is pulled by the film (${run.loads.peelStress.toFixed(3)} MPa for this film, lift speed and resin temperature) plus the suction of any open cup it rings. That pull must pass through the narrowest section between it and the plate, and parallel supports share it; the strength is that section times the green resin's strength. The plate grip (${PLATE_GRIP} MPa over the bottom layers) is checked for each separate body. The film's pull on the HeyGears pulsing tank and the green strength are measured (calibration run 1); the other films, the plate grip and the cup suction are estimates.</p>`;
 }
 
-/** The Issues tab: one row per issue; rows carry data-issue (their index in `list`). */
-export function resinIssuesHtml(run: ResinRun, list: Issue[]) {
-  if (!list.length) return '<p class="muted">No issues found.</p>';
-  return `<table class="issues"><tbody>${list.map((i, n) => `<tr data-issue="${n}" style="cursor:pointer" title="Show this layer">
-      <td><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${ISSUE_COLORS[i.kind]}"></span></td>
-      <td><b>${issueTitle(i)}</b><div class="muted">${issueText(i, run)}</div></td></tr>`).join('')}</tbody></table>`;
+/**
+ * The Issues tab: one row per issue (a piece's weak spots together); rows carry data-issue (their index in `rows`).
+ * `all`: minor issues are listed too; `hidden` is how many minor ones there are.
+ */
+export function resinIssuesHtml(run: ResinRun, rows: IssueRow[], all: boolean, hidden: number) {
+  const toggle = hidden ? `<label class="muted" style="display:block;margin:2px 0 8px" title="Minor issues: raft holes, small cups, overhangs under ${MINOR_OVERHANG_AREA} mm² in all, islands the part soon reaches or with under ${MINOR_ISLAND_VOLUME} mm³ floating. Auto-fix leaves them. Also shows them in the Layers view.">
+      <input type="checkbox" id="issues-all" ${all ? 'checked' : ''}> Show minor issues too (${hidden}: raft holes, small cups, fringes and tips)</label>` : '';
+  if (!rows.length) return `${toggle}<p class="muted">${hidden ? 'Only minor issues found.' : 'No issues found.'}</p>`;
+  return `${toggle}<table class="issues"><tbody>${rows.map((r, n) => `<tr data-issue="${n}" style="cursor:pointer" title="Show this layer">
+      <td><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${ISSUE_COLORS[r.issue.kind]}${isMinor(r.issue) ? ';opacity:0.45' : ''}"></span></td>
+      <td><b>${rowTitle(r)}</b><div class="muted">${rowText(r, run)}</div></td></tr>`).join('')}</tbody></table>`;
 }

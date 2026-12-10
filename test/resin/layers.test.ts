@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findIssues, MINOR_CUP_AREA, MINOR_OVERHANG_AREA, overhangReach } from '../../src/resin/issues';
+import { findIssues, MINOR_CUP_AREA, MINOR_ISLAND_VOLUME, MINOR_OVERHANG_AREA, overhangReach } from '../../src/resin/issues';
 import { gridFor, LayerSweep, runPixels, scanStack, type Tris } from '../../src/resin/layerscan';
 import { defaultResinSettings } from '../../src/resin/settings';
 import type { MeshData } from '../../src/sim/types';
@@ -106,11 +106,25 @@ describe('overhangs', () => {
   });
 });
 
+describe('minor islands', () => {
+  it('a pin tip with under MINOR_ISLAND_VOLUME floating is minor; a thicker one floating as long is not', () => {
+    // a pin hanging beside a block from z 3, reached by a bar from the block at z 4: it floats 1 mm
+    const pin = (w: number) => check(boxes([[0, 0, 0, 5, 5, 5], [7, 0, 3, 7 + w, w, 6], [5, 0, 4, 7 + w, w, 4.5]])).issues;
+    const thin = pin(0.6).islands, thick = pin(1.2).islands;
+    expect(thin.length).toBe(1);
+    expect(thin[0].volume).toBeCloseTo(0.36, 1);
+    expect(thin[0].minor).toBe(true);
+    expect(thick.length).toBe(1);
+    expect(thick[0].volume).toBeGreaterThan(MINOR_ISLAND_VOLUME);
+    expect(thick[0].minor).toBe(false);
+  });
+});
+
 describe('minor overhangs', () => {
   it('a fringe under MINOR_OVERHANG_AREA in all is minor; a wider shelf is not', () => {
-    // one layer reaching 1 mm past the reach (0.74 mm): 0.3 mm wide is about 0.3 mm², 3 mm wide about 3 mm²
-    const narrow = check(boxes([[0, 0, 0, 5, 5, 3], [0, 0, 3, 6, 0.3, 3.1]])).issues.overhangs;
-    const wide = check(boxes([[0, 0, 0, 5, 5, 3], [0, 0, 3, 6, 3, 3.1]])).issues.overhangs;
+    // one layer reaching 2 mm out, about 1.3 mm past the reach (0.74 mm): 0.3 mm wide is about 0.4 mm², 3 mm wide about 4 mm²
+    const narrow = check(boxes([[0, 0, 0, 5, 5, 3], [0, 0, 3, 7, 0.3, 3.1]])).issues.overhangs;
+    const wide = check(boxes([[0, 0, 0, 5, 5, 3], [0, 0, 3, 7, 3, 3.1]])).issues.overhangs;
     expect(narrow.length).toBe(1);
     expect(narrow[0].total).toBeLessThan(MINOR_OVERHANG_AREA);
     expect(narrow[0].minor).toBe(true);
@@ -186,6 +200,8 @@ describe('suction cups and resin traps', () => {
     expect(c.pull).toBeCloseTo(0, 1);
     expect(c.minor).toBe(true);
     for (const L of issues.cupPull) for (const v of L) expect(v).toBeCloseTo(0, 3);
+    // drawn plain in the Layers view unless all issues are asked for
+    for (let m = 0; m < c.members.length; m += 2) expect(issues.quietHole[c.members[m]][c.members[m + 1]]).toBe(1);
   });
 
   it('a support foot on the plate inside a raft hole is floor too: the hole stays minor', () => {
