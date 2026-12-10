@@ -7,6 +7,7 @@ Log the room and resin temperature, the resin's age and the film's age with each
 | Run | Date | Room / resin | Normal exposure | Slots open, coupon 1 | Slots open, coupon 2 | Post-cure | Notes |
 |---|---|---|---|---|---|---|---|
 | 1 | 2026-12-10 | cabinet 19 °C / resin 18.6 °C, heated by the printer (set 22 °C), 23.8 °C at its sensor when the print started (the vat may vary) | 1.9 s | (predicted 5–8) | (predicted 5–8) | | Blueprint: Z-compensation 0, anti-aliasing on, contour compensation off, fuzzing 0, suction-cup processing off. Film about halfway through its life. Resin a few months old, mixed thoroughly just before. |
+| 1b | 2026-12-10 | | 1.9 s | (predicted 5–8) | (predicted 5–8) | | Redrawn plate A (`33ff17b`: curl plates tilted 45°, pieces nearer the middle). Tank cleaned after run 1's failure. Blueprint Z-compensation off. Predicted worst peel 37% at layer 123 (the 3 mm plate); the curl plates start at layer 81 (4 mm). |
 | 2 | | | 3.5 s | (predicted 6–8) | (predicted 6–8) | | |
 
 **Run 1 (2026-12-10): the three curl plates, then flat (parallel to the film) on 32 tips of 0.6 mm, tore off
