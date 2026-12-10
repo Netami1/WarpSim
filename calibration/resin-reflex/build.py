@@ -4,9 +4,11 @@ Two plates, as STL, already on the plate (z = 0 is the build plate) with their o
 the slicer adds nothing (no supports, no raft, no hollowing, no moving).
 
 Plate A, safe (nothing on it should fail), measured with calipers, a light and the scanner:
-  - curl plates: 40 x 20 mm at 1, 2 and 3 mm thick, lying parallel to the film on support tips 4 mm above
-    a raft. Their top faces, scanned after removal and again after post-cure, give the cure shrinkage that
-    locks in while printing (WarpSim's LOCKED) and the post-cure shrinkage.
+  - curl plates: 40 x 20 mm at 1, 2 and 3 mm thick, tilted 45 degrees (lower end 3 mm above a raft) on
+    support tips under the lower face. Their top faces, scanned after removal and again after post-cure,
+    give the cure shrinkage that locks in while printing (WarpSim's LOCKED) and the post-cure shrinkage.
+    (Run 1 had them lying flat, parallel to the film: all three tore off their tips onto the film on their
+    first layer, 800 mm2 at once. Tilted, each layer adds a strip of at most 20 x t / sin 45 mm.)
   - walls: 40 mm long, 15 mm tall, 1 and 2 mm thick, on rafts: the same, standing up.
   - slot coupons (two): eight slots through a block, 1 to 8 layers tall (0.05 to 0.40 mm at 0.05 mm
     layers). The light of the layers above shines down through each slot's ceiling and cures resin into
@@ -178,19 +180,40 @@ def signed_volume(mesh):
 
 # ------------------------------------------------------------------ plate A (safe)
 
+CURL_TILT = 45.0    # curl plates' tilt from the plate, degrees
+CURL_Z0 = RAFT + 3.0  # their lowest edge, mm
+
+
+def curl_frame(cx, t):
+    """Where a tilted curl plate's own (a, b, c) coordinates go: a along its 40 mm length rising at CURL_TILT,
+    b along its width (y), c through its thickness (c = 0 the lower face). Returns (origin x, u, w): a point is
+    (ox + a u0 + c w0, cy + b, CURL_Z0 + a u2 + c w2); the plate is centred on cx along x."""
+    th = math.radians(CURL_TILT)
+    u, w = (math.cos(th), math.sin(th)), (-math.sin(th), math.cos(th))
+    span = 40.0 * u[0] - t * w[0]          # its footprint along x: from c = t at a = 0 to c = 0 at a = L
+    ox = cx - span / 2 - t * w[0]
+    return ox, u, w
+
+
 def curl_plate(cx, cy, t, glyphs):
-    """40 x 20 x t plate, underside 4 mm above its raft, on a 5 mm grid of 0.6 mm tips."""
-    L, W, z0 = 40.0, 20.0, RAFT + 4.0
-    x0, y0 = cx - L / 2, cy - W / 2
-    body = box(x0, y0, z0, x0 + L, y0 + W, z0 + t)
-    marks = Mesh()
-    for (gx, gy), g in zip([(x0 + 1.5, y0 + W - 1.5), (x0 + L - 3.5, y0 + W - 1.5), (x0 + 1.5, y0 + 3.5), (x0 + L - 3.5, y0 + 3.5)], glyphs):
-        marks.add(pixels(GLYPHS[g], gx, gy, z0 + t, PIX, MARK))
+    """40 x 20 x t plate tilted CURL_TILT, its lower end CURL_Z0 up, on 0.6 mm tips under its lower face."""
+    L, W = 40.0, 20.0
+    ox, u, w = curl_frame(cx, t)
+    to_plate = lambda p: (ox + p[0] * u[0] + p[2] * w[0], cy + p[1], CURL_Z0 + p[0] * u[1] + p[2] * w[1])
+    # drawn flat in its own frame (a, b, c), then tilted
+    flat = box(0, -W / 2, 0, L, W / 2, t)
+    for (ga, gb), g in zip([(1.5, W / 2 - 1.5), (L - 3.5, W / 2 - 1.5), (1.5, -W / 2 + 3.5), (L - 3.5, -W / 2 + 3.5)], glyphs):
+        flat.add(pixels(GLYPHS[g], ga, gb, t, PIX, MARK))
+    body = Mesh()
+    body.tris = [tuple(to_plate(v) for v in tri) for tri in flat.tris]
+    # tips: straight up from the raft to the lower face, 0.3 mm into it; a row at its lowest edge first
     sup = Mesh()
-    for i in range(8):
-        for j in range(4):
-            sup.add(tip(x0 + 2.5 + 5 * i, y0 + 2.5 + 5 * j, z0, 0.6))
-    printed = Mesh().add(raft(x0, y0, x0 + L, y0 + W)).add(sup).add(body).add(marks).add(label(str(int(t)), x0 - 2.5, y0 + W + 2.0, RAFT))
+    for a in [0.6, 4.0, 8.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0, 36.0, 39.4]:
+        for b in [-8.0, -3.0, 3.0, 8.0]:
+            x, y, z = to_plate((a, b, 0.0))
+            sup.add(tip(x, y, z + 0.3, 0.6))
+    xs = [v[0] for tri in body.tris for v in tri]
+    printed = Mesh().add(raft(min(xs), cy - W / 2, max(xs), cy + W / 2)).add(sup).add(body).add(label(str(int(t)), min(xs) - 2.5, cy + W / 2 + 2.0, RAFT))
     return printed, box(-L / 2, -W / 2, 0, L / 2, W / 2, t)
 
 

@@ -160,6 +160,29 @@ function flatness(c: CurlResult, d: Float32Array, pick: (x: number, y: number, z
   return hi - lo;
 }
 
+/**
+ * Flatness of a tilted face: the nodes picked, in the face's own frame (toLocal gives a, b along it), their
+ * displacement through it (along normal nrm) with the best-fit plane over (a, b) removed, peak to valley. On the
+ * voxel grid a tilted face is a staircase, so its nodes' own heights are not flat: their movement is measured.
+ */
+function flatnessTilted(c: CurlResult, d: Float32Array, pick: (p: number[]) => boolean, toLocal: (p: number[]) => number[], nrm: number[]) {
+  const G = c.grid, NX = G.nx + 1, NY = G.ny + 1, pts: number[][] = [];
+  c.nodes.forEach((g, i) => {
+    const p = [G.origin[0] + (g % NX) * G.dx, G.origin[1] + (Math.floor(g / NX) % NY) * G.dx, G.origin[2] + Math.floor(g / (NX * NY)) * G.dz];
+    if (!pick(p)) return;
+    const [a, b] = toLocal(p);
+    pts.push([a, b, d[3 * i] * nrm[0] + d[3 * i + 1] * nrm[1] + d[3 * i + 2] * nrm[2]]);
+  });
+  if (pts.length < 4) return NaN;
+  const M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], rhs = [0, 0, 0];
+  for (const p of pts) { const r = [1, p[0], p[1]]; for (let a = 0; a < 3; a++) { rhs[a] += r[a] * p[2]; for (let b = 0; b < 3; b++) M[a][b] += r[a] * r[b]; } }
+  const det = (m: number[][]) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const D = det(M), co = [0, 1, 2].map((a) => det(M.map((row, i) => row.map((x, j) => (j === a ? rhs[i] : x)))) / D);
+  let lo = Infinity, hi = -Infinity;
+  for (const p of pts) { const e = p[2] - (co[0] + co[1] * p[0] + co[2] * p[1]); lo = Math.min(lo, e); hi = Math.max(hi, e); }
+  return hi - lo;
+}
+
 if (process.env.CURL !== '0') {
   curlTuning.detail = 'normal';
   console.log('Curl (plate A), from LOCKED = 0.15 of the print shrinkage: flatness (peak to valley, best-fit plane removed)');
@@ -171,9 +194,15 @@ if (process.env.CURL !== '0') {
     if (!want(name) || !files.includes(name)) continue;
     const c = solveCurl(stl(join(DIR, `${name}.stl`)), s);
     if (!c) continue;
-    const cx = -70 + 50 * i, cy = 30, top = RAFT + 4 + t;
-    const pick = (x: number, y: number, z: number) => Math.abs(z - top) < c.grid.dz * 0.6 && Math.abs(x - cx) < 18 && Math.abs(y - cy) < 8;
-    console.log(`| curl plate ${t} mm | top | ${fmt(flatness(c, c.dispFree, pick, 2), 3)} mm | ${fmt(flatness(c, c.dispPost, pick, 2), 3)} mm |`);
+    // tilted 45° (build.py curl_frame): a along its length, c through it from the lower face
+    const cx = -70 + 50 * i, cy = 30, th = Math.PI / 4, cs = Math.cos(th), sn = Math.sin(th), z0 = RAFT + 3;
+    const ox = cx - (40 * cs + t * sn) / 2 + t * sn;
+    const toLocal = (p: number[]) => { const dx = p[0] - ox, dz = p[2] - z0; return [dx * cs + dz * sn, p[1] - cy, -dx * sn + dz * cs]; };
+    const step = Math.max(c.grid.dx, c.grid.dz);
+    // the top face's nodes: within a voxel under it, away from its ends and sides (and the markers' corners)
+    const pick = (p: number[]) => { const [a, b, cc] = toLocal(p); return cc <= t + 1e-6 && cc > t - step && a > 5 && a < 35 && Math.abs(b) < 8; };
+    const nrm = [-sn, 0, cs];
+    console.log(`| curl plate ${t} mm | top | ${fmt(flatnessTilted(c, c.dispFree, pick, toLocal, nrm), 3)} mm | ${fmt(flatnessTilted(c, c.dispPost, pick, toLocal, nrm), 3)} mm |`);
   }
   for (const [i, t] of [1, 2].entries()) {
     const name = `A_wall_${t}mm`;

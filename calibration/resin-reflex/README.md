@@ -27,11 +27,16 @@ for Sunlu ABS-Like: 0.05 mm layers, normal 1.9 s, first layer 10 s, second 8 s, 
 doesn't know the built-in tips are supports, so they get the normal 1.9 s, not the extra 0.8 s it gives its own
 supports; the predictions below assume that.
 
-### Plate A: safe, 16 mm tall
+### Plate A: safe, 34 mm tall
+
+Run 1 had the curl plates lying flat, parallel to the film, on 32 tips: all three tore off their tips and
+stayed on the film, on their first layer (800 mm² at once). WarpSim had them holding easily, so its pull on
+a large flat layer, or what a tip holds, is far off (see `runs.md`). Tilted 45°, each layer adds a strip
+instead: the largest layer is now 61 mm² (1 mm plate) to 116 mm² (3 mm plate), tips included.
 
 | Piece | Size | Where (plate centre 0, 0) | Marked |
 |---|---|---|---|
-| Curl plates | 40 × 20 mm, 1, 2 and 3 mm thick, 4 mm above their rafts on 32 tips of 0.6 mm | back row, x = −70, −20, 30 | raft number 1 / 2 / 3 (the thickness) |
+| Curl plates | 40 × 20 mm, 1, 2 and 3 mm thick, tilted 45°, lower end 3 mm above the raft, on 44 tips of 0.6 mm under the lower face | back row, x = −70, −20, 30 | raft number 1 / 2 / 3 (the thickness) |
 | Walls | 40 mm long, 15 mm tall, 1 and 2 mm thick | front, x = −60 and −5 | raft number 1 / 2 |
 | Slot coupons (two, the same) | 25.5 × 8 × 6 mm block, slots 1.5 mm wide through it (front to back), 1 to 8 layers tall, all 2 mm above the raft | right, y = −10 and −35 | triangle at slot 1's end, cross at slot 8's, a dot over each slot |
 
@@ -111,15 +116,16 @@ prints clean is the reach.
 
 Hold each coupon against a bright light (or poke a 0.1 mm feeler through). A slot partly open counts as open.
 
-**Curl**: flatness (peak to valley, best-fit plane removed) of the top face of the plates and the outer long
+**Curl**: flatness (peak to valley, best-fit plane removed; on the tilted plates, of the movement through
+the face) of the top face of the plates and the outer long
 face of the walls (above the markers), as printed and after post-cure. Curl grows in step with `LOCKED`
 (0.15 today), so the scans give it directly: `LOCKED` = 0.15 × measured ÷ predicted.
 
 | piece | after removal | after post-cure |
 |---|---|---|
-| curl plate 1 mm | 0.087 mm | 0.098 mm |
-| curl plate 2 mm | 0.030 mm | 0.036 mm |
-| curl plate 3 mm | 0.023 mm | 0.017 mm |
+| curl plate 1 mm | 0.029 mm | 0.030 mm |
+| curl plate 2 mm | 0.070 mm | 0.066 mm |
+| curl plate 3 mm | 0.094 mm | 0.088 mm |
 | wall 1 mm | 0.004 mm | 0.004 mm |
 | wall 2 mm | 0.004 mm | 0.006 mm |
 

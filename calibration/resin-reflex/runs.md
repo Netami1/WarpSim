@@ -9,11 +9,23 @@ Log the room and resin temperature, the resin's age and the film's age with each
 | 1 | 2026-12-10 | cabinet 19 °C / resin 18.6 °C, heated by the printer (set 22 °C), 23.8 °C at its sensor when the print started (the vat may vary) | 1.9 s | (predicted 5–8) | (predicted 5–8) | | Blueprint: Z-compensation 0, anti-aliasing on, contour compensation off, fuzzing 0, suction-cup processing off. Film about halfway through its life. Resin a few months old, mixed thoroughly just before. |
 | 2 | | | 3.5 s | (predicted 6–8) | (predicted 6–8) | | |
 
+**Run 1 (2026-12-10): the three curl plates, then flat (parallel to the film) on 32 tips of 0.6 mm, tore off
+their tips on their first layer and stayed on the film.** Their tips stood intact on the rafts. WarpSim said
+they hold easily: 800 mm² pulling on 32 tips (9.0 mm² of tip) at its peel stress of 0.0188 MPa is 15 N, 1.7 MPa
+in the tips, against its 25 MPa green strength (a load ratio near 0.07). So at the tips, the green strength ÷
+peel stress is under about 88 where WarpSim has 1,330: the tips hold far less, or a large flat layer pulls far
+harder (suction under the film), or both. Plate B's tip ladder and cups will split the two. Plate A is now
+redrawn with the curl plates tilted 45°: its reprint at 1.9 s is run 1b (the walls and slot coupons of run 1
+still count).
+
 | Run | Piece | Flatness after removal | Flatness after post-cure | Predicted (removal / post-cure) | Notes |
 |---|---|---|---|---|---|
-| 1 | curl plate 1 mm | | | 0.087 / 0.098 mm | |
-| 1 | curl plate 2 mm | | | 0.030 / 0.036 mm | |
-| 1 | curl plate 3 mm | | | 0.023 / 0.017 mm | |
+| 1 | curl plate 1 mm (flat) | tore off | | | onto the film, first layer |
+| 1 | curl plate 2 mm (flat) | tore off | | | onto the film, first layer |
+| 1 | curl plate 3 mm (flat) | tore off | | | onto the film, first layer |
+| 1b | curl plate 1 mm (45°) | | | 0.029 / 0.030 mm | |
+| 1b | curl plate 2 mm (45°) | | | 0.070 / 0.066 mm | |
+| 1b | curl plate 3 mm (45°) | | | 0.094 / 0.088 mm | |
 | 1 | wall 1 mm | | | 0.004 / 0.004 mm | |
 | 1 | wall 2 mm | | | 0.004 / 0.006 mm | |
 
