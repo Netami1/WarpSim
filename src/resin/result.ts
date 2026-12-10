@@ -2,7 +2,7 @@
 import { cureReport, findGaps, layerExposure, type CureReport, type Gap } from './cure';
 import { findIssues, type ResinIssues } from './issues';
 import { AT_RISK, findLoads, type ResinLoads } from './peel';
-import { fuseSpans, gapMargin, layerParts, runsOp, sliceOne, unsupportedSpans, type Grid, type LayerFacts, type Runs, type Tris } from './layerscan';
+import { fuseSpans, gapMargin, layerParts, runsOp, unsupportedSpans, type Grid, type LayerFacts, type Runs } from './layerscan';
 import type { ResinSettings } from './types';
 
 export interface ResinRun {
@@ -77,7 +77,7 @@ const MAX_SIDE = 4096;
  * Layer k drawn by class: slices it (and the layer below) again at the analysis pixel and colours each span
  * with the run's verdicts. Row 0 is the lowest y.
  */
-export function layerImage(t: Tris, zr: { zlo: Float32Array; zhi: Float32Array }, run: ResinRun, k: number, mode: 'issues' | 'peel' = 'issues') {
+export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mode: 'issues' | 'peel' = 'issues') {
   const g = run.grid, f = Math.max(1, Math.ceil(Math.max(g.nx, g.ny) / MAX_SIDE));
   const w = Math.ceil(g.nx / f), h = Math.ceil(g.ny / f);
   const rgba = new Uint8Array(w * h * 4);
@@ -88,7 +88,7 @@ export function layerImage(t: Tris, zr: { zlo: Float32Array; zhi: Float32Array }
       rgba[o] = c[0]; rgba[o + 1] = c[1]; rgba[o + 2] = c[2]; rgba[o + 3] = alpha;
     }
   };
-  const C = sliceOne(t, zr, g, k);
+  const C = at(k);
   const parts = layerParts(C, g.nx);
   const sFlags = run.issues.solidFlags[k], hFlags = run.issues.holeFlags[k];
   if (mode === 'peel') {
@@ -111,12 +111,12 @@ export function layerImage(t: Tris, zr: { zlo: Float32Array; zhi: Float32Array }
     }
   }
   if (k > 0) {
-    const B = sliceOne(t, zr, g, k - 1);
+    const B = at(k - 1);
     const u = unsupportedSpans(C, parts.sl.label, B, run.reach / g.pitch);
     for (let s = 0; s < u.row.length; s++) if (!sFlags?.[u.comp[s]]) paint(u.row[s], u.x0[s], u.x1[s], LAYER_COLORS.overhang, 245);
     // the downward face over a gap that fills in (as the scan found it)
     let under: Runs | null = null;
-    for (let i = 2; i <= run.gapLayers[k] + 1 && k - i >= 0; i++) { const r = sliceOne(t, zr, g, k - i); under = under ? runsOp(under, r, 'or') : r; }
+    for (let i = 2; i <= run.gapLayers[k] + 1 && k - i >= 0; i++) { const r = at(k - i); under = under ? runsOp(under, r, 'or') : r; }
     if (under) {
       const F = fuseSpans(C, B, under, gapMargin(g, run.gapLayers[k]));
       for (let j = 0; j < g.ny; j++) for (let q = F.start[j]; q < F.start[j + 1]; q++) paint(j, F.x0[q], F.x1[q], LAYER_COLORS.gap, 250);

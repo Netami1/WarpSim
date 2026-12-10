@@ -61,6 +61,11 @@ export interface ResinSettings {
   transition: number;
   /** extra exposure on supports, s (some slicers cure supports longer) */
   supportExtra: number;
+  /**
+   * each layer's own exposure, s, from a sliced file whose printer takes it layer by layer; it stands in for the
+   * bottom / transition / normal schedule above until one of those is changed
+   */
+  layerExposures?: Float32Array | null;
   /** screen irradiance at the vat floor, mW/cm² */
   irradiance: number;
   liftDistance: number;

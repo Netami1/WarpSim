@@ -12,11 +12,15 @@ import type { ReleaseKind, ResinSettings } from './types';
 export function resinSections(s: ResinSettings, onChange: (rebuild: boolean) => void): HTMLElement[] {
   const sec = (title: string, fields: Field[], open = true, extra = '') =>
     formSection(title, fields, open, extra, (f) => onChange(!!f.rebuild));
+  // a printer read from a sliced file is not one of the presets
+  const printers = RESIN_PRINTERS.some((p) => p.id === s.printer.id) ? RESIN_PRINTERS : [s.printer, ...RESIN_PRINTERS];
+  // a sliced file's own per-layer exposures give way once any exposure setting is changed
+  const own = (set: (v: number) => void) => (v: number) => { set(v); s.layerExposures = null; };
   return [
     sec('Printer & resin', [
-      { label: 'Printer', kind: 'select', options: RESIN_PRINTERS.map((p) => ({ value: p.id, label: p.name })), get: () => s.printer.id, rebuild: true,
+      { label: 'Printer', kind: 'select', options: printers.map((p) => ({ value: p.id, label: p.name })), get: () => s.printer.id, rebuild: true,
         hint: s.printer.source + (s.printer.profile ? `. ${s.printer.profile.note} Picking the printer sets these.` : ''),
-        set: (v) => { const p = findResinPrinter(v); if (p) applyProfile(s, p); } },
+        set: (v) => { const p = findResinPrinter(v); if (p) { applyProfile(s, p); s.layerExposures = null; } } },
       { label: 'Resin', kind: 'select', options: RESINS.map((r) => ({ value: r.id, label: r.name })), get: () => s.material.id, rebuild: true,
         hint: s.material.note, set: (v) => { s.material = findResin(v) ?? s.material; } },
       { label: 'Release', kind: 'select', options: (Object.keys(RELEASE) as ReleaseKind[]).map((k) => ({ value: k, label: RELEASE[k].label })), get: () => s.release,
@@ -24,18 +28,18 @@ export function resinSections(s: ResinSettings, onChange: (rebuild: boolean) => 
     ]),
     sec('Exposure', [
       { label: 'Layer height (mm)', kind: 'number', min: 0.01, max: 0.3, step: 0.01, get: () => s.layerHeight, set: (v) => { s.layerHeight = v; } },
-      { label: 'Exposure (s)', kind: 'number', min: 0.1, max: 60, step: 0.1, get: () => s.exposure, set: (v) => { s.exposure = v; } },
-      { label: 'Bottom layers', kind: 'number', min: 0, max: 50, step: 1, get: () => s.bottomLayers, set: (v) => { s.bottomLayers = Math.round(v); } },
-      { label: 'Bottom exposure (s)', kind: 'number', min: 0.1, max: 200, step: 0.5, get: () => s.bottomExposure, set: (v) => { s.bottomExposure = v; } },
-      { label: 'Transition starts at (s)', kind: 'number', min: 0, max: 200, step: 0.5, get: () => s.secondExposure, set: (v) => { s.secondExposure = v; },
+      { label: 'Exposure (s)', kind: 'number', min: 0.1, max: 60, step: 0.1, get: () => s.exposure, set: own((v) => { s.exposure = v; }) },
+      { label: 'Bottom layers', kind: 'number', min: 0, max: 50, step: 1, get: () => s.bottomLayers, set: own((v) => { s.bottomLayers = Math.round(v); }) },
+      { label: 'Bottom exposure (s)', kind: 'number', min: 0.1, max: 200, step: 0.5, get: () => s.bottomExposure, set: own((v) => { s.bottomExposure = v; }) },
+      { label: 'Transition starts at (s)', kind: 'number', min: 0, max: 200, step: 0.5, get: () => s.secondExposure, set: own((v) => { s.secondExposure = v; }),
         hint: 'The exposure of the first layer after the bottom layers (a "second layer exposure"); 0 = the bottom exposure. From there it steps down to the normal exposure over the transition.' },
-      { label: 'Transition (mm)', kind: 'number', min: 0, max: 10, step: 0.1, get: () => s.transition, set: (v) => { s.transition = v; },
+      { label: 'Transition (mm)', kind: 'number', min: 0, max: 10, step: 0.1, get: () => s.transition, set: own((v) => { s.transition = v; }),
         hint: 'How tall the step-down from the bottom exposure to the normal one is. 0 = straight to the normal exposure.' },
       { label: 'Support extra exposure (s)', kind: 'number', min: 0, max: 20, step: 0.1, get: () => s.supportExtra, set: (v) => { s.supportExtra = v; },
         hint: 'Added on supports by slicers that cure them longer. A mesh with supports merged in does not say which parts are supports, so WarpSim uses this only to tell how deep supports cure.' },
       { label: 'Light at the vat (mW/cm²)', kind: 'number', min: 0.5, max: 50, step: 0.5, get: () => s.irradiance, set: (v) => { s.irradiance = v; },
         hint: 'The screen\'s irradiance at the vat floor. With the exposure time it sets the dose, and so how deep each layer cures.' },
-    ]),
+    ], true, s.layerExposures ? '<div class="note">Each layer\'s exposure comes from the sliced file, as the printer will run it. Changing an exposure here goes back to the schedule above.</div>' : ''),
     sec('Lift', [
       { label: 'Lift distance (mm)', kind: 'number', min: 0, max: 20, step: 0.5, get: () => s.liftDistance, set: (v) => { s.liftDistance = v; } },
       { label: 'Lift speed (mm/min)', kind: 'number', min: 1, max: 1000, step: 5, get: () => s.liftSpeed, set: (v) => { s.liftSpeed = v; },

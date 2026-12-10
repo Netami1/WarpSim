@@ -37,6 +37,8 @@ export const transitionLayers = (s: ResinSettings) => Math.max(0, Math.round(s.t
 
 /** Exposure of layer k (s): the bottom layers, then an even step-down over the transition, then the normal exposure. */
 export function layerExposure(s: ResinSettings, k: number) {
+  const own = s.layerExposures;
+  if (own && own.length) return own[Math.min(own.length - 1, Math.max(0, k))];
   if (k < s.bottomLayers) return s.bottomExposure;
   const nT = transitionLayers(s), i = k - s.bottomLayers;
   if (i >= nT) return s.exposure;
@@ -94,23 +96,24 @@ export function cureReport(s: ResinSettings, n: number): CureReport {
     return { label, exposure: t, dose: E, depth, ratio: depth / h, layers };
   };
   const nb = Math.min(n, s.bottomLayers), nT = transitionLayers(s);
-  if (nb > 0) steps.push(step('Bottom layers', s.bottomExposure, [0, nb - 1]));
-  // the transition's weakest layer is its last (it steps down toward the normal exposure, or up to it)
-  if (nT > 0 && nb < n) {
-    const k1 = Math.min(n - 1, nb + nT - 1);
-    let lo = step('Transition', layerExposure(s, nb), [nb, k1]);
-    for (let k = nb; k <= k1; k++) { const c = step('Transition', layerExposure(s, k), [nb, k1]); if (c.ratio < lo.ratio) lo = c; }
-    steps.push(lo);
-  }
-  const normal = step('Normal layers', s.exposure, [Math.min(n - 1, nb + nT), n - 1]);
+  // each stage at its least exposed layer (the schedule's are even, a sliced file's layers may not be)
+  const weakest = (label: string, k0: number, k1: number) => {
+    let lo = step(label, layerExposure(s, k0), [k0, k1]);
+    for (let k = k0 + 1; k <= k1; k++) { const t = layerExposure(s, k); if (t < lo.exposure) lo = step(label, t, [k0, k1]); }
+    return lo;
+  };
+  if (nb > 0) steps.push(weakest('Bottom layers', 0, nb - 1));
+  if (nT > 0 && nb < n) steps.push(weakest('Transition', nb, Math.min(n - 1, nb + nT - 1)));
+  const k0 = Math.min(n - 1, nb + nT);
+  const normal = n > 0 ? weakest('Normal layers', Math.max(0, k0), n - 1) : step('Normal layers', s.exposure, [0, 0]);
   if (nb + nT < n) steps.push(normal);
-  if (s.supportExtra > 0) steps.push(step('Supports', s.exposure + s.supportExtra, normal.layers));
-  const weakest = steps.filter((c) => c.label !== 'Supports').reduce((a, c) => (c.ratio < a.ratio ? c : a), normal);
+  if (s.supportExtra > 0) steps.push(step('Supports', normal.exposure + s.supportExtra, normal.layers));
+  const weak = steps.filter((c) => c.label !== 'Supports').reduce((a, c) => (c.ratio < a.ratio ? c : a), normal);
   return {
-    normal, steps, weakest,
+    normal, steps, weakest: weak,
     bleed: bleedDepth(s, Math.min(n - 1, nb + nT), n),
     bleedBottom: nb > 0 ? bleedDepth(s, 0, n) : 0,
-    verdict: weakest.ratio < BOND_FAIL ? 'fails' : weakest.ratio < BOND_WEAK ? 'weak' : 'bonds',
+    verdict: weak.ratio < BOND_FAIL ? 'fails' : weak.ratio < BOND_WEAK ? 'weak' : 'bonds',
   };
 }
 

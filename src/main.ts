@@ -20,11 +20,14 @@ import { drawLegend } from './ui/legend';
 import { defaultResinSettings } from './resin/settings';
 import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
-import { scanInWorkers } from './resin/run';
+import { scanFileInWorkers, scanInWorkers } from './resin/run';
 import { gapLayers } from './resin/cure';
 import { curlSimResult, type CurlResult } from './resin/curl';
 import type { CurlReply, CurlRequest } from './resin/curlworker';
-import { gridFor, zRanges, type Tris } from './resin/layerscan';
+import { gridFor, sliceOne, zRanges, type Grid, type Runs, type Tris } from './resin/layerscan';
+import { decodeLayer, isSlicedName, parseSliced, toGrid, unreadableReason, type FileLayers, type SlicedFile } from './resin/formats/sliced';
+import { allLayers, fileGrid, openSliced, type SlicedModel } from './resin/formats/load';
+import { RESIN_PRINTERS } from './resin/printers';
 import { layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
 import { overhangReach } from './resin/issues';
 import { issueLayer, issueList, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
@@ -88,6 +91,13 @@ interface State {
   resinCurlF: number | null;
   /** the layer the resin Layer view shows */
   resinLayer: number;
+  /**
+   * a sliced file that was opened: its part (objId), and where that part's mesh had its centre and bottom in the
+   * file's coordinates (toObject moves it from there). Its own layers are checked while it is alone on its plate.
+   */
+  sliced: { model: SlicedModel; objId: number; centre: [number, number]; minZ: number } | null;
+  /** the last resin run's layers when they came from a sliced file: the grid they were decoded onto (file mm) */
+  resinFile: { grid: Grid; src: FileLayers; cache: Map<number, Runs> } | null;
   resinTab: 'summary' | 'issues';
 }
 
@@ -110,7 +120,7 @@ const st: State = {
   tab: 'summary',
   busy: false,
   slicer: '', server: null, local: null, localHandle: null, localMsg: '', pickExplain: false,
-  mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinCurl: null, resinCurlF: null, resinLayer: 0, resinTab: 'summary',
+  mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinCurl: null, resinCurlF: null, resinLayer: 0, sliced: null, resinFile: null, resinTab: 'summary',
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
@@ -463,7 +473,7 @@ const meshId = () => {
   return i;
 };
 const simKey = () => `${meshId()}|${JSON.stringify(st.settings)}`;
-const resinKey = () => `${meshId()}|${JSON.stringify({ ...st.resin, printer: st.resin.printer.id, material: st.resin.material.id })}`;
+const resinKey = () => `${meshId()}|${JSON.stringify({ ...st.resin, printer: st.resin.printer.id, material: st.resin.material.id, layerExposures: st.resin.layerExposures?.length ?? 0 })}`;
 /** Sensitivity and Optimize run at their own resolution, over the ticked settings. */
 const searchKey = () => `${meshId()}|${JSON.stringify(optSettings(st.settings))}|${[...st.paramsOn].sort().join()}`;
 
@@ -564,16 +574,23 @@ async function simulateResin() {
   const s = st.resin, mesh = st.mesh, key = resinKey();
   stopCurl();
   viewer.setResult(null);
+  const sl = slicedOnPlate();
   // the printer's pixel, but no finer than 50 µm unless asked: finer finds nothing new for supports and costs time
-  const pitch = s.pitch > 0 ? s.pitch : Math.max(0.05, (s.printer.pixelUm[0] + s.printer.pixelUm[1]) / 2000);
-  const g = gridFor(trisOf(mesh).t, pitch, s.layerHeight), reach = overhangReach(s);
+  const px = sl ? (sl.model.file.px + sl.model.file.py) / 2 : (s.printer.pixelUm[0] + s.printer.pixelUm[1]) / 2000;
+  const pitch = s.pitch > 0 ? s.pitch : Math.max(0.05, px), reach = overhangReach(s);
+  // a sliced file: its own layers, decoded onto a grid in the file's coordinates, shown where its part now is
+  const gFile = sl ? fileGrid(sl.model, pitch) : null;
+  const g: Grid = gFile && sl ? { ...gFile, origin: [gFile.origin[0] + sl.off[0], gFile.origin[1] + sl.off[1]], z0: gFile.z0 + sl.off[2] } : gridFor(trisOf(mesh).t, pitch, s.layerHeight);
   setBusy(true);
   showProgress('Checking each layer', 0);
   resinAbort = new AbortController();
   try {
-    const gaps = gapLayers(s, g.nLayers);
-    const facts = await scanInWorkers(mesh, g, reach / pitch, gaps, (f) => showProgress('Checking each layer', f), resinAbort.signal);
+    const gaps = gapLayers(s, g.nLayers), prog = (f: number) => showProgress('Checking each layer', f);
+    const facts = gFile && sl
+      ? await scanFileInWorkers(sl.model.file, gFile, reach / pitch, gaps, prog, resinAbort.signal)
+      : await scanInWorkers(mesh, g, reach / pitch, gaps, prog, resinAbort.signal);
     if (mesh !== st.mesh) return;
+    st.resinFile = gFile && sl ? { grid: gFile, src: allLayers(sl.model.file), cache: new Map() } : null;
     st.resinRun = resinRun(facts, g, s, reach, gaps);
     const first = issueList(st.resinRun)[0];
     st.resinLayer = first ? issueLayer(first) : st.resinRun.peakLayer;
@@ -596,8 +613,7 @@ function showResinLayer() {
   if (!r || !st.mesh || !isLayerView()) { viewer.setLayerOverlay(null); viewer.setMarkers([]); viewer.refresh(); return; }
   const peel = viewer.mode === 'peel';
   const g = r.grid, k = Math.max(0, Math.min(g.nLayers - 1, st.resinLayer));
-  const { t, zr } = trisOf(st.mesh);
-  const img = layerImage(t, zr, r, k, peel ? 'peel' : 'issues');
+  const img = layerImage(layerSource(r), r, k, peel ? 'peel' : 'issues');
   viewer.setLayerOverlay({ rgba: img.rgba, w: img.w, h: img.h, origin: g.origin, size: img.size, z: g.z0 + (k + 1) * g.layerHeight });
   // Peel load: the narrowest sections of the weak spots on this layer; Layers: every issue on it
   const marks = peel
@@ -606,6 +622,31 @@ function showResinLayer() {
   viewer.setMarkers(marks, Math.max(0.4, Math.max(g.nx, g.ny) * g.pitch / 120));
   viewer.refresh();
   renderLegend(peel ? PEEL_LEGEND : LAYER_LEGEND);
+}
+/** Where the Layers view gets a layer: the sliced file's own image (a few kept), or the mesh sliced again. */
+function layerSource(r: ResinRun): (k: number) => Runs {
+  const fs = st.resinFile;
+  if (fs) return (k) => {
+    let R = fs.cache.get(k);
+    if (!R) {
+      R = toGrid(decodeLayer(fs.src, k), fs.src.map, fs.grid);
+      fs.cache.set(k, R);
+      if (fs.cache.size > 64) fs.cache.delete(fs.cache.keys().next().value!);
+    }
+    return R;
+  };
+  const { t, zr } = trisOf(st.mesh!);
+  return (k) => sliceOne(t, zr, r.grid, k);
+}
+/** The sliced file's part and how far it now sits from where the file put it, when its own layers apply. */
+function slicedOnPlate() {
+  const sl = st.sliced;
+  if (!sl || st.mode !== 'resin') return null;
+  const L = layout(), on = st.objects.filter((o) => placement(o, L).plate === st.plateSel);
+  const o = on.find((q) => q.id === sl.objId);
+  if (!o || on.length !== 1 || !isIdentity(o.rot)) return null;
+  const [ox, oy] = plateOrigin(st.plateSel, L);
+  return { model: sl.model, off: [o.x - ox - sl.centre[0], o.y - oy - sl.centre[1], -sl.minZ] as [number, number, number] };
 }
 let layerFrame = 0;
 /** showResinLayer at most once a frame, for the slider. */
@@ -687,17 +728,76 @@ setBusy(false);
 
 async function loadFile(file: File) {
   if (st.busy) return;
+  if (isSlicedName(file.name)) { void loadSlicedFile(file); return; }
+  const why = unreadableReason(file.name);
+  if (why) { alert(`Could not open ${file.name}: ${why}`); return; }
   showProgress(`Loading ${file.name}`, null, false);
   viewer.setBusy(true);
   try {
     await nextFrame();
     const lm = await loadModelFile(file);
+    forgetSliced();
     st.notes = [...lm.notes];
     if (lm.bambuConfig) applyBambuConfig(lm.bambuConfig, false);
     setScene(lm);
   } catch (e) {
     alert(`Could not load ${file.name}: ${(e as Error).message}`);
   } finally { viewer.setBusy(false); if (!st.busy) hideProgress(); }
+}
+/**
+ * Opens a sliced resin file: reads its header and every layer once on the worker pool, rebuilds the print as a
+ * mesh to show (and for curl), and takes the printer and exposure settings from the file. Switches to resin mode.
+ */
+async function loadSlicedFile(file: File) {
+  if (st.busy) return;
+  const label = `Reading ${file.name}`;
+  showProgress(label, null, false);
+  viewer.setBusy(true);
+  st.busy = true;
+  try {
+    // let the progress show (but go on in a background tab, where frames do not come)
+    await Promise.race([nextFrame(), new Promise((r) => setTimeout(r, 100))]);
+    const f = parseSliced(await file.arrayBuffer(), file.name);
+    const model = await openSliced(f, (x) => showProgress(label, x, false));
+    if (st.mode !== 'resin') { st.mode = 'resin'; try { localStorage.setItem(MODE_KEY, 'resin'); } catch { /* private mode */ } showMode(); }
+    applySlicedSettings(f);
+    // the preview mesh's centre and bottom in the file's coordinates: toObject moves the part from there
+    const p = model.mesh.positions, mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], p[i + c]); mx[c] = Math.max(mx[c], p[i + c]); }
+    st.sliced = { model, objId: nextObjectId, centre: [(mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2], minZ: mn[2] };
+    const cell = Math.max(model.cell[0], model.cell[1]);
+    st.notes = [
+      `${esc(f.format)}${f.software ? ` from ${esc(f.software)}` : ''}${f.printer ? ` for ${esc(f.printer)}` : ''}: ${f.nLayers.toLocaleString()} layers of ${f.layerHeight} mm on ${(f.px * 1000).toFixed(1)} × ${(f.py * 1000).toFixed(1)} µm pixels${f.resinProfile ? `, resin profile "${esc(f.resinProfile)}"` : ''}. Each layer is checked from the file's own image; the part shown is rebuilt from the layers at ${cell.toFixed(2)} mm.`,
+      ...f.notes.map(esc),
+      'The file does not say how strong the light is or which resin is in the vat: check Resin and Light at the vat.',
+    ];
+    st.busy = false;
+    setScene({ name: file.name, parts: [{ name: file.name, mesh: model.mesh }], plates: 1 });
+  } catch (e) {
+    alert(`Could not open ${file.name}: ${(e as Error).message}`);
+  } finally { st.busy = false; viewer.setBusy(false); hideProgress(); }
+}
+/** Another model replaces a sliced file: its notes and its per-layer exposures go with it (its printer stays). */
+function forgetSliced() {
+  if (!st.sliced) return;
+  st.sliced = null;
+  st.notes = [];
+  st.resin.layerExposures = null;
+}
+/** The printer and settings the sliced file was made with. */
+function applySlicedSettings(f: SlicedFile) {
+  const s = st.resin;
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const W = f.nx * f.px, n = norm(f.printer);
+  const known = n ? RESIN_PRINTERS.find((p) => (norm(p.name).includes(n) || n.includes(norm(p.name))) && Math.abs(p.build[0] - W) < 2) : undefined;
+  s.printer = known ?? {
+    id: 'file', name: `${f.printer || 'Printer'} (from the file)`, build: f.build, pixelUm: [f.px * 1000, f.py * 1000],
+    release: f.settings.release ?? s.release, liftDistance: f.settings.liftDistance ?? s.liftDistance, liftSpeed: f.settings.liftSpeed ?? s.liftSpeed,
+    source: 'Screen size and pixels from the sliced file. The file does not say how the vat lets go of a layer, so check Release',
+  };
+  s.release = s.printer.release;
+  Object.assign(s, f.settings);
+  s.layerExposures = f.exposures;
 }
 /** A sample part: most are built on the spot, a real model (3DBenchy) is fetched first. */
 function loadSample(smp: (typeof SAMPLES)[number]) {
@@ -713,6 +813,7 @@ function loadSample(smp: (typeof SAMPLES)[number]) {
 let nextObjectId = 1;
 /** One part, centred on the first plate (samples). */
 function setMesh(m: MeshData, name: string) {
+  forgetSliced();
   setScene({ name, parts: [{ name, mesh: m }], plates: 1 });
 }
 /** Replaces everything on the plates with a loaded file's parts. */
@@ -779,7 +880,7 @@ function sceneChanged(reframe = false) {
   viewer.select(st.selId);
   st.mesh = plateMesh(st.objects, st.plateSel, layout());
   st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
-  st.resinRun = null;
+  st.resinRun = null; st.resinFile = null;
   viewer.setLayerOverlay(null);
   viewer.setMarkers([]);
   updateRunButtons();
@@ -817,6 +918,7 @@ function setFaceMode(on: boolean) {
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && st.faceMode) setFaceMode(false); });
 /** Turns a part by R (about the bed axes, from how it stands now); it drops onto the bed and stays on its plate. Old results no longer apply. */
 function turnPart(o: SceneObject, R: Mat3, msg = '') {
+  if (st.sliced?.objId === o.id) return;
   orientObject(o, mul3(R, o.rot), layout());
   st.orientMsg = msg;
   sceneChanged();
@@ -834,6 +936,7 @@ function describeOrient(r: OrientResult, turned: boolean) {
 }
 /** Auto-orient, in the worker (a big mesh takes a second or so). */
 async function autoOrientParts(objs: SceneObject[]) {
+  objs = objs.filter((o) => o.id !== st.sliced?.objId);
   if (st.busy || !objs.length) return;
   setFaceMode(false);
   st.busy = true;
@@ -861,6 +964,7 @@ let freeAngle = 45;
 function orientHtml() {
   const o = selectedPart();
   if (!o) return '';
+  if (st.sliced?.objId === o.id) return '<div class="orient"><div class="orient-title"><b>Orient</b> <span class="muted">as sliced</span></div><div class="note">A sliced file is checked layer by layer exactly as it will print, so it cannot be turned here: turn it in your slicer and slice again, or open the supported model instead.</div></div>';
   const turned = !isIdentity(o.rot);
   const L = layout();
   const onPlate = st.objects.filter((q) => placement(q, L).plate === st.plateSel);
@@ -881,7 +985,7 @@ function orientHtml() {
 }
 function wireOrient(host: HTMLElement) {
   const o = selectedPart();
-  if (!o) return;
+  if (!o || st.sliced?.objId === o.id) return;
   host.querySelectorAll<HTMLButtonElement>('[data-turn]').forEach((b) => {
     b.onclick = () => { if (st.busy) return; const [a, d] = b.dataset.turn!.split(','); turnPart(o, axisRotation(a as 'x', +d)); };
   });
@@ -1231,12 +1335,12 @@ function renderSidebar() {
     { label: 'Sample part', kind: 'select', options: [{ value: '', label: 'Choose…' }, ...SAMPLES.map((x) => ({ value: x.id, label: x.label }))], get: () => '', set: (v: string) => { const smp = SAMPLES.find((x) => x.id === v); if (smp) loadSample(smp); } },
   ], true, `
     <div class="file-row">
-      <button id="btn-open">Open model…</button>
+      <button id="btn-open">${st.mode === 'resin' ? 'Open model or slice…' : 'Open model…'}</button>
       <button id="btn-import"${st.mode === 'resin' ? ' hidden' : ''}>Import Bambu settings…</button>
-      <input id="file-model" type="file" accept=".stl,.3mf,.obj,.ply" hidden>
+      <input id="file-model" type="file" accept="${st.mode === 'resin' ? '.stl,.3mf,.obj,.ply,.goo,.sl1,.sl1s' : '.stl,.3mf,.obj,.ply'}" hidden>
       <input id="file-cfg" type="file" accept=".json,.3mf,.config" hidden>
     </div>
-    ${st.modelName ? `<div class="note"><b>${st.modelName}</b>${modelSize()}</div>` : '<div class="note">STL, 3MF (Bambu projects bring their settings), OBJ or PLY, in millimetres.</div>'}
+    ${st.modelName ? `<div class="note"><b>${st.modelName}</b>${modelSize()}</div>` : `<div class="note">${st.mode === 'resin' ? 'STL, 3MF, OBJ or PLY in millimetres, with the supports in it; or a sliced file (.goo, .sl1, .sl1s), checked layer by layer as it will print.' : 'STL, 3MF (Bambu projects bring their settings), OBJ or PLY, in millimetres.'}</div>`}
     ${plateNotes()}
     ${st.notes.map((n) => `<div class="note">${n}</div>`).join('')}
     ${orientHtml()}`);
@@ -1444,6 +1548,9 @@ function plateHint() {
 function plateNotes() {
   if (!st.objects.length) return '';
   const L = layout();
+  const sliced = st.sliced && st.mode === 'resin' ? st.objects.find((o) => o.id === st.sliced!.objId) : undefined;
+  const slicedNote = sliced && placement(sliced, L).plate === st.plateSel && !slicedOnPlate()
+    ? '<div class="note">The sliced file shares this plate with other parts, so the plate is sliced from their meshes and the file\'s part from its rebuilt shape. Put it on a plate of its own to check its own layers.</div>' : '';
   const pl = st.objects.map((o) => ({ o, ...placement(o, L) }));
   const here = pl.filter((p) => p.plate === st.plateSel);
   const out: string[] = [];
@@ -1454,6 +1561,7 @@ function plateNotes() {
   if (edge.length) out.push(`<div class="note warn">⚠ ${edge.map((p) => p.o.name).slice(0, 3).join(', ')}${edge.length > 3 ? '…' : ''} ${edge.length === 1 ? 'sticks' : 'stick'} out past the plate edge (shown in amber). ${st.mode === 'resin' ? 'It will not fit on the build plate.' : 'Bambu Studio would not slice this plate.'}</div>`);
   const off = pl.filter((p) => p.plate < 0).length;
   if (off) out.push(`<div class="note">${parts(off)} off the plates, not simulated.</div>`);
+  if (slicedNote) out.push(slicedNote);
   out.push(`<div class="note">Drag a part to move it${pl.length > 1 ? ' (and pick it to orient)' : ''}${st.plates > 1 ? '; click a plate to select it' : ''}.</div>`);
   return out.join('');
 }
@@ -1462,7 +1570,9 @@ function modelSize() {
   const p = st.mesh.positions;
   const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], p[i + c]); mx[c] = Math.max(mx[c], p[i + c]); }
-  return ` · ${(mx[0] - mn[0]).toFixed(1)} × ${(mx[1] - mn[1]).toFixed(1)} × ${(mx[2] - mn[2]).toFixed(1)} mm · ${(st.mesh.indices.length / 3).toLocaleString()} triangles`;
+  const size = ` · ${(mx[0] - mn[0]).toFixed(1)} × ${(mx[1] - mn[1]).toFixed(1)} × ${(mx[2] - mn[2]).toFixed(1)} mm`;
+  if (st.sliced && st.objects.some((o) => o.id === st.sliced!.objId)) return `${size} · sliced`;
+  return `${size} · ${(st.mesh.indices.length / 3).toLocaleString()} triangles`;
 }
 
 // ------------------------------------------------------------------ results

@@ -546,11 +546,16 @@ export const firstSliced = (k0: number, gaps?: Uint8Array) => {
  */
 export function scanStack(t: Tris, g: Grid, reach: number, k0 = 0, k1 = g.nLayers, gaps?: Uint8Array): LayerFacts[] {
   const sweep = new LayerSweep(t, g);
+  return scanLayers((k) => sweep.at(k), g, reach, k0, k1, gaps);
+}
+
+/** scanStack over any source of layers: `at(k)` gives layer k's runs on g, called with k going up. */
+export function scanLayers(at: (k: number) => Runs, g: Grid, reach: number, k0 = 0, k1 = g.nLayers, gaps?: Uint8Array): LayerFacts[] {
   const out: LayerFacts[] = [];
   const hist = new Map<number, Runs>();
   let below: { runs: Runs; parts: LayerParts } | null = null;
   for (let k = firstSliced(k0, gaps); k < k1; k++) {
-    const runs = sweep.at(k);
+    const runs = at(k);
     hist.set(k, runs);
     hist.delete(k - 1 - (gaps ? 64 : 1));
     if (k < k0) { if (k === k0 - 1) below = { runs, parts: layerParts(runs, g.nx) }; continue; }
