@@ -17,6 +17,7 @@ import { renderLayerCharts, renderTornado } from './ui/charts';
 import { initSplitters, LAYOUT_KEY } from './ui/splitters';
 import { formSection, hideFieldTip, initFieldTips, type Field } from './ui/form';
 import { drawLegend } from './ui/legend';
+import { OVERLAY_KEY, overlayButton, wireOverlays } from './ui/overlay';
 import { defaultResinSettings } from './resin/settings';
 import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
@@ -312,8 +313,8 @@ function renderViewControls() {
   const r = st.mode === 'resin' ? (st.resinCurl?.sim ?? null) : st.result;
   const host = $('view-controls');
   const snaps = r?.snapshots ?? [];
-  host.innerHTML = `
-    <label>View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : r || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
+  host.innerHTML = `${overlayButton('view-controls', 'view controls')}
+    <label class="vc-keep">View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : r || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
     ${st.mode === 'resin' && st.resinRun && isLayerView() ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${shownRun()!.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
     ${r && (isWarpMode(viewer.mode) || ['bed', 'strain'].includes(viewer.mode)) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && isWarpMode(viewer.mode) ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
@@ -349,6 +350,7 @@ function renderViewControls() {
   const gh = document.getElementById('vc-ghost') as HTMLInputElement | null;
   if (gh) gh.onchange = () => { viewer.showModel = gh.checked; viewer.refresh(); };
 }
+wireOverlays(['legend', 'view-controls']);
 renderViewControls();
 
 // ------------------------------------------------------------------ worker
@@ -973,7 +975,7 @@ runButtonsReady = true;
 // source, then reload. (The copy of the slicer's presets stays cached; it is data, not a setting.)
 $('btn-reset').onclick = () => {
   if (!confirm('Reset WarpSim? This removes the loaded model and results and puts every setting back to its default.')) return;
-  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); localStorage.removeItem(LAYOUT_KEY); localStorage.removeItem(MODE_KEY); } catch { /* private mode */ }
+  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); localStorage.removeItem(LAYOUT_KEY); localStorage.removeItem(MODE_KEY); localStorage.removeItem(OVERLAY_KEY); } catch { /* private mode */ }
   location.reload();
 };
 setBusy(false);
