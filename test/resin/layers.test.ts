@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findIssues, overhangReach } from '../../src/resin/issues';
+import { findIssues, MINOR_CUP_AREA, MINOR_OVERHANG_AREA, overhangReach } from '../../src/resin/issues';
 import { gridFor, LayerSweep, runPixels, scanStack, type Tris } from '../../src/resin/layerscan';
 import { defaultResinSettings } from '../../src/resin/settings';
 import type { MeshData } from '../../src/sim/types';
@@ -106,6 +106,19 @@ describe('overhangs', () => {
   });
 });
 
+describe('minor overhangs', () => {
+  it('a fringe under MINOR_OVERHANG_AREA in all is minor; a wider shelf is not', () => {
+    // one layer reaching 1 mm past the reach (0.74 mm): 0.3 mm wide is about 0.3 mm², 3 mm wide about 3 mm²
+    const narrow = check(boxes([[0, 0, 0, 5, 5, 3], [0, 0, 3, 6, 0.3, 3.1]])).issues.overhangs;
+    const wide = check(boxes([[0, 0, 0, 5, 5, 3], [0, 0, 3, 6, 3, 3.1]])).issues.overhangs;
+    expect(narrow.length).toBe(1);
+    expect(narrow[0].total).toBeLessThan(MINOR_OVERHANG_AREA);
+    expect(narrow[0].minor).toBe(true);
+    expect(wide.length).toBe(1);
+    expect(wide[0].minor).toBe(false);
+  });
+});
+
 /** An open-top tray on the plate, 20 × 20 × 10 with 1 mm walls; `slot` cuts a 4 mm gap in the front wall from z0 to z1. */
 function tray(slot?: [number, number]) {
   const walls: [number, number, number, number, number, number][] = [
@@ -173,6 +186,16 @@ describe('suction cups and resin traps', () => {
     expect(c.pull).toBeCloseTo(0, 1);
     expect(c.minor).toBe(true);
     for (const L of issues.cupPull) for (const v of L) expect(v).toBeCloseTo(0, 3);
+  });
+
+  it('a support foot on the plate inside a raft hole is floor too: the hole stays minor', () => {
+    // a 30 × 30 × 1 raft with a 10 × 10 hole; a 6 × 6 foot 0.2 mm tall in it, then a 1 × 1 shaft
+    const raft: [number, number, number, number, number, number][] = [[0, 0, 0, 10, 30, 1], [20, 0, 0, 30, 30, 1], [10, 0, 0, 20, 10, 1], [10, 20, 0, 20, 30, 1]];
+    const { issues } = check(boxes([...raft, [12, 12, 0, 18, 18, 0.2], [14.5, 14.5, 0.2, 15.5, 15.5, 1.5]]));
+    expect(issues.cups.length).toBe(1);
+    expect(issues.cups[0].plateFloor).toBeCloseTo(100, -1);
+    expect(issues.cups[0].pull).toBeLessThan(MINOR_CUP_AREA);
+    expect(issues.cups[0].minor).toBe(true);
   });
 
   it('a small pocket is minor; a large one is not, and both pull on the part', () => {

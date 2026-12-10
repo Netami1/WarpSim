@@ -1,7 +1,7 @@
 // Resin mode's cards, advice and issue list, as HTML for the results panel.
 import { SLOPE_DEG } from './layerscan';
 import { BOND_FAIL, BOND_WEAK, type CureStep, type Gap } from './cure';
-import { MINOR_CUP_AREA, MINOR_ISLAND_LAYERS, type Issue as GeoIssue } from './issues';
+import { MINOR_CUP_AREA, MINOR_ISLAND_LAYERS, MINOR_OVERHANG_AREA, type Issue as GeoIssue } from './issues';
 import { AT_RISK, CUP_PRESSURE, PLATE_GRIP, type WeakSpot } from './peel';
 
 /** Layers whose cure barely reaches, or does not reach, into the layer before. */
@@ -22,7 +22,7 @@ export const issueSpans = (i: Issue, k: number) => k >= i.start && k <= i.end;
 
 /**
  * Worst first: layers that will not bond, breaking pieces and islands nothing reaches, traps, weak bonds, longer
- * islands and pieces at risk, cups by size, gaps that fill in, overhangs by size, then minor islands and cups.
+ * islands and pieces at risk, cups by size, gaps that fill in, overhangs by size, then minor islands, cups and overhangs.
  */
 export function issueList(run: ResinRun): Issue[] {
   const iss = run.issues;
@@ -30,7 +30,7 @@ export function issueList(run: ResinRun): Issue[] {
   const rank = (i: Issue) =>
     i.kind === 'bond' ? (i.step.ratio < BOND_FAIL ? 0 : 2)
       : i.kind === 'weak' ? (i.ratio >= 1 ? 0 : 2)
-      : i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 6 : 2) : i.kind === 'jump' ? 2 : i.kind === 'trap' ? 1 : i.kind === 'cup' ? (i.minor ? 6 : 3) : i.kind === 'gap' ? 4 : 5;
+      : i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 6 : 2) : i.kind === 'jump' ? 2 : i.kind === 'trap' ? 1 : i.kind === 'cup' ? (i.minor ? 6 : 3) : i.kind === 'gap' ? 4 : i.kind === 'overhang' && i.minor ? 7 : 5;
   const size = (i: Issue) => (i.kind === 'trap' ? i.volume : i.kind === 'weak' ? i.ratio * 1e4 : i.kind === 'bond' ? -i.step.ratio : i.area);
   return [...bonds, ...run.loads.weak, ...iss.islands, ...run.jumps, ...iss.traps, ...iss.cups, ...run.gaps, ...iss.overhangs].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
 }
@@ -41,7 +41,7 @@ const layers = (run: ResinRun, a: number, b: number) =>
 export function issueTitle(i: Issue) {
   switch (i.kind) {
     case 'island': return i.attached === null ? 'Island, never joined to the part' : i.minor ? 'Minor island' : 'Island';
-    case 'overhang': return 'Unsupported overhang';
+    case 'overhang': return i.minor ? 'Minor overhang' : 'Unsupported overhang';
     case 'cup': return i.sealed ? 'Suction cup, then a resin trap' : i.minor ? (i.plateFloor > 0 ? 'Suction cup on the plate' : 'Small suction cup') : 'Suction cup';
     case 'trap': return 'Resin trap';
     case 'weak': return i.ratio >= 1 ? 'Too weak for the peel' : 'Close to its limit in the peel';
@@ -60,6 +60,7 @@ export function issueText(i: Issue, run: ResinRun) {
         : i.minor ? `A ${f1(i.area)} mm² piece at ${layers(run, i.start, i.start)} has nothing under it for ${i.attached! - i.start} layer${i.attached! - i.start > 1 ? 's' : ''} before the part reaches it. Usually the next layer pulls it in, at worst leaving a small blemish; a support removes the doubt.`
         : `A ${f1(i.area)} mm² piece starts at ${layers(run, i.start, i.start)} with nothing under it and floats for ${i.end - i.start + 1} layers (${((i.end - i.start + 1) * h).toFixed(1)} mm) until the part reaches it at layer ${i.attached + 1}. Until then only the film holds it: put a support under it.`;
     case 'overhang':
+      if (i.minor) return `A fringe of ${f1(i.total)} mm² in all at ${layers(run, i.start, i.end)} hangs past the reach or lies on a face flatter than ${SLOPE_DEG}°: a few pixels that may sag or come out a little rough, no more. Auto-fix leaves it.`;
       return `At ${layers(run, i.start, i.end)}, up to ${f1(i.area)} mm² of a layer hangs more than ${run.reach.toFixed(2)} mm past the layer below, or lies on a downward face flatter than ${SLOPE_DEG}° (worst at layer ${i.peak + 1}). Expect sagging, a shelf that peels away, or a rough underside there: add supports, or tilt the part so the face is steeper.`;
     case 'cup':
       if (i.minor && !i.sealed)
@@ -107,7 +108,8 @@ export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean
     `<div class="tile"${bad ? ' style="border-color:#dc3c3d"' : ''}><div class="k">${k}</div><div class="v">${v}</div><div class="s muted">${sub}</div></div>`;
   const lost = iss.islands.filter((i) => i.attached === null).length;
   const minor = iss.islands.filter((i) => i.minor).length, real = iss.islands.length - minor;
-  const worstOver = iss.overhangs.reduce((m, o) => Math.max(m, o.area), 0);
+  const overs = iss.overhangs.filter((o) => !o.minor), minorOver = iss.overhangs.length - overs.length;
+  const worstOver = overs.reduce((m, o) => Math.max(m, o.area), 0);
   const cups = iss.cups.filter((c) => !c.minor || c.sealed), minorCups = iss.cups.length - cups.length;
   const bigCup = cups.reduce((m, c) => Math.max(m, c.area), 0);
   const trapVol = iss.traps.reduce((m, t) => m + t.volume, 0);
@@ -120,7 +122,7 @@ export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean
   return [
     tile('Peel risk', `${(risk * 100).toFixed(0)}% · ${verdict}`, where, risk >= AT_RISK),
     tile('Islands', String(real), real ? (lost ? `${lost} never joined to the part` : 'all reached later') + (minor ? `, plus ${minor} minor` : '') : minor ? `${minor} minor (reached within ${MINOR_ISLAND_LAYERS} layers)` : 'none', real > 0),
-    tile('Overhangs', String(iss.overhangs.length), iss.overhangs.length ? `worst ${f1(worstOver)} mm² in one layer` : `none past ${run.reach.toFixed(2)} mm or flatter than ${SLOPE_DEG}°`),
+    tile('Overhangs', String(overs.length), (overs.length ? `worst ${f1(worstOver)} mm² in one layer` : `none past ${run.reach.toFixed(2)} mm or flatter than ${SLOPE_DEG}°`) + (minorOver ? `${overs.length ? ', plus' : ';'} ${minorOver} minor (under ${MINOR_OVERHANG_AREA} mm² in all)` : '')),
     tile('Suction cups', String(cups.length), (cups.length ? `largest ${f1(bigCup)} mm²` : 'none') + (minorCups ? `${cups.length ? ', plus' : ';'} ${minorCups} minor (on the plate or under ${MINOR_CUP_AREA} mm²)` : ''), cups.length > 0),
     tile('Resin traps', String(iss.traps.length), iss.traps.length ? `${f1(trapVol)} mm³ sealed in` : 'none', iss.traps.length > 0),
     cureTile(run, tile),

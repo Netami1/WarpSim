@@ -30,6 +30,12 @@ export const MIN_ISLAND_AREA = 0.04;
 /** Islands reached within this many layers usually get pulled into the next layer, at most leaving a blemish. */
 export const MINOR_ISLAND_LAYERS = 2;
 export const MIN_OVERHANG_AREA = 0.05;
+/**
+ * An overhang whose hanging area, summed over its layers, is under this (mm²) is minor: a fringe of a few pixels
+ * (about 0.7 × 0.7 mm in all) that sags or roughens a little, no more. Summed, not per layer, so a wide face
+ * that builds a thin strip at a time still counts in full. Minor overhangs are listed last and left by auto-fix.
+ */
+export const MINOR_OVERHANG_AREA = 0.5;
 export const MIN_CUP_AREA = 2;
 /**
  * A cup whose suction pulls on the part over less than this (mm²) is minor: at CUP_PRESSURE that is under 1 N, and
@@ -69,6 +75,8 @@ export interface Overhang {
   at: At;
   /** (layer, component) of each overhanging piece */
   members: number[];
+  /** total under MINOR_OVERHANG_AREA */
+  minor: boolean;
 }
 export interface Cup {
   kind: 'cup';
@@ -123,6 +131,19 @@ export interface ResinIssues {
   holeFlags: Uint8Array[];
   /** per layer, per hole: the area (mm²) a cup's suction pulls the part by there (0 for holes open to the vat) */
   cupPull: Float32Array[];
+}
+
+/**
+ * The solid of layer 0 standing inside hole h (a support's foot in a hole through a raft), pixels: pieces other
+ * than the one around it whose box lies within the hole's box. They stand on the plate, so they are floor the
+ * plate holds. (A piece touching the ring is part of the ring, and the hole is that much smaller.)
+ */
+function enclosedOnPlate(f: LayerFacts, h: number) {
+  const B = f.hole.box, S = f.solid.box, own = f.holeOwner[h];
+  let a = 0;
+  for (let s = 0; s < f.solid.n; s++)
+    if (s !== own && S[4 * s] > B[4 * h] && S[4 * s + 1] > B[4 * h + 1] && S[4 * s + 2] < B[4 * h + 2] && S[4 * s + 3] < B[4 * h + 3]) a += f.solid.area[s];
+  return a;
 }
 
 class DSU {
@@ -198,7 +219,7 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       if (!hit(k, c)) continue;
       const root = overSet.find(sBase[k] + c), a = f.unsup[c] * px2;
       let ov = overOf.get(root);
-      if (!ov) overOf.set(root, (ov = { kind: 'overhang', start: k, end: k, peak: k, area: 0, total: 0, at: [0, 0, 0], members: [] }));
+      if (!ov) overOf.set(root, (ov = { kind: 'overhang', start: k, end: k, peak: k, area: 0, total: 0, at: [0, 0, 0], members: [], minor: false }));
       ov.end = Math.max(ov.end, k);
       ov.members.push(k, c);
       ov.total += a;
@@ -206,6 +227,7 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
     }
   }
   const overhangs = [...overOf.values()];
+  for (const o of overhangs) o.minor = o.total < MINOR_OVERHANG_AREA;
 
   // ---- suction cups and traps: is an enclosed empty region joined to the open vat yet?
   const OUT = nH, toOut = new DSU(nH + 1), voids = new DSU(nH), cupSet = new DSU(nH);
@@ -251,7 +273,7 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
       if (!cup) cupOf.set(root, (cup = { kind: 'cup', start: k, end: k, area: 0, vented: null, sealed: false, at: [0, 0, 0], seeds: [], members: [], plateFloor: 0, pull: 0, minor: false }));
       if (k === cup.start) cup.seeds.push(k, c);
       cup.members.push(k, c);
-      if (k === 0) cup.plateFloor += a;
+      if (k === 0) cup.plateFloor += a + enclosedOnPlate(f, c) * px2;
       cup.end = Math.max(cup.end, k);
       if (holeFlags[k][c] & 2) cup.sealed = true;
       if (a > cup.area) { cup.area = a; cup.at = at(f.hole.sx[c], f.hole.sy[c], f.hole.area[c], k); }

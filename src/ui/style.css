@@ -277,3 +277,10 @@ table.fix-table .status-dot { vertical-align: 0; margin-right: 2px; }
   .legend .dev-bar { height: 80px; }
 }
 .rot-label { position: absolute; z-index: 5; pointer-events: none; padding: 2px 7px; border-radius: 4px; background: rgba(14, 17, 22, 0.85); color: #fff; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fix-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 4px 0 8px; }
+.fix-filter-row .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.fix-filter-row .seg button { border: 0; border-radius: 0; padding: 3px 10px; background: transparent; color: var(--text-secondary); font-size: 12.5px; }
+.fix-filter-row .seg button.active { background: var(--accent); color: #fff; }
+.fix-filter-row select { margin-left: 4px; }
+table.fix-table th.sortable { cursor: pointer; user-select: none; }
+table.fix-table th.sortable:hover { color: var(--text-primary); }

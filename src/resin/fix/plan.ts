@@ -110,7 +110,7 @@ export function layersNeeded(p: PlanIn): Set<number> {
   const both = (k: number) => { ks.add(k); if (k > 0) ks.add(k - 1); };
   for (const i of run.issues.islands) if (!i.minor) for (let o = 0; o < i.seeds.length; o += 2) both(i.seeds[o]);
   const win = slopeWindow(g);
-  for (const ov of run.issues.overhangs) for (let o = 0; o < ov.members.length; o += 2) { both(ov.members[o]); if (ov.members[o] >= win) ks.add(ov.members[o] - win); }
+  for (const ov of run.issues.overhangs) if (!ov.minor) for (let o = 0; o < ov.members.length; o += 2) { both(ov.members[o]); if (ov.members[o] >= win) ks.add(ov.members[o] - win); }
   for (const w of weakToFix(run)) for (const k of weakLayers(w, g)) both(k);
   if (run.loads.grip.some((p) => p.ratio >= AT_RISK)) ks.add(0);
   const side = (k: number) => k + Math.ceil((HOLE_D / 2 + 0.15) / g.layerHeight);
@@ -458,6 +458,7 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
   // every overhang (seen from below) and covered together, so neighbouring pieces of one face share their supports
   const slope = spanSet(), slopeK: number[] = [], slopeFor: Fix['for'][] = [], win = slopeWindow(g);
   for (const ov of run.issues.overhangs) {
+    if (ov.minor) continue;
     const f: Fix['for'] = { kind: 'overhang', at: ov.at, layer: ov.start };
     for (let o = 0; o < ov.members.length; o += 2) {
       const k = ov.members[o], c = ov.members[o + 1];

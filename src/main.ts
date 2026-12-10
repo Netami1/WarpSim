@@ -28,7 +28,7 @@ import { fixLayer, fixedSource, moveGeom, shapesTris, type Shape } from './resin
 import { fixedPieces, saveFixed } from './resin/fix/export';
 import { meshSoup, piecesStl, threeMfBytes, type Piece } from './io/exportPlate';
 import { cleanRegion, DEFAULT_LIFT, pickResinOrient, shortlist, type MeshScore, type ResinOrientResult, type SliceScore } from './resin/orient';
-import { fixTabHtml, fixTileHtml } from './resin/fixpanel';
+import { fixTabHtml, fixTileHtml, newFixView, type FixFilter, type FixView } from './resin/fixpanel';
 import { gapLayers } from './resin/cure';
 import { curlSimResult, type CurlResult } from './resin/curl';
 import type { CurlReply, CurlRequest } from './resin/curlworker';
@@ -114,6 +114,8 @@ interface State {
   fix: { r: AutoFix; input: LayerInput; g0: Grid } | null;
   fixShow: 'after' | 'before';
   fixDirty: boolean;
+  /** the Fixes tab's filter and sort */
+  fixView: FixView;
 }
 
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
@@ -136,7 +138,7 @@ const st: State = {
   busy: false,
   slicer: '', server: null, local: null, localHandle: null, localMsg: '', pickExplain: false,
   mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinCurl: null, resinCurlF: null, resinLayer: 0, sliced: null, resinFile: null, resinTab: 'summary',
-  resinFacts: null, resinOff: [0, 0, 0], fix: null, fixShow: 'after', fixDirty: false,
+  resinFacts: null, resinOff: [0, 0, 0], fix: null, fixShow: 'after', fixDirty: false, fixView: newFixView(),
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
@@ -782,7 +784,7 @@ async function runAutoFix() {
   try {
     const r = await autoFix(fixEnv(input), run.grid, run, facts, (t, f) => showProgress(`Auto-fix · ${t}`, f));
     if (run !== st.resinRun) return;
-    st.fix = { r, input, g0: run.grid }; st.fixShow = 'after'; st.fixDirty = false; st.resinTab = 'fixes';
+    st.fix = { r, input, g0: run.grid }; st.fixShow = 'after'; st.fixDirty = false; st.resinTab = 'fixes'; st.fixView = newFixView();
     // the whole fixed print, with what is left seen through it
     viewer.mode = 'layer'; st.resinLayer = r.after.grid.nLayers - 1;
     showResinLayer();
@@ -2055,7 +2057,13 @@ function renderTabs() {
     if (st.resinTab === 'summary') { body.innerHTML = resinSummaryHtml(rr); return; }
     if (st.resinTab === 'fixes' && st.fix) {
       const fx = st.fix;
-      body.innerHTML = fixTabHtml(fx.r, st.fixDirty);
+      body.innerHTML = fixTabHtml(fx.r, st.fixDirty, st.fixView);
+      const v = st.fixView;
+      body.querySelectorAll<HTMLButtonElement>('[data-fixfilter]').forEach((b) => { b.onclick = () => { v.show = b.dataset.fixfilter as FixFilter; renderTabs(); }; });
+      const ks = body.querySelector<HTMLSelectElement>('select[data-fixkind]');
+      if (ks) ks.onchange = () => { v.kind = ks.value as FixView['kind']; renderTabs(); };
+      body.querySelectorAll<HTMLElement>('th[data-sort]').forEach((h) => { h.onclick = () => { const col = h.dataset.sort as FixView['sort']['col']; v.sort = { col, dir: v.sort.col === col ? (-v.sort.dir as 1 | -1) : col === 'size' ? -1 : 1 }; renderTabs(); }; });
+      body.querySelectorAll<HTMLElement>('th[data-fsort]').forEach((h) => { h.onclick = () => { const col = h.dataset.fsort as FixView['fsort']['col']; v.fsort = { col, dir: v.fsort.col === col ? (-v.fsort.dir as 1 | -1) : col === 'what' ? -1 : 1 }; renderTabs(); }; });
       body.querySelectorAll<HTMLInputElement>('input[data-fixon]').forEach((cb) => {
         if (cb.dataset.mixed) cb.indeterminate = true;
         cb.onclick = (e) => {

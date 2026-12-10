@@ -23,7 +23,7 @@ export interface FixEnv {
 }
 
 export type OutcomeState = 'fixed' | 'improved' | 'left' | 'new';
-export interface Outcome { kind: FixFor; at: At; state: OutcomeState; text: string }
+export interface Outcome { kind: FixFor; at: At; state: OutcomeState; text: string; /** the issue's size after fixing (before, when fixed): area, volume or load ratio */ size: number }
 
 export interface AutoFix {
   fixes: Fix[];
@@ -61,7 +61,7 @@ export function gridWith(g: Grid, fixes: Fix[]): Grid {
 function issueList(r: ResinRun) {
   const out: { kind: FixFor; at: At; size: number; text: string }[] = [];
   for (const i of r.issues.islands) if (!i.minor) out.push({ kind: 'island', at: i.at, size: i.area, text: `island ${i.area.toFixed(1)} mm²` });
-  for (const o of r.issues.overhangs) out.push({ kind: 'overhang', at: o.at, size: o.area, text: `overhang ${o.area.toFixed(1)} mm²` });
+  for (const o of r.issues.overhangs) if (!o.minor) out.push({ kind: 'overhang', at: o.at, size: o.area, text: `overhang ${o.area.toFixed(1)} mm²` });
   for (const w of r.loads.weak) if (w.ratio >= AT_RISK) out.push({ kind: 'weak', at: w.at, size: w.ratio, text: `weak spot at ${Math.round(w.ratio * 100)}%` });
   for (const p of r.loads.grip) if (p.ratio >= AT_RISK) out.push({ kind: 'grip', at: p.at, size: p.ratio, text: `plate grip at ${Math.round(p.ratio * 100)}%` });
   for (const c of r.issues.cups) if (!c.minor) out.push({ kind: 'cup', at: c.at, size: c.area, text: `suction cup ${c.area.toFixed(0)} mm²` });
@@ -87,12 +87,12 @@ export function compareRuns(before: ResinRun, after: ResinRun): Outcome[] {
   for (const a of A) {
     let m = -1;
     B.forEach((b, i) => { if (m < 0 && !used.has(i) && sameIssue(a, b)) m = i; });
-    if (m < 0) { out.push({ kind: a.kind, at: a.at, state: 'fixed', text: a.text }); continue; }
+    if (m < 0) { out.push({ kind: a.kind, at: a.at, state: 'fixed', text: a.text, size: a.size }); continue; }
     used.add(m);
     const b = B[m];
-    out.push({ kind: a.kind, at: a.at, state: b.size < a.size * 0.8 ? 'improved' : 'left', text: b.size < a.size * 0.8 ? `${a.text} → ${b.text}` : b.text });
+    out.push({ kind: a.kind, at: a.at, state: b.size < a.size * 0.8 ? 'improved' : 'left', text: b.size < a.size * 0.8 ? `${a.text} → ${b.text}` : b.text, size: b.size });
   }
-  B.forEach((b, i) => { if (!used.has(i)) out.push({ kind: b.kind, at: b.at, state: 'new', text: b.text }); });
+  B.forEach((b, i) => { if (!used.has(i)) out.push({ kind: b.kind, at: b.at, state: 'new', text: b.text, size: b.size }); });
   return out;
 }
 
