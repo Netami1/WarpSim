@@ -2005,14 +2005,12 @@ function renderMetrics() {
   const host = $('metrics');
   if (st.mode === 'resin') {
     const rr = shownRun();
-    host.innerHTML = rr ? (st.fix ? fixTileHtml(st.fix.r, fixShown(), st.fixDirty, true) : '') + resinMetricsHtml(rr, st.resin, st.stale, fmtTime, st.resinCurl?.result ?? st.resinCurlF)
+    host.innerHTML = rr ? (st.fix ? fixTileHtml(st.fix.r, fixShown(), st.fixDirty) : '') + resinMetricsHtml(rr, st.resin, st.stale, fmtTime, st.resinCurl?.result ?? st.resinCurlF)
       : st.mesh ? '<p class="muted">Ready. Press <b>Simulate</b> to check each layer for islands, overhangs, suction cups and resin traps.</p>'
         : '<p class="muted">Load a model (with its supports, if it has them), choose the printer and resin, then press <b>Simulate</b>.</p>';
     host.querySelectorAll<HTMLButtonElement>('[data-fixshow]').forEach((b) => {
       b.onclick = () => { st.fixShow = b.dataset.fixshow as 'after' | 'before'; showResinLayer(); renderViewControls(); renderMetrics(); renderTabs(); };
     });
-    const sv = document.getElementById('fix-save');
-    if (sv) sv.onclick = () => openExport();
     return;
   }
   const r = st.result;

@@ -28,15 +28,14 @@ export function fixCounts(r: AutoFix) {
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** The tile shown first among the result cards while an auto-fix is up. */
-export function fixTileHtml(r: AutoFix, after: boolean, dirty: boolean, canSave: boolean) {
+/** The Auto-fix card: what was fixed, and a small After / Before switch in its title row (saving is on the Fixes tab). */
+export function fixTileHtml(r: AutoFix, after: boolean, dirty: boolean) {
   const c = fixCounts(r);
-  return `<div class="tile fix-tile"><div class="k">Auto-fix</div>
+  const did = [c.supports ? `${plural(c.supports, 'support')} added` : '', c.holes ? `${plural(c.holes, 'hole')} drilled` : '', c.fills ? `${plural(c.fills, 'cup')} filled in` : '', c.fresh ? plural(c.fresh, 'new issue') : ''].filter(Boolean);
+  return `<div class="tile fix-tile"><div class="k fix-k">Auto-fix
+      <span class="fix-switch" role="group" aria-label="Show the print before or after fixing"><button data-fixshow="after" class="${after ? 'on' : ''}" title="The print with the fixes: the cards, views and issues of the re-check">After</button><button data-fixshow="before" class="${after ? '' : 'on'}" title="The print as loaded">Before</button></span></div>
     <div class="v">${c.fixed} of ${c.total} fixed</div>
-    <div class="s muted">${plural(c.supports, 'support')} added · ${plural(c.holes, 'hole')} drilled${c.fills ? ` · ${plural(c.fills, 'cup')} filled in` : ''}${c.fresh ? ` · ${plural(c.fresh, 'new issue')}` : ''}${dirty ? ' · <b>fixes changed: check again</b>' : ''}</div>
-    <div class="fix-switch" role="group" aria-label="Show the print before or after fixing">
-      <button data-fixshow="after" class="${after ? 'on' : ''}" title="The print with the fixes: the cards, views and issues of the re-check">After</button><button data-fixshow="before" class="${after ? '' : 'on'}" title="The print as loaded">Before</button>
-      <button id="fix-save" class="link" ${canSave ? '' : 'disabled'} title="Save the part with the fixes, to print">Save fixed…</button>
-    </div></div>`;
+    <div class="s muted">${did.join(' · ') || 'nothing added or cut'}${dirty ? ' · <b>fixes changed: check again</b>' : ''}</div></div>`;
 }
 
 const where = (at: [number, number, number]) => `(${at[0].toFixed(1)}, ${at[1].toFixed(1)}) at ${at[2].toFixed(2)} mm`;

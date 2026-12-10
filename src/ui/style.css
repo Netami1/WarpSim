@@ -284,3 +284,8 @@ table.fix-table .status-dot { vertical-align: 0; margin-right: 2px; }
 .fix-filter-row select { margin-left: 4px; }
 table.fix-table th.sortable { cursor: pointer; user-select: none; }
 table.fix-table th.sortable:hover { color: var(--text-primary); }
+.tile.fix-tile { min-width: 176px; }
+.tile .fix-k { white-space: nowrap; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fix-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.fix-switch button { border: 0; border-radius: 0; padding: 0 7px; font-size: 11px; line-height: 18px; background: transparent; color: var(--text-secondary); }
+.fix-switch button.on { background: var(--accent); color: #fff; }
