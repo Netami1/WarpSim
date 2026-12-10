@@ -293,11 +293,11 @@ export function overlapPairs(A: Runs, la: Int32Array, B: Runs, lb: Int32Array): 
 
 /**
  * Solid components of two layers that touch: share a pixel or sit diagonally or side by side one pixel apart.
- * A one-pixel step is bridged by light bleed and over-cure, so it holds like an overlap. (a, b, shared pixels)
- * triples, shared counting only direct overlap.
+ * A one-pixel step is bridged by light bleed and over-cure, so it holds like an overlap. (a, b, bond) triples:
+ * the bond is the pixels they share or, where they only touch, the pixels of A along the touching edge.
  */
 export function touchPairs(A: Runs, la: Int32Array, B: Runs, lb: Int32Array): Int32Array {
-  const acc = new Map<number, number>();
+  const shared = new Map<number, number>(), edge = new Map<number, number>();
   const ny = A.start.length - 1, W = 2 ** 21;
   for (let j = 0; j < ny; j++)
     for (let jj = Math.max(0, j - 1); jj <= Math.min(ny - 1, j + 1); jj++) {
@@ -306,15 +306,21 @@ export function touchPairs(A: Runs, la: Int32Array, B: Runs, lb: Int32Array): In
       while (a < aEnd && b < bEnd) {
         if (B.x0[b] <= A.x1[a] + 1 && A.x0[a] <= B.x1[b] + 1) {
           const key = la[a] * W + lb[b];
-          const shared = jj === j ? Math.max(0, Math.min(A.x1[a], B.x1[b]) - Math.max(A.x0[a], B.x0[b]) + 1) : 0;
-          acc.set(key, (acc.get(key) ?? 0) + shared);
+          const over = Math.min(A.x1[a], B.x1[b]) - Math.max(A.x0[a], B.x0[b]) + 1;
+          if (jj === j && over > 0) shared.set(key, (shared.get(key) ?? 0) + over);
+          // A's pixels within one pixel of this span of B
+          const near = Math.min(A.x1[a], B.x1[b] + 1) - Math.max(A.x0[a], B.x0[b] - 1) + 1;
+          edge.set(key, (edge.get(key) ?? 0) + Math.max(1, Math.min(near, 2 + Math.max(0, -over))));
         }
         if (A.x1[a] < B.x1[b]) a++; else b++;
       }
     }
-  const out = new Int32Array(3 * acc.size);
+  const out = new Int32Array(3 * edge.size);
   let o = 0;
-  for (const [key, v] of acc) { out[o++] = Math.floor(key / W); out[o++] = key % W; out[o++] = v; }
+  for (const [key, e] of edge) {
+    out[o++] = Math.floor(key / W); out[o++] = key % W;
+    out[o++] = shared.get(key) ?? Math.max(1, Math.round(e / 3));
+  }
   return out;
 }
 
@@ -387,6 +393,8 @@ export interface LayerFacts {
   solidLinks: Int32Array;
   /** enclosed empty regions in this layer (4-connected, not reaching the edge of the grid) */
   hole: CompStats;
+  /** per hole, the solid component around it (the one bordering its first span on the left) */
+  holeOwner: Int32Array;
   /** (hole, empty region below, shared pixels) triples, -1 for the empty space outside the part */
   holeLinks: Int32Array;
 }
@@ -427,13 +435,24 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
       unsup[c] += len; usx[c] += ((u.x0[s] + u.x1[s] + 1) / 2) * len; usy[c] += (u.row[s] + 0.5) * len;
     }
   }
-  const facts: LayerFacts = { px: runPixels(C), solid, unsup, usx, usy, solidLinks, hole, holeLinks };
+  // each hole's surrounding solid: the cured span just left of the hole's first span (the complement starts
+  // a span right after a cured one)
+  const holeOwner = new Int32Array(nHoles).fill(-1);
+  for (let j = 0, q = 0; j < C.start.length - 1; j++)
+    for (let e = E.start[j]; e < E.start[j + 1]; e++) {
+      const hh = hl[e];
+      if (hh < 0 || holeOwner[hh] >= 0) continue;
+      q = C.start[j];
+      while (q < C.start[j + 1] && C.x1[q] < E.x0[e] - 1) q++;
+      if (q < C.start[j + 1] && C.x1[q] === E.x0[e] - 1) holeOwner[hh] = sl.label[q];
+    }
+  const facts: LayerFacts = { px: runPixels(C), solid, unsup, usx, usy, solidLinks, hole, holeOwner, holeLinks };
   return { facts, parts };
 }
 
 /** The typed arrays inside a LayerFacts, for transferring it between threads. */
 export function factBuffers(f: LayerFacts): ArrayBuffer[] {
-  return [f.solid.area, f.solid.sx, f.solid.sy, f.solid.box, f.unsup, f.usx, f.usy, f.solidLinks, f.hole.area, f.hole.sx, f.hole.sy, f.hole.box, f.holeLinks]
+  return [f.solid.area, f.solid.sx, f.solid.sy, f.solid.box, f.unsup, f.usx, f.usy, f.solidLinks, f.hole.area, f.hole.sx, f.hole.sy, f.hole.box, f.holeOwner, f.holeLinks]
     .map((a) => a.buffer as ArrayBuffer);
 }
 

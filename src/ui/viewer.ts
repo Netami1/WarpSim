@@ -6,7 +6,7 @@ import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { brimMesh } from './brim';
 import { buildWarpMesh, denseNodalField, fieldAt, gridPlaces, nodalFromVoxels, sampleDense, warpAt, type GridPlace, type WarpMesh } from './meshwarp';
 
-export type ViewMode = 'model' | 'onbed' | 'after' | 'temp' | 'strain' | 'bed' | 'fill' | 'layer';
+export type ViewMode = 'model' | 'onbed' | 'after' | 'temp' | 'strain' | 'bed' | 'fill' | 'layer' | 'peel';
 
 /** An image lying flat at height `z` over the selected plate (e.g. a slice), the parts cut away above it. */
 export interface LayerOverlay {
@@ -629,7 +629,7 @@ export class Viewer {
     this.clearCap();
     const r = this.result;
     const ghost = !!r && this.mode !== 'model';
-    this.objGroup.visible = !this.busy && (this.mode === 'model' || this.mode === 'layer' || (this.showModel && ghost));
+    this.objGroup.visible = !this.busy && (this.mode === 'model' || this.mode === 'layer' || this.mode === 'peel' || (this.showModel && ghost));
     this.applyOverlayClip();
     for (const mesh of this.objMeshes.values()) {
       const m = mesh.material as THREE.MeshStandardMaterial;

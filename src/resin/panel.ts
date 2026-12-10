@@ -1,23 +1,31 @@
 // Resin mode's cards, advice and issue list, as HTML for the results panel.
-import { MINOR_ISLAND_LAYERS, type Issue, type ResinIssues } from './issues';
+import { MINOR_ISLAND_LAYERS, type Issue as GeoIssue } from './issues';
+import { AT_RISK, PLATE_GRIP, type WeakSpot } from './peel';
+
+export type Issue = GeoIssue | WeakSpot;
 import type { ResinRun } from './result';
 import type { ResinSettings } from './types';
 
-export const ISSUE_COLORS: Record<Issue['kind'], string> = { island: '#dc3c3d', overhang: '#fbb315', cup: '#9b6cf0', trap: '#e85aad' };
+export const ISSUE_COLORS: Record<Issue['kind'], string> = { island: '#dc3c3d', overhang: '#fbb315', cup: '#9b6cf0', trap: '#e85aad', weak: '#ff6b2c' };
 
 const mm = (run: ResinRun, k: number) => run.grid.z0 + (k + 1) * run.grid.layerHeight;
 const f1 = (v: number) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
 
 /** The layer an issue is shown at: where it starts, or an overhang's worst layer. */
-export const issueLayer = (i: Issue) => (i.kind === 'overhang' ? i.peak : i.start);
+export const issueLayer = (i: Issue) => (i.kind === 'overhang' || i.kind === 'weak' ? i.peak : i.start);
 export const issueSpans = (i: Issue, k: number) => k >= i.start && k <= i.end;
 
-/** Worst first: islands nothing reaches, traps, longer islands, cups by size, overhangs by size, then minor islands. */
-export function issueList(iss: ResinIssues): Issue[] {
+/**
+ * Worst first: breaking pieces and islands nothing reaches, traps, longer islands and pieces at risk, cups by
+ * size, overhangs by size, then minor islands.
+ */
+export function issueList(run: ResinRun): Issue[] {
+  const iss = run.issues;
   const rank = (i: Issue) =>
-    i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 5 : 2) : i.kind === 'trap' ? 1 : i.kind === 'cup' ? 3 : 4;
-  const size = (i: Issue) => (i.kind === 'trap' ? i.volume : i.area);
-  return [...iss.islands, ...iss.traps, ...iss.cups, ...iss.overhangs].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
+    i.kind === 'weak' ? (i.ratio >= 1 ? 0 : 2)
+      : i.kind === 'island' ? (i.attached === null ? 0 : i.minor ? 5 : 2) : i.kind === 'trap' ? 1 : i.kind === 'cup' ? 3 : 4;
+  const size = (i: Issue) => (i.kind === 'trap' ? i.volume : i.kind === 'weak' ? i.ratio * 1e4 : i.area);
+  return [...run.loads.weak, ...iss.islands, ...iss.traps, ...iss.cups, ...iss.overhangs].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
 }
 
 const layers = (run: ResinRun, a: number, b: number) =>
@@ -29,6 +37,7 @@ export function issueTitle(i: Issue) {
     case 'overhang': return 'Unsupported overhang';
     case 'cup': return i.sealed ? 'Suction cup, then a resin trap' : 'Suction cup';
     case 'trap': return 'Resin trap';
+    case 'weak': return i.ratio >= 1 ? 'Too weak for the peel' : 'Close to its limit in the peel';
   }
 }
 
@@ -49,6 +58,15 @@ export function issueText(i: Issue, run: ResinRun) {
             : 'A vent hole near its plate end lets resin in and removes the suction.');
     case 'trap':
       return `${f1(i.volume)} mm³ of liquid resin sealed inside, ${layers(run, i.start, i.end)}. It cannot drain or be washed out, and can crack the part as it cures later: add a drain hole, ideally one near each end.`;
+    case 'weak': {
+      const own = i.neckLayer === i.peak;
+      return `At layer ${i.peak + 1} (${mm(run, i.peak).toFixed(1)} mm) the film pulls ${f1(i.force)} N on a piece ` +
+        (own ? `whose own ${f1(i.neckArea)} mm² section holds only ${f1(i.capacity)} N` :
+          `held by ${f1(i.neckArea)} mm² at its narrowest, at layer ${i.neckLayer + 1} (${mm(run, i.neckLayer).toFixed(1)} mm, near x ${i.neckAt[0].toFixed(1)}, y ${i.neckAt[1].toFixed(1)}), good for ${f1(i.capacity)} N`) +
+        `: ${(i.ratio * 100).toFixed(0)}% of what it holds${i.end > i.start ? ` (over ${layers(run, i.start, i.end)})` : ''}. ` +
+        (i.ratio >= 1 ? 'Expect the supports there to snap or the piece to stay on the film. ' : 'A little more pull (a faster lift, cold resin) could break it. ') +
+        (own ? 'Thicken it or support it from below.' : 'Add supports or use thicker tips at that spot, or lift slower.');
+    }
   }
 }
 
@@ -62,7 +80,14 @@ export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean
   const worstOver = iss.overhangs.reduce((m, o) => Math.max(m, o.area), 0);
   const bigCup = iss.cups.reduce((m, c) => Math.max(m, c.area), 0);
   const trapVol = iss.traps.reduce((m, t) => m + t.volume, 0);
+  const L = run.loads, piece = L.worst, grip = L.grip[0];
+  const risk = Math.max(piece?.ratio ?? 0, grip?.ratio ?? 0);
+  const verdict = risk >= 1 ? 'Breaks' : risk >= AT_RISK ? 'At risk' : 'Holds';
+  const where = !piece && !grip ? 'nothing to peel'
+    : grip && grip.ratio >= (piece?.ratio ?? 0) ? `plate grip: ${f1(grip.force)} N on ${f1(grip.area)} mm² (layer ${grip.layer + 1})`
+      : `layer ${piece!.layer + 1}: ${f1(piece!.force)} N on a section good for ${f1(piece!.capacity)} N`;
   return [
+    tile('Peel risk', `${(risk * 100).toFixed(0)}% · ${verdict}`, where, risk >= AT_RISK),
     tile('Islands', String(real), real ? (lost ? `${lost} never joined to the part` : 'all reached later') + (minor ? `, plus ${minor} minor` : '') : minor ? `${minor} minor (reached within ${MINOR_ISLAND_LAYERS} layers)` : 'none', real > 0),
     tile('Overhangs', String(iss.overhangs.length), iss.overhangs.length ? `worst ${f1(worstOver)} mm² past ${run.reach.toFixed(2)} mm` : `none past ${run.reach.toFixed(2)} mm`),
     tile('Suction cups', String(iss.cups.length), iss.cups.length ? `largest ${f1(bigCup)} mm²` : 'none', iss.cups.length > 0),
@@ -73,12 +98,13 @@ export function resinMetricsHtml(run: ResinRun, s: ResinSettings, stale: boolean
 }
 
 export function resinSummaryHtml(run: ResinRun) {
-  const iss = run.issues, list = issueList(iss);
+  const list = issueList(run);
   const top = list.slice(0, 6).map((i) => `<li><b>${issueTitle(i)}.</b> ${issueText(i, run)}</li>`).join('');
   const none = !list.length
     ? `<p>No islands, unsupported overhangs, suction cups or resin traps found at ${(run.grid.pitch * 1000).toFixed(0)} µm pixels.</p>` : '';
   return `${none}${top ? `<h4>What to fix first</h4><ul class="warnings">${top}</ul>${list.length > 6 ? `<p class="muted">${list.length - 6} more on the Issues tab.</p>` : ''}` : ''}
-    <p class="note">Checked layer by layer at ${(run.grid.pitch * 1000).toFixed(0)} µm pixels, from the plate up as the print grows. Supports in the model are part of the geometry, so a supported spot is not flagged. The overhang reach (${run.reach.toFixed(2)} mm) is how far a fresh layer can hang past the one below before the peel bends or breaks it, from the layer height, the film's peel stress and the green resin's stiffness and strength (estimates until calibrated). Not yet checked: the peel force against what holds each part, and supports too thin for it.</p>`;
+    <p class="note">Checked layer by layer at ${(run.grid.pitch * 1000).toFixed(0)} µm pixels, from the plate up as the print grows. Supports in the model are part of the geometry, so a supported spot is not flagged. The overhang reach (${run.reach.toFixed(2)} mm) is how far a fresh layer can hang past the one below before the peel bends or breaks it, from the layer height, the film's peel stress and the green resin's stiffness and strength (estimates until calibrated).</p>
+    <p class="note">Peel: each piece of each layer is pulled by the film (${run.loads.peelStress.toFixed(3)} MPa for this film, lift speed and resin temperature) plus the suction of any open cup it rings. That pull must pass through the narrowest section between it and the plate, and parallel supports share it; the strength is that section times the green resin's strength. The plate grip (${PLATE_GRIP} MPa over the bottom layers) is checked for each separate body. The peel and grip numbers are estimates until the calibration prints.</p>`;
 }
 
 /** The Issues tab: one row per issue; rows carry data-issue (their index in `list`). */

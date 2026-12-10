@@ -1,11 +1,13 @@
 // What a resin run gives the UI, and the Layers view's picture of one layer.
 import { findIssues, type ResinIssues } from './issues';
+import { AT_RISK, findLoads, type ResinLoads } from './peel';
 import { layerParts, sliceOne, unsupportedSpans, type Grid, type LayerFacts, type Tris } from './layerscan';
 import type { ResinSettings } from './types';
 
 export interface ResinRun {
   grid: Grid;
   issues: ResinIssues;
+  loads: ResinLoads;
   /** overhang reach, mm */
   reach: number;
   /** the layer with the largest cured area */
@@ -21,13 +23,14 @@ export function layerTime(s: ResinSettings, bottom: boolean) {
 
 export function resinRun(facts: LayerFacts[], g: Grid, s: ResinSettings, reach: number): ResinRun {
   const issues = findIssues(facts, g);
+  const loads = findLoads(facts, issues, g, s);
   const area = issues.perLayer.area;
   let peakLayer = 0, printTime = 0;
   for (let k = 0; k < area.length; k++) {
     if (area[k] > area[peakLayer]) peakLayer = k;
     printTime += layerTime(s, k < s.bottomLayers);
   }
-  return { grid: g, issues, reach, peakLayer, printTime };
+  return { grid: g, issues, loads, reach, peakLayer, printTime };
 }
 
 export const LAYER_COLORS = {
@@ -49,6 +52,17 @@ export const LAYER_LEGEND = {
   ],
 };
 
+export const PEEL_COLORS = { good: [10, 172, 35], warning: [251, 179, 21], critical: [220, 60, 61], floating: [120, 124, 130] } as const;
+export const PEEL_LEGEND = {
+  title: 'Peel load on each piece', kind: 'status' as const,
+  items: [
+    { color: hex(PEEL_COLORS.good), label: `Holds (pull under ${AT_RISK * 100}% of what holds it)` },
+    { color: hex(PEEL_COLORS.warning), label: `At risk (${AT_RISK * 100}–100%)` },
+    { color: hex(PEEL_COLORS.critical), label: 'Breaks: the pull beats the narrowest section below' },
+    { color: hex(PEEL_COLORS.floating), label: 'Floating: nothing holds it yet' },
+  ],
+};
+
 /** Largest texture side drawn; finer grids are drawn at a whole-number fraction of their resolution. */
 const MAX_SIDE = 4096;
 
@@ -56,7 +70,7 @@ const MAX_SIDE = 4096;
  * Layer k drawn by class: slices it (and the layer below) again at the analysis pixel and colours each span
  * with the run's verdicts. Row 0 is the lowest y.
  */
-export function layerImage(t: Tris, zr: { zlo: Float32Array; zhi: Float32Array }, run: ResinRun, k: number) {
+export function layerImage(t: Tris, zr: { zlo: Float32Array; zhi: Float32Array }, run: ResinRun, k: number, mode: 'issues' | 'peel' = 'issues') {
   const g = run.grid, f = Math.max(1, Math.ceil(Math.max(g.nx, g.ny) / MAX_SIDE));
   const w = Math.ceil(g.nx / f), h = Math.ceil(g.ny / f);
   const rgba = new Uint8Array(w * h * 4);
@@ -70,6 +84,15 @@ export function layerImage(t: Tris, zr: { zlo: Float32Array; zhi: Float32Array }
   const C = sliceOne(t, zr, g, k);
   const parts = layerParts(C, g.nx);
   const sFlags = run.issues.solidFlags[k], hFlags = run.issues.holeFlags[k];
+  if (mode === 'peel') {
+    const R = run.loads.ratio[k];
+    for (let j = 0; j < g.ny; j++)
+      for (let q = C.start[j]; q < C.start[j + 1]; q++) {
+        const r = R?.[parts.sl.label[q]] ?? NaN;
+        paint(j, C.x0[q], C.x1[q], Number.isNaN(r) ? PEEL_COLORS.floating : r >= 1 ? PEEL_COLORS.critical : r >= AT_RISK ? PEEL_COLORS.warning : PEEL_COLORS.good, 235);
+      }
+    return { rgba, w, h, size: [w * f * g.pitch, h * f * g.pitch] as [number, number] };
+  }
   for (let j = 0; j < g.ny; j++) {
     for (let q = C.start[j]; q < C.start[j + 1]; q++)
       paint(j, C.x0[q], C.x1[q], sFlags?.[parts.sl.label[q]] ? LAYER_COLORS.island : LAYER_COLORS.solid, 235);

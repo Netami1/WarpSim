@@ -1,0 +1,276 @@
+// Peel force on every layer, and whether what holds each piece can take it.
+//
+// Each lift tears the fresh layer off the film. Every solid piece of the layer is pulled by the film's peel
+// stress over its area, plus the suction of any open cup it rings. For every lift, that pull is followed down
+// through what is already printed to the plate: where a piece stands on several below it the pull splits in
+// proportion to what each branch can hold on its way to the plate (limited by how much it touches), which is
+// how a rigid part shares its pull among its supports when they are all loaded to the same share of their
+// strength; where paths join the pulls add up, so a support carrying several pieces carries all of them. Every section passed is checked:
+// pull ÷ (area × the green resin's strength). Separately, each body's bottom layers must grip the plate
+// against its worst layer's total pull.
+//
+// To keep that fast, runs of layers where a piece simply continues (one piece on one piece: a support column,
+// a plain stretch of the part) are collapsed into one segment that remembers its narrowest layer.
+import type { Grid, LayerFacts } from './layerscan';
+import type { At, ResinIssues } from './issues';
+import { RELEASE } from './resins';
+import type { ResinSettings } from './types';
+
+/**
+ * Peel-stress scaling with how fast the plate lifts and how thick the resin is: faster lifts and thicker
+ * resin let the film pull harder before it lets go. Mild power law about a typical 60 mm/min lift; the
+ * exponent is an estimate until the calibration prints.
+ */
+const SPEED_REF = 60, RATE_EXPONENT = 0.25;
+/** Suction in an open cup as the plate lifts, MPa (≈ half an atmosphere; the cap is 0.1). An estimate to be fitted. */
+export const CUP_PRESSURE = 0.05;
+/** What the bottom layers hold on the plate, MPa. An estimate to be fitted. */
+export const PLATE_GRIP = 0.2;
+/** Load ratio bands, as in FDM mode: holding below 0.7, at risk to 1, failing above. */
+export const AT_RISK = 0.7;
+
+/** The film's effective peel stress for these settings, MPa. */
+export function peelStress(s: ResinSettings) {
+  const m = s.material;
+  const visc = (1 - m.viscosityPerC) ** (s.resinTemp - 25); // relative to 25 °C
+  return RELEASE[s.release].peelStress * (visc * Math.max(1, s.liftSpeed) / SPEED_REF) ** RATE_EXPONENT;
+}
+
+/** A place where the peel pulls harder than the section holding it can take. */
+export interface WeakSpot {
+  kind: 'weak';
+  start: number;
+  end: number;
+  /** the worst layer, its load ratio, the pull there (N) and what holds it (N) */
+  peak: number;
+  ratio: number;
+  force: number;
+  capacity: number;
+  /** where the load pulls, and the narrowest section holding it (its layer, area mm² and place) */
+  at: At;
+  /** sections at risk side by side under the same piece (e.g. its support tips) */
+  count: number;
+  neckLayer: number;
+  neckArea: number;
+  neckAt: At;
+}
+
+/** One body's grip on the plate against its worst layer. */
+export interface PlateGrip {
+  ratio: number;
+  /** worst layer and its total pull, N; the grip, N; the bottom area, mm² */
+  layer: number;
+  force: number;
+  capacity: number;
+  area: number;
+}
+
+export interface ResinLoads {
+  /** effective peel stress, MPa */
+  peelStress: number;
+  /** per layer, per solid component: load ratio (NaN for floating pieces) */
+  ratio: Float32Array[];
+  /** per layer: total peel pull (N) and the worst ratio */
+  force: Float64Array;
+  worstRatio: Float64Array;
+  weak: WeakSpot[];
+  /** worst first */
+  grip: PlateGrip[];
+  /** the worst section anywhere: its ratio, the lift (layer) that loads it hardest, the pull through it, its strength and place */
+  worst: { ratio: number; layer: number; force: number; capacity: number; at: At } | null;
+  /** how many segments the layers collapsed into (for the notes) */
+  segments: number;
+}
+
+class DSU {
+  par: Int32Array;
+  constructor(n: number) { this.par = Int32Array.from({ length: n }, (_, i) => i); }
+  find(a: number) { const p = this.par; while (p[a] !== a) { p[a] = p[p[a]]; a = p[a]; } return a; }
+  union(a: number, b: number) { const ra = this.find(a), rb = this.find(b); if (ra !== rb) this.par[Math.max(ra, rb)] = Math.min(ra, rb); }
+}
+
+export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: ResinSettings): ResinLoads {
+  const n = facts.length, px2 = g.pitch * g.pitch, sig = peelStress(s), S = s.material.strengthGreen;
+  const base = new Int32Array(n + 1);
+  for (let k = 0; k < n; k++) base[k + 1] = base[k] + facts[k].solid.n;
+  const N = base[n];
+  const layerOf = new Int32Array(N);
+  for (let k = 0; k < n; k++) layerOf.fill(k, base[k], base[k + 1]);
+  const area = (gc: number) => facts[layerOf[gc]].solid.area[gc - base[layerOf[gc]]] * px2;
+  const centre = (gc: number): At => {
+    const k = layerOf[gc], c = gc - base[k], f = facts[k].solid;
+    return [g.origin[0] + (f.sx[c] / f.area[c]) * g.pitch, g.origin[1] + (f.sy[c] / f.area[c]) * g.pitch, g.z0 + (k + 0.5) * g.layerHeight];
+  };
+  const floating = (gc: number) => issues.solidFlags[layerOf[gc]][gc - base[layerOf[gc]]] === 1;
+
+  // ---- pull on each piece of each layer
+  const pull: Float64Array[] = [];
+  for (let k = 0; k < n; k++) {
+    const f = facts[k], F = new Float64Array(f.solid.n);
+    for (let c = 0; c < f.solid.n; c++) F[c] = sig * f.solid.area[c] * px2;
+    for (let h = 0; h < f.hole.n; h++) {
+      const o = f.holeOwner[h];
+      if (o >= 0 && issues.holeFlags[k][h] & 1) F[o] += CUP_PRESSURE * f.hole.area[h] * px2;
+    }
+    pull.push(F);
+  }
+
+  // ---- segments: chains of one piece standing on one piece
+  const above = new Int32Array(N), belowN = new Int32Array(N), belowOne = new Int32Array(N).fill(-1);
+  for (let k = 1; k < n; k++) {
+    const L = facts[k].solidLinks;
+    for (let o = 0; o < L.length; o += 3) { const c = base[k] + L[o], b = base[k - 1] + L[o + 1]; above[b]++; belowN[c]++; belowOne[c] = b; }
+  }
+  const segOf = new Int32Array(N), chainPrev = new Int32Array(N).fill(-1);
+  const minA = new Float64Array(N), minAt = new Int32Array(N); // narrowest section from the segment's bottom up to here
+  const segBottom: number[] = [], segTop: number[] = [];
+  for (let gc = 0; gc < N; gc++) {
+    const b = belowOne[gc], a = area(gc);
+    if (belowN[gc] === 1 && above[b] === 1) {
+      const sg = segOf[b];
+      segOf[gc] = sg; chainPrev[gc] = b; segTop[sg] = gc;
+      if (a < minA[b]) { minA[gc] = a; minAt[gc] = gc; } else { minA[gc] = minA[b]; minAt[gc] = minAt[b]; }
+    } else {
+      segOf[gc] = segBottom.length; segBottom.push(gc); segTop.push(gc);
+      minA[gc] = a; minAt[gc] = gc;
+    }
+  }
+  const nSeg = segBottom.length;
+  // what each segment stands on: the segments below its bottom piece (always their top pieces), and how much it touches each
+  const tStart = new Int32Array(nSeg + 1), grounded = new Uint8Array(nSeg);
+  const tSeg: number[] = [], tW: number[] = [];
+  for (let sg = 0; sg < nSeg; sg++) {
+    tStart[sg] = tSeg.length;
+    const bot = segBottom[sg], k = layerOf[bot];
+    if (k === 0) { grounded[sg] = 1; continue; }
+    const L = facts[k].solidLinks, c = bot - base[k];
+    for (let o = 0; o < L.length; o += 3) if (L[o] === c) {
+      const t = segOf[base[k - 1] + L[o + 1]];
+      if (!grounded[t]) continue; // a branch that never reaches the plate holds nothing
+      tSeg.push(t); tW.push(Math.max(1, L[o + 2])); grounded[sg] = 1;
+    }
+  }
+  tStart[nSeg] = tSeg.length;
+  // what each segment can hold down to the plate: its narrowest layer, or what it stands on (each branch
+  // limited by its contact). Used to share a pull among branches; the check itself adds the shared pulls up.
+  const capDown = new Float64Array(nSeg), tWsum = new Float64Array(nSeg);
+  for (let sg = 0; sg < nSeg; sg++) {
+    const own = minA[segTop[sg]];
+    if (layerOf[segBottom[sg]] === 0) { capDown[sg] = own; continue; }
+    let sum = 0;
+    for (let q = tStart[sg]; q < tStart[sg + 1]; q++) { tW[q] = Math.min(capDown[tSeg[q]], tW[q] * px2); sum += tW[q]; }
+    tWsum[sg] = sum;
+    capDown[sg] = Math.min(own, sum);
+  }
+
+  // ---- every lift: follow the pull down
+  const ratio: Float32Array[] = [], force = new Float64Array(n), worstRatio = new Float64Array(n);
+  const load = new Float64Array(nSeg), segR = new Float64Array(nSeg), worstBelow = new Float64Array(nSeg);
+  const feeder = new Int32Array(nSeg), feedLoad = new Float64Array(nSeg), queued = new Int32Array(nSeg).fill(-1);
+  const buckets: number[][] = Array.from({ length: n }, () => []);
+  // per segment: its worst moment
+  const hitR = new Float64Array(nSeg), hitK = new Int32Array(nSeg).fill(-1), hitLoad = new Float64Array(nSeg), hitNeck = new Int32Array(nSeg), hitFeed = new Int32Array(nSeg);
+  const hitFirst = new Int32Array(nSeg).fill(-1), hitLast = new Int32Array(nSeg).fill(-1);
+  let worst: ResinLoads['worst'] = null;
+  const note = (sg: number, k: number, r: number, F: number, neck: number, feed: number) => {
+    if (r >= AT_RISK) { if (hitFirst[sg] < 0) hitFirst[sg] = k; hitLast[sg] = k; }
+    if (r > hitR[sg]) { hitR[sg] = r; hitK[sg] = k; hitLoad[sg] = F; hitNeck[sg] = neck; hitFeed[sg] = feed; }
+    if (!worst || r > worst.ratio) worst = { ratio: r, layer: k, force: F, capacity: S * area(neck), at: centre(neck) };
+  };
+  const push = (from: number, F: number, k: number) => {
+    const ws = tWsum[from];
+    for (let q = tStart[from]; q < tStart[from + 1]; q++) {
+      const t = tSeg[q], part = (F * tW[q]) / ws;
+      if (queued[t] !== k) { queued[t] = k; load[t] = 0; feedLoad[t] = 0; buckets[layerOf[segTop[t]]].push(t); }
+      load[t] += part;
+      if (part > feedLoad[t]) { feedLoad[t] = part; feeder[t] = from; }
+    }
+  };
+  for (let k = 0; k < n; k++) {
+    const f = facts[k], R = new Float32Array(f.solid.n).fill(NaN), entry = new Float64Array(f.solid.n);
+    for (let c = 0; c < f.solid.n; c++) {
+      const gc = base[k] + c, F = pull[k][c];
+      if (floating(gc) || !grounded[segOf[gc]]) continue;
+      force[k] += F;
+      const prev = chainPrev[gc], sg = segOf[gc];
+      if (prev >= 0) { // through this segment's layers below k
+        const r = F / (S * minA[prev]);
+        entry[c] = r;
+        note(sg, k, r, F, minAt[prev], sg);
+      }
+      if (k > 0) push(sg, F, k);
+    }
+    // down the layers: each segment reached passes its whole length, then splits onto what it stands on
+    const visited: number[] = [];
+    for (let L = k - 1; L >= 0; L--) {
+      const list = buckets[L];
+      for (const sg of list) {
+        visited.push(sg);
+        const top = segTop[sg], r = load[sg] / (S * minA[top]);
+        segR[sg] = r;
+        note(sg, k, r, load[sg], minAt[top], feeder[sg]);
+        if (layerOf[segBottom[sg]] > 0) push(sg, load[sg], k);
+      }
+      list.length = 0;
+    }
+    // each piece of this layer: the worst section its pull passes
+    for (let v = visited.length - 1; v >= 0; v--) {
+      const sg = visited[v];
+      let w = segR[sg];
+      for (let q = tStart[sg]; q < tStart[sg + 1]; q++) if (queued[tSeg[q]] === k && worstBelow[tSeg[q]] > w) w = worstBelow[tSeg[q]];
+      worstBelow[sg] = w;
+    }
+    for (let c = 0; c < f.solid.n; c++) {
+      const gc = base[k] + c, sg = segOf[gc];
+      if (floating(gc) || !grounded[sg]) continue;
+      let w = entry[c];
+      if (k > 0) for (let q = tStart[sg]; q < tStart[sg + 1]; q++) if (worstBelow[tSeg[q]] > w) w = worstBelow[tSeg[q]];
+      R[c] = w;
+      if (w > worstRatio[k]) worstRatio[k] = w;
+    }
+    ratio.push(R);
+  }
+
+  // ---- weak spots: segments at risk, side-by-side ones under the same piece grouped
+  const groups = new Map<number, WeakSpot>();
+  for (let sg = 0; sg < nSeg; sg++) {
+    if (hitR[sg] < AT_RISK) continue;
+    const key = hitFeed[sg], neck = hitNeck[sg];
+    let w = groups.get(key);
+    if (!w) {
+      groups.set(key, (w = { kind: 'weak', start: hitFirst[sg], end: hitLast[sg], peak: hitK[sg], ratio: 0, force: 0, capacity: 0, at: [0, 0, 0], count: 0, neckLayer: 0, neckArea: 0, neckAt: [0, 0, 0] }));
+    }
+    w.count++;
+    w.start = Math.min(w.start, hitFirst[sg]); w.end = Math.max(w.end, hitLast[sg]);
+    if (hitR[sg] > w.ratio) {
+      const fd = key === sg ? segTop[sg] : segBottom[key];
+      Object.assign(w, { peak: hitK[sg], ratio: hitR[sg], force: hitLoad[sg], capacity: S * area(neck), at: centre(fd), neckLayer: layerOf[neck], neckArea: area(neck), neckAt: centre(neck) });
+    }
+  }
+  const weak = [...groups.values()].sort((a, b) => b.ratio - a.ratio);
+
+  // ---- plate grip, per body (everything joined through the layers; a raft makes it one)
+  const body = new DSU(N);
+  for (let k = 1; k < n; k++) {
+    const L = facts[k].solidLinks;
+    for (let o = 0; o < L.length; o += 3) body.union(base[k] + L[o], base[k - 1] + L[o + 1]);
+  }
+  const bottom = new Map<number, number>();
+  if (n) for (let c = 0; c < facts[0].solid.n; c++) { const r = body.find(c); bottom.set(r, (bottom.get(r) ?? 0) + facts[0].solid.area[c] * px2); }
+  const gripOf = new Map<number, PlateGrip>();
+  for (let k = 0; k < n; k++) {
+    const sums = new Map<number, number>();
+    for (let c = 0; c < facts[k].solid.n; c++) {
+      const r = body.find(base[k] + c);
+      if (bottom.has(r)) sums.set(r, (sums.get(r) ?? 0) + pull[k][c]);
+    }
+    for (const [r, F] of sums) {
+      const A = bottom.get(r)!, cap = PLATE_GRIP * A;
+      const cur = gripOf.get(r);
+      if (!cur || F / cap > cur.ratio) gripOf.set(r, { ratio: F / cap, layer: k, force: F, capacity: cap, area: A });
+    }
+  }
+  const grip = [...gripOf.values()].sort((a, b) => b.ratio - a.ratio);
+
+  return { peelStress: sig, ratio, force, worstRatio, weak, grip, worst, segments: nSeg };
+}

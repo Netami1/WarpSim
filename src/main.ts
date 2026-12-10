@@ -22,7 +22,7 @@ import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
 import { scanInWorkers } from './resin/run';
 import { gridFor, zRanges, type Tris } from './resin/layerscan';
-import { layerImage, resinRun, LAYER_LEGEND, type ResinRun } from './resin/result';
+import { layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
 import { overhangReach } from './resin/issues';
 import { issueLayer, issueList, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
 import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
@@ -239,7 +239,9 @@ const VIEW_MODES: { id: ViewMode; label: string }[] = [
 const RESIN_VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: 'model', label: 'Model' },
   { id: 'layer', label: 'Layers' },
+  { id: 'peel', label: 'Peel load' },
 ];
+const isLayerView = () => viewer.mode === 'layer' || viewer.mode === 'peel';
 /** The Layer slider's readout: which layer, its height and its cured area. */
 function resinLayerLabel() {
   const r = st.resinRun!, k = st.resinLayer, g = r.grid;
@@ -254,7 +256,7 @@ function renderViewControls() {
   const snaps = r?.snapshots ?? [];
   host.innerHTML = `
     <label>View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? st.resinRun : r) && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
-    ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${st.resinRun.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
+    ${st.mode === 'resin' && st.resinRun && isLayerView() ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${st.resinRun.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
     ${r && ['onbed', 'after', 'bed', 'strain'].includes(viewer.mode) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && (viewer.mode === 'onbed' || viewer.mode === 'after') ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
@@ -559,7 +561,7 @@ async function simulateResin() {
     const facts = await scanInWorkers(mesh, g, reach / pitch, (f) => showProgress('Checking each layer', f), resinAbort.signal);
     if (mesh !== st.mesh) return;
     st.resinRun = resinRun(facts, g, s, reach);
-    const first = issueList(st.resinRun.issues)[0];
+    const first = issueList(st.resinRun)[0];
     st.resinLayer = first ? issueLayer(first) : st.resinRun.peakLayer;
     lastRun.resin = key;
     st.stale = false;
@@ -576,15 +578,19 @@ async function simulateResin() {
 /** Draws the chosen layer, coloured by issue, over the part in the Layers view (nothing in the other views). */
 function showResinLayer() {
   const r = st.resinRun;
-  if (!r || !st.mesh || viewer.mode !== 'layer') { viewer.setLayerOverlay(null); viewer.setMarkers([]); viewer.refresh(); return; }
+  if (!r || !st.mesh || !isLayerView()) { viewer.setLayerOverlay(null); viewer.setMarkers([]); viewer.refresh(); return; }
+  const peel = viewer.mode === 'peel';
   const g = r.grid, k = Math.max(0, Math.min(g.nLayers - 1, st.resinLayer));
   const { t, zr } = trisOf(st.mesh);
-  const img = layerImage(t, zr, r, k);
+  const img = layerImage(t, zr, r, k, peel ? 'peel' : 'issues');
   viewer.setLayerOverlay({ rgba: img.rgba, w: img.w, h: img.h, origin: g.origin, size: img.size, z: g.z0 + (k + 1) * g.layerHeight });
-  const marks = issueList(r.issues).filter((i) => issueSpans(i, k)).map((i) => ({ at: i.at, color: ISSUE_COLORS[i.kind] }));
+  // Peel load: the narrowest sections of the weak spots on this layer; Layers: every issue on it
+  const marks = peel
+    ? r.loads.weak.filter((w) => issueSpans(w, k)).map((w) => ({ at: w.neckAt, color: ISSUE_COLORS.weak }))
+    : issueList(r).filter((i) => issueSpans(i, k)).map((i) => ({ at: i.at, color: ISSUE_COLORS[i.kind] }));
   viewer.setMarkers(marks, Math.max(0.4, Math.max(g.nx, g.ny) * g.pitch / 120));
   viewer.refresh();
-  renderLegend(LAYER_LEGEND);
+  renderLegend(peel ? PEEL_LEGEND : LAYER_LEGEND);
 }
 let layerFrame = 0;
 /** showResinLayer at most once a frame, for the slider. */
@@ -1499,12 +1505,12 @@ function renderTabs() {
       return;
     }
     if (st.resinTab === 'summary') { body.innerHTML = resinSummaryHtml(rr); return; }
-    const list = issueList(rr.issues);
+    const list = issueList(rr);
     body.innerHTML = resinIssuesHtml(rr, list);
     body.querySelectorAll<HTMLElement>('tr[data-issue]').forEach((tr) => {
       tr.onclick = () => {
         st.resinLayer = issueLayer(list[+tr.dataset.issue!]);
-        viewer.mode = 'layer';
+        viewer.mode = list[+tr.dataset.issue!].kind === 'weak' ? 'peel' : 'layer';
         showResinLayer(); renderViewControls();
       };
     });
