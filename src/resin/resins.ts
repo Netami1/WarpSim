@@ -11,11 +11,19 @@ import type { ReleaseKind, ResinMaterial } from './types';
  * One run, one tip size: plate B's tip ladder tests other sizes.
  */
 const GREEN_RUN1 = 0.7;
+/**
+ * A fresh layer's own bending strength, for how far it may hang unsupported: the datasheet-style estimate for green
+ * standard resin, which run 1's tip contacts say nothing about. At this strength the reach is set by how far the
+ * strip sags (stiffness), about 0.87 mm on 50 µm layers on the pulsing tank, rather than by breaking; that agrees
+ * with Blueprint's supports on the Turbolaser, which leave no one-layer ledge WarpSim then finds past the reach.
+ * Plate B's ledges (0.5–4 mm) measure it.
+ */
+const LAYER_STRENGTH = 25;
 export const RESINS: ResinMaterial[] = [
   {
     id: 'standard', name: 'Standard resin (generic)',
     shrinkPrint: 0.07, shrinkPostCure: 0.02,
-    eGreen: 1200, eCured: 2500, strengthGreen: GREEN_RUN1,
+    eGreen: 1200, eCured: 2500, strengthGreen: GREEN_RUN1, strengthLayer: LAYER_STRENGTH,
     penetrationDepth: 0.12, criticalDose: 4,
     viscosity25: 250, viscosityPerC: 0.03, density: 1.12,
     note: 'Estimates from typical datasheets for standard acrylate resins, except the green strength, taken from the one measured resin (Sunlu ABS-Like on the Reflex RS). Cure: 2.5 s at 4 mW/cm² cures about two layers of 0.05 mm.',
@@ -23,7 +31,7 @@ export const RESINS: ResinMaterial[] = [
   {
     id: 'sunlu-abs-like', name: 'Sunlu ABS-Like',
     shrinkPrint: 0.06, shrinkPostCure: 0.02,
-    eGreen: 1100, eCured: 2200, strengthGreen: GREEN_RUN1,
+    eGreen: 1100, eCured: 2200, strengthGreen: GREEN_RUN1, strengthLayer: LAYER_STRENGTH,
     // Ec chosen so the Reflex RS profile (1.7 mW/cm² × 1.9 s) cures 2.5 layers of 0.05 mm with this Dp:
     // a working profile is taken to bond with some margin. Only meaningful on the same printer's light reading.
     penetrationDepth: 0.12, criticalDose: 1.14,

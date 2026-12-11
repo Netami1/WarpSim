@@ -543,12 +543,13 @@ export function overhangSpans(C: Runs, lc: Int32Array, B: Runs, reach: number, n
 }
 
 /**
- * Downward faces flatter than this (degrees from horizontal) need supports, as resin printing guides advise
- * (40–45°): each layer reaches only a little past the last, but the shelf they build is a thin cantilever that
- * sags and peels away. The per-layer reach alone never sees it, so each layer's downward face is also compared
+ * Downward faces flatter than this (degrees from horizontal) need supports. Resin printing guides advise 30–45°;
+ * at 35°, Blueprint's supports on the Turbolaser (which are taken to be enough) leave three faces flagged, against
+ * twelve at 40° and none at 20°. An estimate until a slope ladder is printed. Each layer reaches only a little
+ * past the last, but the shelf they build is a thin cantilever that sags and peels away. The per-layer reach alone never sees it, so each layer's downward face is also compared
  * with the layer SLOPE_WINDOW_MM below: on a face at this angle it lies window ÷ tan(angle) away.
  */
-export const SLOPE_DEG = 40;
+export const SLOPE_DEG = 35;
 export const SLOPE_WINDOW_MM = 1;
 /** Layers between a face and the layer its slope is judged against (0: the grid is too coarse to tell). */
 export const slopeWindow = (g: { layerHeight: number }) => Math.max(2, Math.round(SLOPE_WINDOW_MM / g.layerHeight));

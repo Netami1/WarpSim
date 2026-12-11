@@ -68,4 +68,4 @@ Cups, from the force curve: the peel peak over each tube's layers and over the g
 
 | Run | Ledge 0.2 | 0.3 | 0.45 | 0.6 | 0.8 | 1 | 1.5 | 2 mm | Notes |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 | | | | | | | | | printed length; predicted clean to about 0.27 mm |
+| 1 | | | | | | | | | printed length; predicted clean to about 0.27 mm (reach from the tip strength), then to about 0.87 mm (layer strength, 2026-12-10) |

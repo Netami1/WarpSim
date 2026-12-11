@@ -33,6 +33,11 @@ export interface ResinMaterial {
   eCured: number;
   /** tensile strength green, MPa: what a support tip's or thin neck's cured section holds while printing */
   strengthGreen: number;
+  /**
+   * bending strength of a fresh layer's own body, MPa: what an overhanging strip holds (see overhangReach). Not a
+   * tip's contact, which tears at stress concentrations well below it; defaults to strengthGreen when absent.
+   */
+  strengthLayer?: number;
   /** light penetration depth, mm, and the critical dose to start curing, mJ/cm² */
   penetrationDepth: number;
   criticalDose: number;

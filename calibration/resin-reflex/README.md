@@ -76,6 +76,12 @@ green strength 25 MPa, suction 0.05 MPa.
 at tip contacts), and its overhang reach is 0.27 mm.** With those, plate A's tilted curl plates hold (37% at
 worst) and run 1's flat ones fail (107%).
 
+**Since 2026-12-10 the overhang reach uses a fresh layer's own bending strength (25 MPa, an estimate), not the tip
+contacts' 0.7 MPa, and is 0.87 mm, set by how far the strip sags; faces count as overhangs below 35° (was 40°).**
+Both from Blueprint's supports on the Turbolaser, taken to be enough: at 0.27 mm and 40° WarpSim flagged 18
+overhangs on it and auto-fix added 254 supports for them; now 3 overhangs and 11 supports. The ledge wall
+measures the reach: WarpSim now says the ledges print clean to about 0.87 mm (0.8 mm yes, 1 mm no).
+
 **Tip ladder**: the load ratio of each pad on its tip (above 1 it tears off), and in brackets the green strength
 (MPa) it needs. Each column needs the same in every row, so in each row the first pad to tear off brackets the
 strength of that tip size; if the rows tear off at different columns, strength depends on the tip's size.
