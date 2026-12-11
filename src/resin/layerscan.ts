@@ -170,12 +170,19 @@ function rowsToRuns(rows: RowCross, g: Grid): Runs {
   return { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) };
 }
 
+/** 0, 1, … n − 1 (a plain loop: Int32Array.from with a map function is many times slower). */
+export function iota(n: number) {
+  const a = new Int32Array(n);
+  for (let i = 0; i < n; i++) a[i] = i;
+  return a;
+}
+
 /** Triangle indices 0 … n − 1 ordered by zlo (a radix sort on the float bits; equal values in any order). */
 function orderByZ(zlo: Float32Array): Int32Array {
   const n = zlo.length, bits = new Uint32Array(zlo.buffer, zlo.byteOffset, n), key = new Uint32Array(n);
   // float bits made to sort as unsigned integers: negatives flipped whole, positives with the sign bit set
   for (let i = 0; i < n; i++) { const v = bits[i]; key[i] = v & 0x80000000 ? ~v >>> 0 : (v | 0x80000000) >>> 0; }
-  let src = Int32Array.from({ length: n }, (_, i) => i), dst = new Int32Array(n);
+  let src = iota(n), dst = new Int32Array(n);
   const cnt = new Int32Array(65537);
   for (const shift of [0, 16]) {
     cnt.fill(0);
@@ -372,7 +379,7 @@ function find(par: Int32Array, a: number) {
  */
 export function labelRuns(r: Runs, gap: 0 | 1) {
   const n = r.x0.length, ny = r.start.length - 1;
-  const par = Int32Array.from({ length: n }, (_, i) => i);
+  const par = iota(n);
   for (let j = 0; j + 1 < ny; j++) {
     let a = r.start[j], b = r.start[j + 1];
     const aEnd = r.start[j + 1], bEnd = r.start[j + 2];

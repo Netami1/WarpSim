@@ -9,7 +9,7 @@
 //   the open vat: closed toward the plate, open toward the film;
 // - an enclosed void that is still sealed when the print ends is a resin trap.
 import { strutThickness } from './cure';
-import type { Grid, LayerFacts } from './layerscan';
+import { iota, type Grid, type LayerFacts } from './layerscan';
 import { RELEASE } from './resins';
 import type { ResinSettings } from './types';
 
@@ -165,7 +165,7 @@ function enclosedOnPlate(f: LayerFacts, h: number) {
 
 class DSU {
   par: Int32Array;
-  constructor(n: number) { this.par = Int32Array.from({ length: n }, (_, i) => i); }
+  constructor(n: number) { this.par = iota(n); }
   find(a: number) { const p = this.par; while (p[a] !== a) { p[a] = p[p[a]]; a = p[a]; } return a; }
   union(a: number, b: number) { const ra = this.find(a), rb = this.find(b); if (ra !== rb) this.par[Math.max(ra, rb)] = Math.min(ra, rb); }
 }
