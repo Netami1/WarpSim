@@ -705,7 +705,8 @@ function showResinPaint(r: ResinRun) {
   // the slider cuts the part away above its layer (the top layer: the whole part)
   viewer.setClipZ(k0 >= g.nLayers - 1 ? null : g.z0 + (k0 + 1) * g.layerHeight);
   const k = `${paintIds.get(mesh) ?? (paintIds.set(mesh, ++paintSeq), paintSeq)}|${+st.allIssues}`;
-  const marks = issueList(r, st.allIssues).flatMap((i) => (i.kind === 'weak' ? [{ at: i.neckAt, color: ISSUE_COLORS.weak }] : []));
+  // weak spots up to the layer shown: the dots draw through the part, so the cut does not hide them
+  const marks = issueList(r, st.allIssues).flatMap((i) => (i.kind === 'weak' && i.neckLayer <= k0 ? [{ at: i.neckAt, color: ISSUE_COLORS.weak }] : []));
   viewer.setMarkers(marks, Math.max(0.4, Math.max(r.grid.nx, r.grid.ny) * r.grid.pitch / 120));
   const items = [...PAINT_LEGEND.items, { color: ISSUE_COLORS.weak, label: 'Weak spot (dot): a support tip or neck the peel may break' },
     ...(fixShown() ? FIX_LAYER_LEGEND.items.slice(-2) : [])];
