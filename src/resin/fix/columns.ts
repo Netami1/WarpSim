@@ -39,45 +39,74 @@ export function packQueries(list: { x: number; y: number; r: number; k: number; 
 export function probeColumns(at: (k: number) => Runs, g: Grid, k0: number, k1: number, q: Float64Array): ColumnHits {
   const n = q.length / QSTRIDE, p = g.pitch;
   const solidBelow = new Int32Array(n).fill(-1), emptyBelow = new Int32Array(n).fill(-1), emptyAbove = new Int32Array(n).fill(g.nLayers);
-  // the pixels a query tests: its own first, then every pixel centre within r (made when it starts, dropped when
-  // it is done: many short queries are live only for a few layers each)
-  const pts: (Int32Array | null)[] = new Array(n).fill(null);
-  const pixelsOf = (i: number) => {
-    const x = q[QSTRIDE * i], y = q[QSTRIDE * i + 1], r = q[QSTRIDE * i + 2];
-    const ic = Math.floor((x - g.origin[0]) / p), jc = Math.floor((y - g.origin[1]) / p), a: number[] = [ic, jc];
-    if (r > 0) {
-      const m = Math.ceil(r / p) + 1;
-      for (let dj = -m; dj <= m; dj++)
-        for (let di = -m; di <= m; di++) {
-          if (!di && !dj) continue;
-          const cx = g.origin[0] + (ic + di + 0.5) * p - x, cy = g.origin[1] + (jc + dj + 0.5) * p - y;
-          if (cx * cx + cy * cy <= r * r) a.push(ic + di, jc + dj);
-        }
+  // each query's own pixel, and the pixels it tests for solid below: its own, then every pixel centre within r, as
+  // row intervals (j, i0, i1), made the first time it looks below k and dropped when it is done (many short
+  // queries are live only for a few layers each; above k only the query's own pixel matters)
+  const ic = new Int32Array(n), jc = new Int32Array(n);
+  for (let i = 0; i < n; i++) { ic[i] = Math.floor((q[QSTRIDE * i] - g.origin[0]) / p); jc[i] = Math.floor((q[QSTRIDE * i + 1] - g.origin[1]) / p); }
+  const rows: (Int32Array | null)[] = new Array(n).fill(null);
+  const rowsOf = (i: number) => {
+    const x = q[QSTRIDE * i], y = q[QSTRIDE * i + 1], r = q[QSTRIDE * i + 2], a: number[] = [];
+    if (!(r > 0)) return Int32Array.of(jc[i], ic[i], ic[i]);
+    const m = Math.ceil(r / p) + 1;
+    for (let dj = -m; dj <= m; dj++) {
+      // the pixel centres within r on this row: an interval round x, its ends found from the circle and then
+      // settled by the same test pixel by pixel
+      const cy = g.origin[1] + (jc[i] + dj + 0.5) * p - y;
+      const inside = (di: number) => { const cx = g.origin[0] + (ic[i] + di + 0.5) * p - x; return cx * cx + cy * cy <= r * r; };
+      let lo = 1, hi = 0;
+      const w2 = r * r - cy * cy;
+      if (w2 >= 0) {
+        const w = Math.sqrt(w2);
+        lo = Math.max(-m, Math.ceil((x - w - g.origin[0]) / p - 0.5) - ic[i]); hi = Math.min(m, Math.floor((x + w - g.origin[0]) / p - 0.5) - ic[i]);
+        while (lo > -m && inside(lo - 1)) lo--;
+        while (lo <= hi && !inside(lo)) lo++;
+        while (hi < m && inside(hi + 1)) hi++;
+        while (hi >= lo && !inside(hi)) hi--;
+      }
+      // the query's own pixel always counts
+      if (!dj) {
+        if (hi < lo) { lo = 0; hi = 0; } else if (lo - 1 > 0 || hi + 1 < 0) a.push(jc[i], ic[i], ic[i]); else { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+      }
+      if (hi >= lo) a.push(jc[i] + dj, ic[i] + lo, ic[i] + hi);
     }
     return Int32Array.from(a);
   };
-  // queries join the live list at their lowest layer, and leave it once nothing above can change their answer
-  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => q[QSTRIDE * a + 4] - q[QSTRIDE * b + 4]);
-  let next = 0, live: number[] = [];
-  const last = Math.min(k1, g.nLayers);
+  // queries join the live list at their lowest layer (bucketed by it), and leave it once nothing above can change
+  // their answer
+  const last = Math.min(k1, g.nLayers), nb = Math.max(0, last - k0), bStart = new Int32Array(nb + 1), joinAt = new Int32Array(n);
+  for (let i = 0; i < n; i++) { const b = Math.max(0, Math.ceil(q[QSTRIDE * i + 4]) - k0); joinAt[i] = b; if (b < nb) bStart[b + 1]++; }
+  for (let b = 0; b < nb; b++) bStart[b + 1] += bStart[b];
+  const order = new Int32Array(bStart[nb]), fill = bStart.slice(0, nb);
+  for (let i = 0; i < n; i++) if (joinAt[i] < nb) order[fill[joinAt[i]]++] = i;
+  let live: number[] = [];
   for (let k = k0; k < last; k++) {
-    while (next < n && q[QSTRIDE * order[next] + 4] <= k) live.push(order[next++]);
-    if (!live.length) { if (next >= n) break; continue; }
+    for (let o = bStart[k - k0]; o < bStart[k - k0 + 1]; o++) live.push(order[o]);
+    if (!live.length) { if (bStart[k - k0 + 1] >= order.length) break; continue; }
     const R = at(k), keep: number[] = [];
     for (const i of live) {
-      const kq = q[QSTRIDE * i + 3], P = (pts[i] ??= pixelsOf(i));
+      const kq = q[QSTRIDE * i + 3];
       if (k < kq) {
-        if (!solidAt(R, P[0], P[1])) emptyBelow[i] = k;
+        if (!solidAt(R, ic[i], jc[i])) emptyBelow[i] = k;
+        const P = (rows[i] ??= rowsOf(i));
         let hit = false;
-        for (let s = 0; s < P.length && !hit; s += 2) hit = solidAt(R, P[s], P[s + 1]);
+        for (let s = 0; s < P.length && !hit; s += 3) hit = solidIn(R, P[s], P[s + 1], P[s + 2]);
         if (hit) solidBelow[i] = k;
-      } else if (k > kq && emptyAbove[i] === g.nLayers && !solidAt(R, P[0], P[1])) emptyAbove[i] = k;
-      if (k > kq && emptyAbove[i] !== g.nLayers) pts[i] = null;
+      } else if (k > kq && emptyAbove[i] === g.nLayers && !solidAt(R, ic[i], jc[i])) emptyAbove[i] = k;
+      if (k > kq && emptyAbove[i] !== g.nLayers) rows[i] = null;
       else keep.push(i);
     }
     live = keep;
   }
   return { solidBelow, emptyBelow, emptyAbove };
+}
+
+/** Is any pixel of row j from i0 to i1 cured in R? */
+function solidIn(R: Runs, j: number, i0: number, i1: number) {
+  if (j < 0 || j >= R.start.length - 1) return false;
+  let lo = R.start[j], hi = R.start[j + 1];
+  while (lo < hi) { const m = (lo + hi) >> 1; if (R.x1[m] < i0) lo = m + 1; else hi = m; }
+  return lo < R.start[j + 1] && R.x0[lo] <= i1;
 }
 
 /** Merges the hits of separate layer ranges. */
