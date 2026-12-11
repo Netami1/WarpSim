@@ -67,6 +67,14 @@ const storeFacts = (facts: LayerFacts[]) => (r: ScanReply) => {
 /** What the layers are made from: a mesh (plate mm) or a sliced file (its own coordinates, as `g` is). */
 export type LayerInput = { mesh: MeshData; zr?: { zlo: Float32Array; zhi: Float32Array } } | { file: SlicedFile };
 
+/** Each mesh's triangle z ranges (and the height index made on them), kept while the mesh lives. */
+const zrs = new WeakMap<MeshData, { zlo: Float32Array; zhi: Float32Array }>();
+function zrOf(mesh: MeshData) {
+  let zr = zrs.get(mesh);
+  if (!zr) zrs.set(mesh, (zr = zRanges({ P: mesh.positions, I: mesh.indices })));
+  return zr;
+}
+
 /** What a worker needs for layers `first` … k1 − 1, and the buffers to hand over. */
 function fromFor(input: LayerInput, g: Grid, first: number, k1: number, fix: FixGeom | null | undefined): [LayerFrom, ArrayBuffer[]] {
   const f = geomEmpty(fix) ? undefined : geomFor(fix!, g, first, k1);
@@ -74,7 +82,7 @@ function fromFor(input: LayerInput, g: Grid, first: number, k1: number, fix: Fix
     const src = fileLayers(input.file, first, k1);
     return [{ src, fix: f }, src.blobs.map((b) => b.buffer as ArrayBuffer)];
   }
-  input.zr ??= zRanges({ P: input.mesh.positions, I: input.mesh.indices });
+  input.zr ??= zrOf(input.mesh);
   const soup = soupFor(input.mesh, input.zr, g, first, k1);
   return [{ soup, fix: f }, [soup.buffer]];
 }

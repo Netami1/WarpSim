@@ -292,7 +292,7 @@ type ZRanges = { zlo: Float32Array; zhi: Float32Array };
  * The triangles by height, made once per z ranges: the z range split into even buckets, each listing (in index
  * order) the triangles that reach into it. A plane, or a band of heights, only looks at the triangles of its buckets.
  */
-interface ZIndex { zmin: number; dz: number; nb: number; start: Int32Array; tris: Int32Array }
+interface ZIndex { zmin: number; dz: number; nb: number; start: Int32Array; tris: Int32Array; first: Uint16Array }
 const zIndexes = new WeakMap<ZRanges, ZIndex>();
 function zIndexOf(z: ZRanges): ZIndex {
   let ix = zIndexes.get(z);
@@ -305,24 +305,28 @@ function zIndexOf(z: ZRanges): ZIndex {
   const start = new Int32Array(nb + 1);
   for (let i = 0; i < n; i++) if (z.zlo[i] <= z.zhi[i]) for (let b = bucket(z.zlo[i]), b1 = bucket(z.zhi[i]); b <= b1; b++) start[b + 1]++;
   for (let b = 0; b < nb; b++) start[b + 1] += start[b];
-  const tris = new Int32Array(start[nb]), at = start.slice(0, nb);
-  for (let i = 0; i < n; i++) if (z.zlo[i] <= z.zhi[i]) for (let b = bucket(z.zlo[i]), b1 = bucket(z.zhi[i]); b <= b1; b++) tris[at[b]++] = i;
-  zIndexes.set(z, (ix = { zmin, dz, nb, start, tris }));
+  const tris = new Int32Array(start[nb]), at = start.slice(0, nb), first = new Uint16Array(n);
+  for (let i = 0; i < n; i++) if (z.zlo[i] <= z.zhi[i]) { first[i] = bucket(z.zlo[i]); for (let b = first[i], b1 = bucket(z.zhi[i]); b <= b1; b++) tris[at[b]++] = i; }
+  zIndexes.set(z, (ix = { zmin, dz, nb, start, tris, first }));
   return ix;
 }
 const zBucket = (ix: ZIndex, v: number) => Math.min(ix.nb - 1, Math.max(0, Math.floor((v - ix.zmin) / ix.dz)));
 
-/** The triangles (in index order) whose z range meets [lo, hi]: zhi ≥ lo and zlo ≤ hi. */
+/**
+ * The triangles whose z range meets [lo, hi] (zhi ≥ lo and zlo ≤ hi), bucket by bucket: in index order within each
+ * of the band's buckets, not overall (a sweep sorts them by height anyway).
+ */
 export function trisInZ(z: ZRanges, lo: number, hi: number): Int32Array {
-  const ix = zIndexOf(z), b0 = zBucket(ix, lo), b1 = zBucket(ix, hi), out: number[] = [];
+  const ix = zIndexOf(z), b0 = zBucket(ix, lo), b1 = zBucket(ix, hi), out = new Int32Array(ix.start[b1 + 1] - ix.start[b0]);
+  let m = 0;
   // each triangle once: from the first of the band's buckets it reaches into
   for (let b = b0; b <= b1; b++)
     for (let o = ix.start[b]; o < ix.start[b + 1]; o++) {
       const t = ix.tris[o];
-      if (b > b0 && zBucket(ix, z.zlo[t]) < b) continue;
-      if (z.zhi[t] >= lo && z.zlo[t] <= hi) out.push(t);
+      if (b > b0 && ix.first[t] < b) continue;
+      if (z.zhi[t] >= lo && z.zlo[t] <= hi) out[m++] = t;
     }
-  return Int32Array.from(out).sort();
+  return out.subarray(0, m);
 }
 
 /** Slices one layer, testing only the triangles that reach its height: for showing a single layer. */
