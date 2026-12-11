@@ -767,6 +767,10 @@ export interface LayerFacts {
    */
   fuseLinks?: Int32Array;
   fsy: Float64Array;
+  /** the overhang pixels (past the reach, or on a face too flat) as (row, x0, x1, component) quads, kept for drawing them; not on layer 0 */
+  need?: Int32Array;
+  /** the downward-face pixels over a gap that fills in, as (row, x0, x1) triples, kept for drawing them; not on layer 0 */
+  fused?: Int32Array;
 }
 
 /** A layer's solid and empty components: holes numbered from 0, the outside as -1. */
@@ -799,7 +803,7 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
   const solid = compStats(C, sl.label, sl.count);
   const hole = compStats(E, hl, nHoles);
   const unsup = new Float64Array(sl.count), usx = new Float64Array(sl.count), usy = new Float64Array(sl.count);
-  let solidLinks: Int32Array = new Int32Array(0), holeLinks: Int32Array = new Int32Array(0);
+  let solidLinks: Int32Array = new Int32Array(0), holeLinks: Int32Array = new Int32Array(0), need: Int32Array | undefined, fused: Int32Array | undefined;
   if (below) {
     solidLinks = touchPairs(C, sl.label, below.runs, below.parts.sl.label);
     holeLinks = overlapPairs(E, hl, below.parts.E, below.parts.hl);
@@ -808,6 +812,9 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
       const len = u.x1[s] - u.x0[s] + 1, c = u.comp[s];
       unsup[c] += len; usx[c] += ((u.x0[s] + u.x1[s] + 1) / 2) * len; usy[c] += (u.row[s] + 0.5) * len;
     }
+    need = new Int32Array(4 * u.row.length);
+    for (let s = 0; s < u.row.length; s++) { need[4 * s] = u.row[s]; need[4 * s + 1] = u.x0[s]; need[4 * s + 2] = u.x1[s]; need[4 * s + 3] = u.comp[s]; }
+    fused = new Int32Array(0);
   }
   // each hole's surrounding solid: the cured span just left of the hole's first span (the complement starts
   // a span right after a cured one)
@@ -836,6 +843,9 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
     // the downward face over a gap that fills in (`fresh`, when the caller has it already)
     const Y = fresh ?? runsOp(runsOp(C, below.runs, 'sub'), under, 'and');
     const F = awayFrom(Y, below.runs, margin), fl = labelsIn(F);
+    fused = new Int32Array(3 * F.x0.length);
+    for (let j = 0, o = 0; j < C.start.length - 1; j++)
+      for (let e = F.start[j]; e < F.start[j + 1]; e++) { fused[o++] = j; fused[o++] = F.x0[e]; fused[o++] = F.x1[e]; }
     for (let j = 0; j < C.start.length - 1; j++)
       for (let e = F.start[j]; e < F.start[j + 1]; e++) {
         const c = fl[e], len = F.x1[e] - F.x0[e] + 1;
@@ -858,7 +868,7 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
       fuseLinks = Int32Array.from(out);
     }
   }
-  const facts: LayerFacts = { px: runPixels(C), solid, unsup, usx, usy, solidLinks, hole, holeOwner, holeLinks, fuse, fsx, fsy, fuseLinks };
+  const facts: LayerFacts = { px: runPixels(C), solid, unsup, usx, usy, solidLinks, hole, holeOwner, holeLinks, fuse, fsx, fsy, fuseLinks, need, fused };
   return { facts, parts };
 }
 
@@ -870,7 +880,8 @@ export function fuseSpans(C: Runs, below: Runs, under: Runs, margin: number) {
 
 /** The typed arrays inside a LayerFacts, for transferring it between threads. */
 export function factBuffers(f: LayerFacts): ArrayBuffer[] {
-  return [f.solid.area, f.solid.sx, f.solid.sy, f.solid.box, f.unsup, f.usx, f.usy, f.solidLinks, f.hole.area, f.hole.sx, f.hole.sy, f.hole.box, f.holeOwner, f.holeLinks, f.fuse, f.fsx, f.fsy, ...(f.fuseLinks ? [f.fuseLinks] : [])]
+  return [f.solid.area, f.solid.sx, f.solid.sy, f.solid.box, f.unsup, f.usx, f.usy, f.solidLinks, f.hole.area, f.hole.sx, f.hole.sy, f.hole.box, f.holeOwner, f.holeLinks, f.fuse, f.fsx, f.fsy,
+    ...(f.fuseLinks ? [f.fuseLinks] : []), ...(f.need ? [f.need] : []), ...(f.fused ? [f.fused] : [])]
     .map((a) => a.buffer as ArrayBuffer);
 }
 

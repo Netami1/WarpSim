@@ -63,6 +63,9 @@ export function layerTime(s: ResinSettings, k: number) {
   return s.waitBefore + layerExposure(s, k) + travel;
 }
 
+/** The layer facts each run was made from (their overhang and gap pixels are drawn as they are, not found again). */
+const factsOfRun = new WeakMap<ResinRun, LayerFacts[]>();
+
 export function resinRun(facts: LayerFacts[], g: Grid, s: ResinSettings, reach: number, gapLayers: Uint8Array): ResinRun {
   const issues = findIssues(facts, g);
   const loads = findLoads(facts, issues, g, s);
@@ -72,7 +75,9 @@ export function resinRun(facts: LayerFacts[], g: Grid, s: ResinSettings, reach: 
     if (area[k] > area[peakLayer]) peakLayer = k;
     printTime += layerTime(s, k);
   }
-  return { grid: g, issues, loads, reach, peakLayer, printTime, cure: cureReport(s, g.nLayers), gapLayers, gaps: findGaps(facts, g, gapLayers), jumps: findJumps(facts, g) };
+  const run: ResinRun = { grid: g, issues, loads, reach, peakLayer, printTime, cure: cureReport(s, g.nLayers), gapLayers, gaps: findGaps(facts, g, gapLayers), jumps: findJumps(facts, g) };
+  factsOfRun.set(run, facts);
+  return run;
 }
 
 export const LAYER_COLORS = {
@@ -140,6 +145,14 @@ export function layerClassSpans(at: (k: number) => Runs, C: Runs, run: ResinRun,
     }
   }
   if (k === 0) return;
+  // the overhang and gap pixels as the scan found them, when it kept them
+  const f = factsOfRun.get(run)?.[k];
+  if (f?.need && f.fused) {
+    const u = f.need;
+    if (want.overhang) for (let s = 0; s < u.length; s += 4) if (!sFlags?.[u[s + 3]] && !qs?.[u[s + 3]]) emit(PX.overhang, u[s], u[s + 1], u[s + 2]);
+    if (want.gap) for (let s = 0; s < f.fused.length; s += 3) emit(PX.gap, f.fused[s], f.fused[s + 1], f.fused[s + 2]);
+    return;
+  }
   const B = at(k - 1);
   if (want.overhang) {
     const win = slopeWindow(g), far = k - win >= 0 ? { runs: at(k - win), reach: slopeReach(g) } : null;

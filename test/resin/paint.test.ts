@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { gapLayers } from '../../src/resin/cure';
 import { overhangReach } from '../../src/resin/issues';
-import { gridFor, LayerSweep, scanLayers } from '../../src/resin/layerscan';
+import { gridFor, LayerSweep, scanLayers, sliceOne, zRanges } from '../../src/resin/layerscan';
 import { PAINT, paintMesh } from '../../src/resin/paint';
 import { findResinPrinter } from '../../src/resin/printers';
-import { resinRun } from '../../src/resin/result';
+import { layerClassSpans, resinRun } from '../../src/resin/result';
 import { defaultResinSettings } from '../../src/resin/settings';
 import { boxes } from './shapes';
 
@@ -44,4 +44,24 @@ describe('issues painted on the part', () => {
     expect(lo[2]).toBeCloseTo(1, 0);
     expect(hi[2]).toBeGreaterThan(4);
   });
+});
+
+describe('the overhang and gap pixels kept from the scan', () => {
+  it('draws each layer as finding them again does', () => {
+    // a shelf, a slab over a gap short enough to fill in, a stair that steps out a little each layer, a floating cube
+    const m = boxes([[9, 9, 0, 11, 11, 5], [4, 9, 5, 16, 11, 6], [20, 0, 0, 30, 10, 1], [20, 0, 1.15, 30, 10, 2],
+      ...Array.from({ length: 12 }, (_, i) => [34, 0, 0.2 * i, 36 + 0.15 * i, 4, 0.2 * i + 0.2] as [number, number, number, number, number, number]), [40, 9, 3, 42, 11, 5]]);
+    const s = { ...defaultResinSettings(findResinPrinter('heygears-reflex-rs')!), pitch: 0.1 }, reach = overhangReach(s);
+    const t = { P: m.positions, I: m.indices }, g = gridFor(t, 0.1, s.layerHeight), gaps = gapLayers(s, g.nLayers), sw = new LayerSweep(t, g);
+    const run = resinRun(scanLayers((k) => sw.at(k), g, reach / g.pitch, 0, g.nLayers, gaps), g, s, reach, gaps);
+    const zr = zRanges(t), at = (k: number) => sliceOne(t, zr, g, k), cls = new Set<number>();
+    for (let k = 0; k < g.nLayers; k++) for (const all of [false, true]) {
+      const kept: number[] = [], found: number[] = [];
+      layerClassSpans(at, at(k), run, k, all, (c, j, x0, x1) => { kept.push(c, j, x0, x1); cls.add(c); });
+      // a copy of the run has no facts kept with it: its spans are found again from the layers
+      layerClassSpans(at, at(k), { ...run }, k, all, (c, j, x0, x1) => found.push(c, j, x0, x1));
+      expect(kept, `layer ${k}`).toEqual(found);
+    }
+    expect(cls.has(5) && cls.has(6)).toBe(true); // overhangs and gaps were drawn
+  }, 60_000);
 });
