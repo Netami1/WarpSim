@@ -935,7 +935,8 @@ export class Viewer {
     const overlay = this.mode === 'layer' || this.mode === 'peel';
     const ghost = !!r && this.mode !== 'model' && !overlay;
     this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || (this.showModel && ghost));
-    this.fixGroup.visible = !this.busy && (this.mode === 'model' || overlay);
+    // not hidden while busy itself: it sits in resultGroup, which setBusy hides (and shows again without a refresh)
+    this.fixGroup.visible = this.mode === 'model' || overlay;
     if (this.paintMesh) this.paintMesh.visible = this.mode === 'layer';
     this.voidGroup.visible = this.mode === 'layer';
     this.applyOverlayClip();
