@@ -56,8 +56,10 @@ export const RELEASE: Record<ReleaseKind, { label: string; peelStress: number }>
   nfep: { label: 'nFEP film', peelStress: 0.013 },
   acf: { label: 'ACF film', peelStress: 0.012 },
   // measured: the Reflex RS load cell read 0.009 MPa on every kind of layer of calibration run 1 (90 mm/min,
-  // resin about 23.8 °C), on its heated resin tank (no pulsing release module, though the job record names a
-  // pulsing tank); this base gives that through peelStress()'s speed and temperature scaling
+  // resin about 23.8 °C), on its heated resin tank. That tank also does pulsing release, but only with HeyGears'
+  // separate pulsing module, which this printer doesn't have (the job record names a pulsing tank either way); with
+  // the module the pull is unmeasured. HeyGears' non-heated tank is plain FEP film. This base gives the measured
+  // pull through peelStress()'s speed and temperature scaling
   heated: { label: 'HeyGears heated tank (measured)', peelStress: 0.0081 },
   tilt: { label: 'Tilting vat', peelStress: 0.008 },
   flex: { label: 'Flexible film (peel)', peelStress: 0.006 },
