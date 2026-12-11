@@ -130,4 +130,4 @@ Cups, from the force curve: the peel peak over each tube's layers and over the g
 
 | Run | Ledge 0.2 | 0.3 | 0.45 | 0.6 | 0.8 | 1 | 1.5 | 2 mm | Notes |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 | | | | | | | | | printed length; predicted clean to about 0.27 mm (reach from the tip strength), then to about 0.87 mm (layer strength, 2026-12-10) |
+| 1 | 0.13 | 0.19 | 0.31 | 0.45 | 0.64 | 0.87 | 1.50 | 1.96 mm | printed length; predicted clean to about 0.27 mm (reach from the tip strength), then to about 0.87 mm (layer strength, 2026-12-10). **All eight printed.** From a scan (2026-12-11) fitted to the drawn wall, numbered by the dots on the wall's top: how far each ledge's top face reaches from the wall face, 0.04–0.16 mm short of drawn (the scan rounds the tip's edges). Tops flat to within the scan's noise: no droop over the 2 mm ledge (under about 0.05 mm). The scan can't see under the ledges, so no thickness. So the reach is over 2 mm, past both predictions; the next ledge wall needs longer ledges. |
