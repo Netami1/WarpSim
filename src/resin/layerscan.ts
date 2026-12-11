@@ -403,51 +403,93 @@ export function unsupportedSpans(C: Runs, lc: Int32Array, B: Runs, reach: number
   const ny = C.start.length - 1, r = Math.max(0, Math.floor(reach));
   const row: number[] = [], x0: number[] = [], x1: number[] = [], comp: number[] = [];
   const half = Array.from({ length: r + 1 }, (_, dy) => Math.floor(Math.sqrt(r * r - dy * dy)));
-  const ivs: number[] = [];
+  // the cover (the layer below grown by a disk of radius r) is only worked out near the pixels that the layer below
+  // does not cover directly
   for (let j = 0; j < ny; j++) {
-    if (C.start[j] === C.start[j + 1]) continue;
-    // quick test: does this row have any pixel the layer below does not cover directly?
-    let fresh = false;
-    for (let q = C.start[j], b = B.start[j]; q < C.start[j + 1] && !fresh; q++) {
-      let x = C.x0[q];
-      while (b < B.start[j + 1] && B.x1[b] < x) b++;
-      while (x <= C.x1[q]) {
-        if (b >= B.start[j + 1] || B.x0[b] > x) { fresh = true; break; }
-        x = B.x1[b] + 1;
-        while (b < B.start[j + 1] && B.x1[b] < x) b++;
-      }
-    }
-    if (!fresh) continue;
-    // the layer below grown by a disk of radius r, on this row: merged intervals
-    ivs.length = 0;
-    for (let dy = -r; dy <= r; dy++) {
-      const jj = j + dy;
-      if (jj < 0 || jj >= ny) continue;
-      const w = half[Math.abs(dy)];
-      for (let b = B.start[jj]; b < B.start[jj + 1]; b++) ivs.push(B.x0[b] - w, B.x1[b] + w);
-    }
-    const m = ivs.length / 2;
-    const idx = Array.from({ length: m }, (_, i) => i).sort((p, q) => ivs[2 * p] - ivs[2 * q]);
-    const cov: number[] = [];
-    for (const i of idx) {
-      const lo = ivs[2 * i], hi = ivs[2 * i + 1];
-      if (cov.length && lo <= cov[cov.length - 1] + 1) { if (hi > cov[cov.length - 1]) cov[cov.length - 1] = hi; }
-      else cov.push(lo, hi);
-    }
-    // this row's cured spans minus the cover
-    let c = 0;
-    for (let q = C.start[j]; q < C.start[j + 1]; q++) {
+    for (let q = C.start[j], b = B.start[j]; q < C.start[j + 1]; q++) {
+      // the first pixel of this run that B's own row leaves bare (the run is held where B covers it)
       let x = C.x0[q];
       const end = C.x1[q];
-      while (x <= end) {
-        while (c < cov.length && cov[c + 1] < x) c += 2;
-        if (c >= cov.length || cov[c] > end) { row.push(j); x0.push(x); x1.push(end); comp.push(lc[q]); break; }
-        if (cov[c] > x) { row.push(j); x0.push(x); x1.push(cov[c] - 1); comp.push(lc[q]); }
-        x = cov[c + 1] + 1;
-      }
+      while (b < B.start[j + 1] && B.x1[b] < x) b++;
+      while (x <= end && b < B.start[j + 1] && B.x0[b] <= x) { x = B.x1[b] + 1; while (b < B.start[j + 1] && B.x1[b] < x) b++; }
+      if (x > end) continue;
+      const c = lc[q];
+      coverGaps(B, j, x, end, r, half, (a, z) => { row.push(j); x0.push(a); x1.push(z); comp.push(c); });
     }
   }
   return { row: Int32Array.from(row), x0: Int32Array.from(x0), x1: Int32Array.from(x1), comp: Int32Array.from(comp) };
+}
+
+let gLo = new Int32Array(64), gHi = new Int32Array(64), gIdx = new Int32Array(64);
+/**
+ * The pixels x to end of row j that no run of B within r rows covers once grown by w[|dy|] pixels each way (B grown
+ * by a disc, or by a square), passed to `out` as maximal pieces, left to right. Only B's runs that reach the
+ * stretch are looked at, nearest rows first (one alone often covers it all).
+ */
+function coverGaps(B: Runs, j: number, x: number, end: number, r: number, w: ArrayLike<number>, out: (a: number, b: number) => void) {
+  const ny = B.start.length - 1;
+  let m = 0;
+  for (let t = 0; t <= 2 * r; t++) {
+    const dy = t & 1 ? (t + 1) >> 1 : -(t >> 1), jj = j + dy;
+    if (jj < 0 || jj >= ny) continue;
+    const wd = w[dy < 0 ? -dy : dy], e = B.start[jj + 1];
+    let a = B.start[jj], z = e;
+    while (a < z) { const mid = (a + z) >> 1; if (B.x1[mid] + wd < x) a = mid + 1; else z = mid; }
+    for (; a < e && B.x0[a] - wd <= end; a++) {
+      const lo = B.x0[a] - wd, hi = B.x1[a] + wd;
+      if (lo <= x && hi >= end) return;
+      if (m === gLo.length) { const nl = new Int32Array(2 * m), nh = new Int32Array(2 * m); nl.set(gLo); nh.set(gHi); gLo = nl; gHi = nh; gIdx = new Int32Array(2 * m); }
+      gLo[m] = lo; gHi[m] = hi; m++;
+    }
+  }
+  for (let i = 0; i < m; i++) gIdx[i] = i;
+  if (m > 1) gIdx.subarray(0, m).sort((p, s) => gLo[p] - gLo[s]);
+  for (let c = 0; c < m && x <= end; c++) {
+    const ci = gIdx[c];
+    if (gHi[ci] < x) continue;
+    if (gLo[ci] > end) break;
+    if (gLo[ci] > x) out(x, gLo[ci] - 1);
+    x = gHi[ci] + 1;
+  }
+  if (x <= end) out(x, end);
+}
+
+/** Runs in both A and B (runsOp 'and'), B looked up only on A's rows: quick when A is small. */
+export function andSparse(A: Runs, B: Runs): Runs {
+  const ny = A.start.length - 1, start = new Int32Array(ny + 1), x0: number[] = [], x1: number[] = [];
+  for (let j = 0; j < ny; j++) {
+    start[j] = x0.length;
+    if (A.start[j] === A.start[j + 1]) continue;
+    const e = B.start[j + 1];
+    let b = B.start[j];
+    for (let q = A.start[j]; q < A.start[j + 1]; q++) {
+      const a0 = A.x0[q], a1 = A.x1[q];
+      let z = e;
+      while (b < z) { const mid = (b + z) >> 1; if (B.x1[mid] < a0) b = mid + 1; else z = mid; }
+      for (let c = b; c < e && B.x0[c] <= a1; c++) {
+        const lo = Math.max(a0, B.x0[c]), hi = Math.min(a1, B.x1[c]), last = x0.length - 1;
+        if (last >= start[j] && x1[last] >= lo - 1) { if (hi > x1[last]) x1[last] = hi; } else { x0.push(lo); x1.push(hi); }
+      }
+    }
+  }
+  start[ny] = x0.length;
+  return { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) };
+}
+
+/** The pixels of S farther than d pixels (a square) from every pixel of B: S less dilateRuns(B, d), as runs. */
+export function awayFrom(S: Runs, B: Runs, d: number): Runs {
+  const ny = S.start.length - 1, start = new Int32Array(ny + 1), x0: number[] = [], x1: number[] = [];
+  const w = new Int32Array(d + 1).fill(d);
+  for (let j = 0; j < ny; j++) {
+    start[j] = x0.length;
+    for (let q = S.start[j]; q < S.start[j + 1]; q++)
+      coverGaps(B, j, S.x0[q], S.x1[q], d, w, (a, z) => {
+        const last = x0.length - 1;
+        if (last >= start[j] && x1[last] === a - 1) x1[last] = z; else { x0.push(a); x1.push(z); }
+      });
+  }
+  start[ny] = x0.length;
+  return { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) };
 }
 
 /**
@@ -579,8 +621,8 @@ const spanRunsOf = (u: { row: Int32Array; x0: Int32Array; x1: Int32Array }, ny: 
  * The downward face of C (pixels with nothing directly under them on the layer below, B) farther than `reach`
  * pixels from `far` (the layer slopeWindow below) and from the gaps `far` bridges: faces flatter than SLOPE_DEG.
  */
-export function slopeSpans(C: Runs, lc: Int32Array, B: Runs, far: Runs, reach: number, nx: number, pitch: number) {
-  const D = runsOp(C, B, 'sub');
+export function slopeSpans(C: Runs, lc: Int32Array, B: Runs, far: Runs, reach: number, nx: number, pitch: number, down?: Runs) {
+  const D = down ?? runsOp(C, B, 'sub');
   const none = { row: new Int32Array(0), x0: new Int32Array(0), x1: new Int32Array(0), comp: new Int32Array(0) };
   if (!D.x0.length) return none;
   const v = overhangSpans(D, new Int32Array(D.x0.length), far, reach, nx, pitch);
@@ -591,10 +633,10 @@ export function slopeSpans(C: Runs, lc: Int32Array, B: Runs, far: Runs, reach: n
  * Pixels of C that need a support: past the overhang reach of the layer below (overhangSpans), or, given the layer
  * slopeWindow below (`far`, with its reach in pixels), on a face flatter than SLOPE_DEG. Spans as unsupportedSpans.
  */
-export function needSpans(C: Runs, lc: Int32Array, B: Runs, reach: number, nx: number, pitch: number, far: { runs: Runs; reach: number } | null) {
+export function needSpans(C: Runs, lc: Int32Array, B: Runs, reach: number, nx: number, pitch: number, far: { runs: Runs; reach: number } | null, down?: Runs) {
   const u = overhangSpans(C, lc, B, reach, nx, pitch);
   if (!far) return u;
-  const v = slopeSpans(C, lc, B, far.runs, far.reach, nx, pitch);
+  const v = slopeSpans(C, lc, B, far.runs, far.reach, nx, pitch, down);
   if (!v.row.length) return u;
   if (!u.row.length) return v;
   const ny = C.start.length - 1;
@@ -655,7 +697,7 @@ export type LayerParts = ReturnType<typeof layerParts>;
  * (mm, for bridging); `far`, the layer slopeWindow below and its reach, for the slope check.
  */
 export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | null, nx: number, reach: number, under: Runs | null = null, margin = 1, pitch = 0, far: { runs: Runs; reach: number } | null = null,
-  deep: { runs: Runs; label: Int32Array; d: number }[] = []) {
+  deep: { runs: Runs; label: Int32Array; d: number }[] = [], down: Runs | null = null, fresh: Runs | null = null) {
   const parts = layerParts(C, nx);
   const { sl, E, hl, nHoles } = parts;
   const solid = compStats(C, sl.label, sl.count);
@@ -665,7 +707,7 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
   if (below) {
     solidLinks = touchPairs(C, sl.label, below.runs, below.parts.sl.label);
     holeLinks = overlapPairs(E, hl, below.parts.E, below.parts.hl);
-    const u = needSpans(C, sl.label, below.runs, reach, nx, pitch, far);
+    const u = needSpans(C, sl.label, below.runs, reach, nx, pitch, far, down ?? undefined);
     for (let s = 0; s < u.row.length; s++) {
       const len = u.x1[s] - u.x0[s] + 1, c = u.comp[s];
       unsup[c] += len; usx[c] += ((u.x0[s] + u.x1[s] + 1) / 2) * len; usy[c] += (u.row[s] + 0.5) * len;
@@ -695,7 +737,9 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
     return l;
   };
   if (below && under) {
-    const F = fuseSpans(C, below.runs, under, margin), fl = labelsIn(F);
+    // the downward face over a gap that fills in (`fresh`, when the caller has it already)
+    const Y = fresh ?? runsOp(runsOp(C, below.runs, 'sub'), under, 'and');
+    const F = awayFrom(Y, below.runs, margin), fl = labelsIn(F);
     for (let j = 0; j < C.start.length - 1; j++)
       for (let e = F.start[j]; e < F.start[j + 1]; e++) {
         const c = fl[e], len = F.x1[e] - F.x0[e] + 1;
@@ -705,15 +749,15 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
     // cure stops there). Every such pixel counts, however close to the layer below (the margin only keeps corners
     // out of the gap report).
     if (deep.length) {
-      let rest = runsOp(runsOp(C, below.runs, 'sub'), under, 'and');
+      let rest = Y;
       const out: number[] = [];
       for (const D of deep) {
         if (!rest.x0.length) break;
-        const hit = runsOp(rest, D.runs, 'and');
+        const hit = andSparse(rest, D.runs);
         if (!hit.x0.length) continue;
         const p = overlapPairs(hit, labelsIn(hit), D.runs, D.label);
         for (let o = 0; o < p.length; o += 3) out.push(p[o], D.d, p[o + 1], p[o + 2]);
-        rest = runsOp(rest, D.runs, 'sub');
+        rest = runsOp(rest, hit, 'sub');
       }
       fuseLinks = Int32Array.from(out);
     }
@@ -724,7 +768,8 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
 
 /** The pixels of C over a gap that fills in: see scanLayer. */
 export function fuseSpans(C: Runs, below: Runs, under: Runs, margin: number) {
-  return runsOp(runsOp(C, dilateRuns(below, margin), 'sub'), under, 'and');
+  // the downward face over the gap, less what lies within the margin of the layer below
+  return awayFrom(runsOp(runsOp(C, below, 'sub'), under, 'and'), below, margin);
 }
 
 /** The typed arrays inside a LayerFacts, for transferring it between threads. */
@@ -768,15 +813,18 @@ export function scanLayers(at: (k: number) => Runs, g: Grid, reach: number, k0 =
     hist.delete(k - 1 - Math.max(gaps ? 64 : 1, win));
     labels.delete(k - 1 - Math.max(gaps ? 64 : 1, win));
     if (k < k0) { if (k === k0 - 1) { below = { runs, parts: layerParts(runs, g.nx) }; labels.set(k, below.parts.sl.label); } continue; }
-    // the layers 2 … m+1 under this one, merged: where this layer's downward face finds one of them, the gap fills in
-    let under: Runs | null = null;
+    // the layers 2 … m+1 under this one: where this layer's downward face (the pixels the layer below leaves bare)
+    // finds one of them, the gap fills in. The face is small, so it is matched against each of them on its own rows.
     const m = gaps ? gaps[k] : 0, deep: { runs: Runs; label: Int32Array; d: number }[] = [];
-    for (let i = 2; i <= m + 1 && k - i >= 0; i++) { const r = hist.get(k - i)!; under = under ? runsOp(under, r, 'or') : r; deep.push({ runs: r, label: [] as unknown as Int32Array, d: i }); }
+    for (let i = 2; i <= m + 1 && k - i >= 0; i++) deep.push({ runs: hist.get(k - i)!, label: [] as unknown as Int32Array, d: i });
+    const down = below && k > 0 ? runsOp(runs, below.runs, 'sub') : null;
+    let fresh: Runs | null = null;
+    if (down && deep.length) for (const D of deep) { const h = andSparse(down, D.runs); fresh = fresh ? runsOp(fresh, h, 'or') : h; }
     const far = win && k - win >= 0 ? { runs: hist.get(k - win)!, reach: sr } : null;
     // labels only when this layer has a downward face over a filled gap (most layers have none)
-    const needDeep = !!under && !!below && runsOp(runsOp(runs, below.runs, 'sub'), under, 'and').x0.length > 0;
+    const needDeep = !!fresh && fresh.x0.length > 0;
     if (needDeep) for (const D of deep) D.label = labelOf(k - D.d);
-    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach, under, gapMargin(g, m), g.pitch, far, needDeep ? deep : []);
+    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach, fresh, gapMargin(g, m), g.pitch, far, needDeep ? deep : [], down, fresh);
     out.push(r.facts);
     below = { runs, parts: r.parts };
     labels.set(k, r.parts.sl.label);
