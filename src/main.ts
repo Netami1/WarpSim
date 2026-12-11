@@ -1071,6 +1071,9 @@ function showMode() {
     b.classList.toggle('active', st.mode === id);
     b.setAttribute('aria-pressed', String(st.mode === id));
   }
+  const resin = st.mode === 'resin';
+  ($('report-print') as HTMLAnchorElement).href = `https://github.com/Netami1/WarpSim/issues/new?template=${resin ? 'resin-print-result.yml' : 'print-result.yml'}`;
+  $('drop-hint').textContent = resin ? 'Drop an STL, 3MF, OBJ or PLY with its supports, or a .goo / .sl1 slice, here' : 'Drop an STL, 3MF, OBJ or PLY here';
 }
 $('mode-fdm').onclick = () => setMode('fdm');
 $('mode-resin').onclick = () => setMode('resin');

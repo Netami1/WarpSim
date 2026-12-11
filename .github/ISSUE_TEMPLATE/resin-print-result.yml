@@ -1,0 +1,76 @@
+name: My resin print vs WarpSim
+description: You checked a part in resin mode, then printed it. Tell us how it really came out.
+title: "Resin print result: "
+labels: ["print result"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! Resin mode is measured on one printer and one resin so far, so every print from another printer,
+        film or resin helps fit it. A print that **came out fine** is just as useful as one that failed.
+  - type: input
+    id: printer
+    attributes:
+      label: Printer and vat
+      description: Make and model, and the vat's film or release (FEP, nFEP, ACF, tilting vat, heated tank…).
+      placeholder: Elegoo Saturn 4 Ultra 16K, tilting vat
+    validations:
+      required: true
+  - type: input
+    id: resin
+    attributes:
+      label: Resin
+      description: Brand and type, and the resin's temperature if you know it.
+      placeholder: Elegoo ABS-Like 3.0, about 25 °C
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Exposure and lift settings
+      description: Layer height, normal and bottom exposure, bottom layers, lift distance and speed. Or the slicer profile's name.
+      placeholder: 0.05 mm, 2.0 s, 4 bottom layers at 25 s, lift 6 mm at 90 mm/min
+    validations:
+      required: true
+  - type: dropdown
+    id: supports
+    attributes:
+      label: Whose supports
+      options:
+        - The slicer's (exported as an STL, then checked in WarpSim)
+        - WarpSim's Auto-fix
+        - Drawn into the model
+        - A sliced file (.goo / .sl1) checked as it was
+        - No supports
+    validations:
+      required: true
+  - type: textarea
+    id: predicted
+    attributes:
+      label: What WarpSim said
+      description: The tiles under the view (peel risk, islands, cups, curl) and the top of the Issues list, or a screenshot of them.
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: What happened
+      options:
+        - It printed fine
+        - Part of it failed (a piece tore off its supports or stayed on the film)
+        - It came off the plate, or the whole print failed
+        - It printed, but with a flaw (cup marks, a filled-in gap, a droopy overhang, curl)
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Which piece failed and at which layer or height, what was left on the film, and how far it curled if you measured it. Photos help.
+  - type: textarea
+    id: files
+    attributes:
+      label: The model or slice (optional)
+      description: |
+        Drag in the supported STL, or the 3MF or sliced file zipped. A 3MF can carry your slicer account's user ID
+        (for example `DesignerUserId` in `3D/3dmodel.model`) and the model's file name, so attach one only if you're happy to share those.
