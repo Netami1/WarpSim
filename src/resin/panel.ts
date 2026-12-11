@@ -11,7 +11,7 @@ import type { CurlResult } from './curl';
 import type { Jump, ResinRun } from './result';
 import type { ResinSettings } from './types';
 
-export const ISSUE_COLORS: Record<Issue['kind'], string> = { island: '#dc3c3d', overhang: '#fbb315', cup: '#9b6cf0', trap: '#e85aad', weak: '#ff6b2c', gap: '#f0f0f0', bond: '#dc3c3d', jump: '#22c3d6' };
+export const ISSUE_COLORS: Record<Issue['kind'], string> = { island: '#dc3c3d', overhang: '#fbb315', cup: '#9b6cf0', trap: '#e85aad', weak: '#d08a5c', gap: '#f0f0f0', bond: '#dc3c3d', jump: '#22c3d6' };
 
 const mm = (run: ResinRun, k: number) => run.grid.z0 + (k + 1) * run.grid.layerHeight;
 const f1 = (v: number) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));

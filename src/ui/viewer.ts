@@ -200,6 +200,8 @@ export class Viewer {
   /** resin Issues view: the part's triangles near an issue, coloured by its class, laid just over the part */
   private paintMesh: THREE.Mesh | null = null;
   private paintSrc: { mesh: MeshData; cls: Uint8Array } | null = null;
+  /** resin Issues view: the issues' shapes as solids (a cup's empty space, a weak spot's tip, …) */
+  private voidGroup = new THREE.Group();
   /** In the Layers view, the part is drawn see-through so the issues painted inside it show. */
   seeThrough = false;
   /** how opaque the part is when see-through (0–1); auto-fix's supports and the cut face a little more */
@@ -781,7 +783,7 @@ export class Viewer {
     this.applyOverlayClip();
   }
   private applyOverlayClip() {
-    for (const mesh of [...this.objMeshes.values(), ...(this.fixGroup.children as THREE.Mesh[]), ...(this.paintMesh ? [this.paintMesh] : [])]) {
+    for (const mesh of [...this.objMeshes.values(), ...(this.fixGroup.children as THREE.Mesh[]), ...(this.paintMesh ? [this.paintMesh] : []), ...(this.voidGroup.children as THREE.Mesh[])]) {
       const m = mesh.material as THREE.MeshStandardMaterial;
       m.clippingPlanes = this.overlayOn ? [this.overlayClip] : null;
       m.needsUpdate = true;
@@ -814,9 +816,25 @@ export class Viewer {
  * Paints the part (plate mm, as the results) in the Issues ('layer') view: each triangle whose class `cls[t]` is non-zero is
  * drawn just over the part in `colors[cls]` (RGB 0–255), the way a slicer shades overhangs. Null removes it.
  */
-  setPaint(mesh: MeshData | null, cls: Uint8Array | null, colors: Record<number, readonly number[]> = {}) {
+  setPaint(mesh: MeshData | null, cls: Uint8Array | null, colors: Record<number, readonly number[]> = {}, solids: { mesh: MeshData; cls: number }[] = []) {
     if (mesh && cls && this.paintSrc?.mesh === mesh && this.paintSrc.cls === cls) { this.refresh(); return; } // drawn already
     this.paintSrc = mesh && cls ? { mesh, cls } : null;
+    for (const m of this.voidGroup.children as THREE.Mesh[]) { m.geometry.dispose(); (m.material as THREE.Material).dispose(); }
+    this.voidGroup.clear();
+    if (!this.voidGroup.parent) this.resultGroup.add(this.voidGroup);
+    if (mesh && cls)
+      for (const s of solids) {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(s.mesh.positions, 3));
+        g.setIndex(new THREE.BufferAttribute(s.mesh.indices, 1));
+        g.computeVertexNormals();
+        const c = colors[s.cls] ?? [255, 0, 255], col = new THREE.Color(c[0] / 255, c[1] / 255, c[2] / 255);
+        const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.25, roughness: 0.6, metalness: 0, side: THREE.DoubleSide,
+          // over the part where they share its surface (a weak tip, a cup's walls); under the painted triangles
+          polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+        m.raycast = () => {};
+        this.voidGroup.add(m);
+      }
     if (this.paintMesh) {
       this.resultGroup.remove(this.paintMesh);
       this.paintMesh.geometry.dispose();
@@ -919,6 +937,7 @@ export class Viewer {
     this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || (this.showModel && ghost));
     this.fixGroup.visible = !this.busy && (this.mode === 'model' || overlay);
     if (this.paintMesh) this.paintMesh.visible = this.mode === 'layer';
+    this.voidGroup.visible = this.mode === 'layer';
     this.applyOverlayClip();
     // the Layers view, see-through: the part (and auto-fix's supports, and the layer's image) faded, so the issues
     // painted inside show

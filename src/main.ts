@@ -37,7 +37,7 @@ import { decodeLayer, isSlicedName, parseSliced, toGrid, unreadableReason, type 
 import { allLayers, fileGrid, openSliced, type SlicedModel } from './resin/formats/load';
 import { RESIN_PRINTERS } from './resin/printers';
 import { FIX_LAYER_LEGEND, layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
-import { PAINT_COLORS, PAINT_LEGEND, paintMesh } from './resin/paint';
+import { PAINT_COLORS, PAINT_LEGEND, paintMesh, type Painted } from './resin/paint';
 import { overhangReach } from './resin/issues';
 import { issueLayer, issueList, issueRows, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
 import { fmtTime, isWarpMode, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
@@ -678,15 +678,15 @@ async function simulateResin() {
     renderViewControls(); renderMetrics(); renderTabs();
   }
 }
-const SEE_NOTE = 'Seen through the part: the issues painted inside it show';
-/** Issues the painting shows on the part; the others (weak spots inside it, jumps) are marked with dots. */
-const PAINTED = new Set(['island', 'overhang', 'cup', 'trap', 'gap']);
+const SEE_NOTE = 'Seen through the part: the issues inside it show';
+/** Issues drawn on the part, painted or as solids of their shape; the others (jumps) are marked with dots. */
+const PAINTED = new Set(['island', 'overhang', 'cup', 'trap', 'gap', 'weak']);
 
 /**
  * The painted part of each run, per mesh and per "minor issues too": worked out once (it slices the issue layers
  * again), then kept.
  */
-const paintOf = new WeakMap<ResinRun, Map<string, Uint8Array>>();
+const paintOf = new WeakMap<ResinRun, Map<string, Painted>>();
 let painting: { key: string; run: ResinRun; sig: { cancelled: boolean } } | null = null;
 const paintIds = new WeakMap<MeshData, number>();
 let paintSeq = 0;
@@ -698,7 +698,7 @@ function drawPaint(r: ResinRun, progress: (f: number) => void) {
   const mesh = st.mesh!;
   const k = `${paintIds.get(mesh) ?? (paintIds.set(mesh, ++paintSeq), paintSeq)}|${+st.allIssues}`;
   const done = paintOf.get(r)?.get(k);
-  if (done) { viewer.setPaint(mesh, done, PAINT_COLORS); return true; }
+  if (done) { viewer.setPaint(mesh, done.tri, PAINT_COLORS, done.voids); return true; }
   viewer.setPaint(null, null);
   if (painting?.key === k && painting.run === r) return false;
   if (painting) painting.sig.cancelled = true;
@@ -725,9 +725,9 @@ function issuesLegend(cut: boolean) {
     items: [
       ...(cut ? [{ color: L[0].color, label: 'Cut face: cured, held from below' }] : []),
       L[2], L[1], L[3], L[4],
-      { color: P[4].color, label: 'Gap fills in: the face over a short gap cures shut' },
+      { color: P[4].color, label: 'Gap fills in: the short gap under a face, which cures shut' },
       ...(cut ? [{ color: L[5].color, label: 'Gap fills in, on the cut face' }] : []),
-      { color: ISSUE_COLORS.weak, label: 'Weak spot (dot): a support tip or neck the peel may break' },
+      { color: ISSUE_COLORS.weak, label: 'Weak spot: a support tip or neck the peel may break, round its narrowest section' },
       ...(fixShown() ? FIX_LAYER_LEGEND.items.slice(-2) : []),
     ],
   };
@@ -755,12 +755,11 @@ function showResinLayer() {
     const img = layerImage(layerSource(r), r, k, peel ? 'peel' : 'issues', fixPx, st.allIssues);
     viewer.setLayerOverlay({ rgba: img.rgba, w: img.w, h: img.h, origin: g.origin, size: img.size, z: g.z0 + (k + 1) * g.layerHeight });
   } else { viewer.setLayerOverlay(null); viewer.setClipZ(null); }
-  // Peel load: the narrowest sections of the weak spots on this layer; Issues: those up to this layer, and jumps on
-  // it (the dots draw through the part, so the cut does not hide them)
+  // Peel load: the narrowest sections of the weak spots on this layer; Issues: the jumps on it (the other issues are
+  // drawn as their shapes)
   const marks = peel
     ? r.loads.weak.filter((w) => issueSpans(w, k)).map((w) => ({ at: w.neckAt, color: ISSUE_COLORS.weak }))
-    : issueList(r, st.allIssues).flatMap((i) => i.kind === 'weak' ? (i.neckLayer <= k ? [{ at: i.neckAt, color: ISSUE_COLORS.weak }] : [])
-      : i.kind !== 'bond' && !PAINTED.has(i.kind) && issueSpans(i, k) ? [{ at: i.at, color: ISSUE_COLORS[i.kind] }] : []);
+    : issueList(r, st.allIssues).flatMap((i) => (i.kind !== 'bond' && !PAINTED.has(i.kind) && issueSpans(i, k) ? [{ at: i.at, color: ISSUE_COLORS[i.kind] }] : []));
   viewer.setMarkers(marks, Math.max(0.4, Math.max(g.nx, g.ny) * g.pitch / 120));
   viewer.refresh();
   if (peel) { renderLegend(PEEL_LEGEND); return; }
