@@ -53,16 +53,27 @@ the two apart. Not fitted yet.
 The walls are predicted flat to 0.004 mm, so about 0.01–0.03 mm is this scan's floor for a bow, and the plates
 show no bow above it while their tips hold them. The predictions are for pieces cut off their tips.
 
+**Run 1b curl plates cut off their tips, rescanned before post-cure (2026-12-11).** Creality scan at 0.1 mm, no
+smoothing, plates lying top face up. Method: a plane fitted to each top face, the height off it sampled in 1 mm
+cells (about 100 points each) at least 1.5 mm in from the edges, cells on the corner markers dropped, then a
+quadratic surface fitted through the cells; flatness is that surface's peak to valley (table above). The cells
+also show 0.01-0.02 mm RMS of finer waviness (surface texture or scan stripes), left out by the smooth fit.
+The thin plates bow along their length with the ends up on the top face; the 3 mm plate barely bows. WarpSim has
+curl growing with thickness (0.029 / 0.070 / 0.094 mm) where the scans show about the same 0.04-0.05 mm for all
+three, the 1 mm the most: `LOCKED` = 0.15 x measured / predicted would read 0.26 / 0.08 / 0.07, so one number
+doesn't fit all three. With the scan's floor for a bow near 0.01-0.03 mm, the 1 mm plate's bow is clear and the
+others only just above it. Not fitted yet: the post-cure scans come next.
+
 | Run | Piece | Flatness after removal | Flatness after post-cure | Predicted (removal / post-cure) | Notes |
 |---|---|---|---|---|---|
 | 1 | curl plate 1 mm (flat) | tore off | | | onto the film, first layer |
 | 1 | curl plate 2 mm (flat) | tore off | | | onto the film, first layer |
 | 1 | curl plate 3 mm (flat) | tore off | | | onto the film, first layer |
-| 1b | curl plate 1 mm (45°) | | | 0.029 / 0.030 mm | |
-| 1b | curl plate 2 mm (45°) | | | 0.070 / 0.066 mm | |
-| 1b | curl plate 3 mm (45°) | | | 0.094 / 0.088 mm | |
-| 1 | wall 1 mm | | | 0.004 / 0.004 mm | |
-| 1 | wall 2 mm | | | 0.004 / 0.006 mm | |
+| 1b | curl plate 1 mm (45°) | 0.050 mm | | 0.029 / 0.030 mm | bow along its length 0.044 mm, ends up on the top face |
+| 1b | curl plate 2 mm (45°) | 0.039 mm | | 0.070 / 0.066 mm | bow along its length 0.035 mm, ends up on the top face |
+| 1b | curl plate 3 mm (45°) | 0.042 mm | | 0.094 / 0.088 mm | little bow (−0.018 mm), a slight twist (0.022 mm) |
+| 1b | wall 1 mm | under 0.03 mm | | 0.004 / 0.004 mm | on its raft (as designed); below the scan's floor |
+| 1b | wall 2 mm | under 0.03 mm | | 0.004 / 0.006 mm | on its raft (as designed); below the scan's floor |
 
 ## Plate B (tips, cups, ledges)
 
