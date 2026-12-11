@@ -37,7 +37,7 @@ import { decodeLayer, isSlicedName, parseSliced, toGrid, unreadableReason, type 
 import { allLayers, fileGrid, openSliced, type SlicedModel } from './resin/formats/load';
 import { RESIN_PRINTERS } from './resin/printers';
 import { FIX_LAYER_LEGEND, layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
-import { PAINT_COLORS, PAINT_LEGEND, paintMesh } from './resin/paint';
+import { PAINT, PAINT_COLORS, PAINT_LEGEND, paintMesh } from './resin/paint';
 import { overhangReach } from './resin/issues';
 import { issueLayer, issueList, issueRows, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
 import { fmtTime, isWarpMode, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
@@ -322,7 +322,7 @@ function renderViewControls() {
   host.innerHTML = `${overlayButton('view-controls', 'view controls')}
     <label class="vc-keep">View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : r || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
     ${st.mode === 'resin' && st.resinRun && (isLayerView() || viewer.mode === 'paint') ? `<label title="${viewer.mode === 'paint' ? 'Cuts the part away above this layer, to see the issues inside' : 'The layer shown'}">Layer <input id="vc-layer" type="range" min="1" max="${shownRun()!.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
-    ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label title="Show the part see-through, with each issue as a coloured solid inside it"><input id="vc-see" type="checkbox" ${viewer.seeThrough ? 'checked' : ''}> See-through</label>` : ''}
+    ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label title="Show the part see-through, with each issue painted where it shows on the part"><input id="vc-see" type="checkbox" ${viewer.seeThrough ? 'checked' : ''}> See-through</label>` : ''}
     ${r && (isWarpMode(viewer.mode) || ['bed', 'strain'].includes(viewer.mode)) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && isWarpMode(viewer.mode) ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
@@ -665,30 +665,9 @@ async function simulateResin() {
     renderViewControls(); renderMetrics(); renderTabs();
   }
 }
-/**
- * Every issue of run r as a solid where it is, for the Layers view: an upright cylinder over its layers, as wide
- * as its largest area (a trap: its volume spread over its height; a weak spot: its narrowest section), and never
- * thinner than can be seen.
- */
-const solidsOf = [new WeakMap<ResinRun, Parameters<Viewer['setIssueSolids']>[0]>(), new WeakMap<ResinRun, Parameters<Viewer['setIssueSolids']>[0]>()];
-function issueSolids(r: ResinRun) {
-  const cache = solidsOf[+st.allIssues];
-  let out = cache.get(r);
-  if (out) return out;
-  const g = r.grid, h = g.layerHeight, rMin = Math.max(0.15, (Math.max(g.nx, g.ny) * g.pitch) / 250), hMin = 0.15;
-  out = issueList(r, st.allIssues).flatMap((i) => {
-    if (i.kind === 'bond') return [];
-    const weak = i.kind === 'weak';
-    const k0 = weak ? i.neckLayer : i.start, k1 = weak ? i.neckLayer : i.end, at = weak ? i.neckAt : i.at;
-    const a = weak ? i.neckArea : i.kind === 'trap' ? i.volume / ((k1 - k0 + 1) * h) : i.area;
-    let z0 = g.z0 + k0 * h, z1 = g.z0 + (k1 + 1) * h;
-    if (z1 - z0 < hMin) { const c = (z0 + z1) / 2; z0 = c - hMin / 2; z1 = c + hMin / 2; }
-    return [{ x: at[0], y: at[1], r: Math.max(rMin, Math.sqrt(a / Math.PI)), z0, z1, color: ISSUE_COLORS[i.kind] }];
-  });
-  cache.set(r, out);
-  return out;
-}
-const SEE_NOTE = 'Seen through the part: each issue as a solid where it is, as wide as its largest area';
+const SEE_NOTE = 'Seen through the part: each issue painted where it shows on the part, weak spots as dots';
+/** Issues the painting shows on the part; the others (weak spots inside it, jumps) are marked with dots. */
+const PAINTED = new Set(['island', 'overhang', 'cup', 'trap', 'gap']);
 
 /**
  * The painted part of each run, per mesh and per "minor issues too": worked out once (it slices the issue layers
@@ -698,47 +677,59 @@ const paintOf = new WeakMap<ResinRun, Map<string, Uint8Array>>();
 let painting: { key: string; run: ResinRun; sig: { cancelled: boolean } } | null = null;
 const paintIds = new WeakMap<MeshData, number>();
 let paintSeq = 0;
-/** The Issues-on-the-part view: run r's issues painted on the part, weak spots as dots (they lie inside). */
-function showResinPaint(r: ResinRun) {
-  const mesh = st.mesh!, g = r.grid, k0 = Math.max(0, Math.min(g.nLayers - 1, st.resinLayer));
-  viewer.setLayerOverlay(null);
-  // the slider cuts the part away above its layer (the top layer: the whole part)
-  viewer.setClipZ(k0 >= g.nLayers - 1 ? null : g.z0 + (k0 + 1) * g.layerHeight);
+/**
+ * Run r's issues painted on the part, drawn in the view: at once when worked out already, else once they are
+ * (`progress` gets the fraction done meanwhile). Returns whether it was ready.
+ */
+function drawPaint(r: ResinRun, progress: (f: number) => void) {
+  const mesh = st.mesh!;
   const k = `${paintIds.get(mesh) ?? (paintIds.set(mesh, ++paintSeq), paintSeq)}|${+st.allIssues}`;
-  // weak spots up to the layer shown: the dots draw through the part, so the cut does not hide them
-  const marks = issueList(r, st.allIssues).flatMap((i) => (i.kind === 'weak' && i.neckLayer <= k0 ? [{ at: i.neckAt, color: ISSUE_COLORS.weak }] : []));
-  viewer.setMarkers(marks, Math.max(0.4, Math.max(r.grid.nx, r.grid.ny) * r.grid.pitch / 120));
-  const items = [...PAINT_LEGEND.items, { color: ISSUE_COLORS.weak, label: 'Weak spot (dot): a support tip or neck the peel may break' },
-    ...(fixShown() ? FIX_LAYER_LEGEND.items.slice(-2) : [])];
   const done = paintOf.get(r)?.get(k);
-  if (done) { viewer.setPaint(mesh, done, PAINT_COLORS); renderLegend({ ...PAINT_LEGEND, items }); return; }
+  if (done) { viewer.setPaint(mesh, done, PAINT_COLORS); return true; }
   viewer.setPaint(null, null);
-  renderLegend({ ...PAINT_LEGEND, items, note: 'Painting the issues on the part…' });
-  if (painting?.key === k && painting.run === r) return;
+  if (painting?.key === k && painting.run === r) return false;
   if (painting) painting.sig.cancelled = true;
   const sig = { cancelled: false };
   painting = { key: k, run: r, sig };
-  paintMesh(mesh, r, layerSource(r), st.allIssues, (f) => renderLegend({ ...PAINT_LEGEND, items, note: `Painting the issues on the part… ${Math.round(100 * f)}%` }), sig)
+  progress(0);
+  paintMesh(mesh, r, layerSource(r), st.allIssues, progress, sig)
     .then((cls) => {
       if (sig.cancelled) return;
       painting = null;
       let m = paintOf.get(r);
       if (!m) paintOf.set(r, (m = new Map()));
       m.set(k, cls);
-      if (viewer.mode === 'paint' && shownRun() === r && st.mesh === mesh) showResinLayer();
+      if ((viewer.mode === 'paint' || viewer.mode === 'layer') && shownRun() === r && st.mesh === mesh) showResinLayer();
     })
     .catch((e) => { painting = null; console.error(e); });
+  return false;
+}
+/** The Issues-on-the-part view: run r's issues painted on the part, weak spots as dots (they lie inside). */
+function showResinPaint(r: ResinRun) {
+  const g = r.grid, k0 = Math.max(0, Math.min(g.nLayers - 1, st.resinLayer));
+  viewer.setLayerOverlay(null);
+  // the slider cuts the part away above its layer (the top layer: the whole part)
+  viewer.setClipZ(k0 >= g.nLayers - 1 ? null : g.z0 + (k0 + 1) * g.layerHeight);
+  // weak spots up to the layer shown: the dots draw through the part, so the cut does not hide them
+  const marks = issueList(r, st.allIssues).flatMap((i) => (i.kind === 'weak' && i.neckLayer <= k0 ? [{ at: i.neckAt, color: ISSUE_COLORS.weak }] : []));
+  viewer.setMarkers(marks, Math.max(0.4, Math.max(r.grid.nx, r.grid.ny) * r.grid.pitch / 120));
+  const items = [...PAINT_LEGEND.items, { color: ISSUE_COLORS.weak, label: 'Weak spot (dot): a support tip or neck the peel may break' },
+    ...(fixShown() ? FIX_LAYER_LEGEND.items.slice(-2) : [])];
+  if (drawPaint(r, (f) => renderLegend({ ...PAINT_LEGEND, items, note: `Painting the issues on the part… ${Math.round(100 * f)}%` })))
+    renderLegend({ ...PAINT_LEGEND, items });
 }
 
 /** Draws the chosen layer, coloured by issue, over the part in the Layers view (nothing in the other views). */
 function showResinLayer() {
   const r = shownRun();
   showFixShapes();
-  if (r && st.mesh && viewer.mode === 'paint') { viewer.setIssueSolids([]); showResinPaint(r); viewer.refresh(); return; }
-  viewer.setPaint(null, null);
-  viewer.setIssueSolids(r && st.mesh && viewer.mode === 'layer' ? issueSolids(r) : []);
-  if (!r || !st.mesh || !isLayerView()) { viewer.setLayerOverlay(null); viewer.setMarkers([]); viewer.refresh(); return; }
+  if (r && st.mesh && viewer.mode === 'paint') { showResinPaint(r); viewer.refresh(); return; }
+  if (!r || !st.mesh || !isLayerView()) { viewer.setPaint(null, null); viewer.setLayerOverlay(null); viewer.setMarkers([]); viewer.refresh(); return; }
   const peel = viewer.mode === 'peel';
+  // Layers: the issues painted on the part below the layer too (see-through: all of them, through the part)
+  let paintNote = '';
+  if (peel) viewer.setPaint(null, null);
+  else if (!drawPaint(r, (f) => { if (viewer.mode === 'layer') renderLegend({ ...layersLegend(), note: `Painting the issues on the part… ${Math.round(100 * f)}%` }); })) paintNote = 'Painting the issues on the part…';
   const g = r.grid, k = Math.max(0, Math.min(g.nLayers - 1, st.resinLayer));
   let fixPx: { add: Runs | null; cut: Runs | null } | null = null;
   if (fixShown()) {
@@ -747,14 +738,20 @@ function showResinLayer() {
   }
   const img = layerImage(layerSource(r), r, k, peel ? 'peel' : 'issues', fixPx, st.allIssues);
   viewer.setLayerOverlay({ rgba: img.rgba, w: img.w, h: img.h, origin: g.origin, size: img.size, z: g.z0 + (k + 1) * g.layerHeight });
-  // Peel load: the narrowest sections of the weak spots on this layer; Layers: every issue on it
+  // Peel load: the narrowest sections of the weak spots on this layer; Layers: the issues on it the paint does not show
   const marks = peel
     ? r.loads.weak.filter((w) => issueSpans(w, k)).map((w) => ({ at: w.neckAt, color: ISSUE_COLORS.weak }))
-    : issueList(r, st.allIssues).flatMap((i) => (i.kind !== 'bond' && issueSpans(i, k) ? [{ at: i.at, color: ISSUE_COLORS[i.kind] }] : []));
+    : issueList(r, st.allIssues).flatMap((i) => (i.kind !== 'bond' && !PAINTED.has(i.kind) && issueSpans(i, k) ? [{ at: i.kind === 'weak' ? i.neckAt : i.at, color: ISSUE_COLORS[i.kind] }] : []));
   viewer.setMarkers(marks, Math.max(0.4, Math.max(g.nx, g.ny) * g.pitch / 120));
   viewer.refresh();
+  if (peel) { renderLegend(PEEL_LEGEND); return; }
+  const lg = layersLegend(), note = [viewer.seeThrough ? SEE_NOTE : '', paintNote].filter(Boolean).join(' · ');
+  renderLegend(note ? { ...lg, note } : lg);
+}
+/** The Layers legend: the layer's colours, the painted gap's, and auto-fix's while the fixed print is shown. */
+function layersLegend() {
   const lg = fixShown() ? FIX_LAYER_LEGEND : LAYER_LEGEND;
-  renderLegend(peel ? PEEL_LEGEND : viewer.seeThrough ? { ...lg, note: SEE_NOTE } : lg);
+  return { ...lg, items: [...lg.items, { color: `#${PAINT_COLORS[PAINT.gap].map((v) => v.toString(16).padStart(2, '0')).join('')}`, label: 'Gap fills in, as painted on the part' }] };
 }
 /** The fix shapes in the view while the fixed print is shown. */
 function showFixShapes() {

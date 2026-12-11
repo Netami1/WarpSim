@@ -197,13 +197,10 @@ export class Viewer {
   /** auto-fix: what is added (green) and cut away (red, see-through) */
   private fixGroup = new THREE.Group();
   private markerGeo = new THREE.SphereGeometry(1, 16, 12);
-  /** resin issues as solids where they are (Layers view), seen through the part */
-  private issueGroup = new THREE.Group();
   /** resin 'paint' view: the part's triangles near an issue, coloured by its class, laid just over the part */
   private paintMesh: THREE.Mesh | null = null;
   private paintSrc: { mesh: MeshData; cls: Uint8Array } | null = null;
-  private issueGeo = new THREE.CylinderGeometry(1, 1, 1, 24, 1).rotateX(Math.PI / 2);
-  /** In the Layers view, the part is drawn see-through so the issue solids inside it show. */
+  /** In the Layers view, the part is drawn see-through so the issues painted inside it show. */
   seeThrough = true;
   private stencilGeo: THREE.BufferGeometry | null = null;
   private cap: { h: number; layer: number; vals: Float32Array } | null = null;
@@ -782,7 +779,7 @@ export class Viewer {
     this.applyOverlayClip();
   }
   private applyOverlayClip() {
-    for (const mesh of [...this.objMeshes.values(), ...(this.fixGroup.children as THREE.Mesh[]), ...(this.issueGroup.children as THREE.Mesh[]), ...(this.paintMesh ? [this.paintMesh] : [])]) {
+    for (const mesh of [...this.objMeshes.values(), ...(this.fixGroup.children as THREE.Mesh[]), ...(this.paintMesh ? [this.paintMesh] : [])]) {
       const m = mesh.material as THREE.MeshStandardMaterial;
       m.clippingPlanes = this.overlayOn ? [this.overlayClip] : null;
       m.needsUpdate = true;
@@ -810,25 +807,6 @@ export class Viewer {
     this.applyOverlayClip();
   }
 
-/**
- * Resin issues as solids: an upright cylinder each, centred at (x, y) from z0 to z1, radius r, in its colour.
- * Shown in the Layers view, cut at the layer shown like the part; an empty list removes them.
- */
-  setIssueSolids(list: { x: number; y: number; r: number; z0: number; z1: number; color: string }[]) {
-    const mats = new Map<string, THREE.Material>();
-    for (const m of this.issueGroup.children) ((m as THREE.Mesh).material as THREE.Material).dispose();
-    this.issueGroup.clear();
-    if (!this.issueGroup.parent) this.resultGroup.add(this.issueGroup);
-    for (const s of list) {
-      let mat = mats.get(s.color);
-      if (!mat) mats.set(s.color, (mat = new THREE.MeshStandardMaterial({ color: s.color, emissive: s.color, emissiveIntensity: 0.35, roughness: 0.6, metalness: 0 })));
-      const m = new THREE.Mesh(this.issueGeo, mat);
-      m.position.set(s.x, s.y, (s.z0 + s.z1) / 2);
-      m.scale.set(s.r, s.r, Math.max(1e-3, s.z1 - s.z0));
-      this.issueGroup.add(m);
-    }
-    this.applyOverlayClip();
-  }
 
 /**
  * Paints the part (plate mm, as the results) in the 'paint' view: each triangle whose class `cls[t]` is non-zero is
@@ -879,7 +857,7 @@ export class Viewer {
     this.applyOverlayClip();
     this.refresh();
   }
-  /** Cuts the part (and the paint, fixes and issue solids) away above height z, without a layer image; null: whole. */
+  /** Cuts the part (and the paint and fixes) away above height z, without a layer image; null: whole. */
   setClipZ(z: number | null) {
     if (this.overlay) return; // the layer image sets its own cut
     this.overlayOn = z !== null;
@@ -938,11 +916,10 @@ export class Viewer {
     const ghost = !!r && this.mode !== 'model' && !overlay && !painted;
     this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || painted || (this.showModel && ghost));
     this.fixGroup.visible = !this.busy && (this.mode === 'model' || overlay || painted);
-    if (this.paintMesh) this.paintMesh.visible = painted;
-    this.issueGroup.visible = this.mode === 'layer'; // hidden with the results while busy
+    if (this.paintMesh) this.paintMesh.visible = painted || this.mode === 'layer';
     this.applyOverlayClip();
-    // the Layers view, see-through: the part (and auto-fix's supports, and the layer's image) faded, so the issue
-    // solids inside show
+    // the Layers view, see-through: the part (and auto-fix's supports, and the layer's image) faded, so the issues
+    // painted inside show
     const see = this.seeThrough && this.mode === 'layer';
     for (const mesh of this.objMeshes.values()) {
       const m = mesh.material as THREE.MeshStandardMaterial;
