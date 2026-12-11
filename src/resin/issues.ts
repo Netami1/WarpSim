@@ -190,6 +190,9 @@ export function findIssues(facts: LayerFacts[], g: Grid): ResinIssues {
     if (k === 0) for (let c = 0; c < f.solid.n; c++) toPlate.union(sBase[0] + c, PLATE);
     const L = f.solidLinks;
     for (let o = 0; o < L.length; o += 3) toPlate.union(sBase[k] + L[o], sBase[k - 1] + L[o + 1]);
+    // joined through a gap that fills in: the cure-through bonds it to the piece a few layers down
+    const FL = f.fuseLinks;
+    if (FL) for (let o = 0; o < FL.length; o += 4) if (k - FL[o + 1] >= 0) toPlate.union(sBase[k] + FL[o], sBase[k - FL[o + 1]] + FL[o + 2]);
     const plateRoot = toPlate.find(PLATE);
     for (let c = 0; c < f.solid.n; c++) if (toPlate.find(sBase[k] + c) !== plateRoot) { solidFlags[k][c] = 1; perLayer.floating[k] += f.solid.area[c] * px2; }
     for (let o = 0; o < L.length; o += 3)

@@ -622,6 +622,11 @@ export interface LayerFacts {
   /** per solid component: pixels of its downward face with a gap under it short enough to fill in, and their centre sums */
   fuse: Float64Array;
   fsx: Float64Array;
+  /**
+   * (component, layers down, component there, pixels) quads: where a downward face's gap fills in, the piece it
+   * cures onto. The island check counts a piece joined through such a gap as joined.
+   */
+  fuseLinks?: Int32Array;
   fsy: Float64Array;
 }
 
@@ -648,7 +653,8 @@ export type LayerParts = ReturnType<typeof layerParts>;
  * The facts of layer C, given the layer below (null on layer 0), the overhang reach in pixels and the pixel size
  * (mm, for bridging); `far`, the layer slopeWindow below and its reach, for the slope check.
  */
-export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | null, nx: number, reach: number, under: Runs | null = null, margin = 1, pitch = 0, far: { runs: Runs; reach: number } | null = null) {
+export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | null, nx: number, reach: number, under: Runs | null = null, margin = 1, pitch = 0, far: { runs: Runs; reach: number } | null = null,
+  deep: { runs: Runs; label: Int32Array; d: number }[] = []) {
   const parts = layerParts(C, nx);
   const { sl, E, hl, nHoles } = parts;
   const solid = compStats(C, sl.label, sl.count);
@@ -679,17 +685,33 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
   // (closer, the gap is narrower than it is tall: a corner the bleed rounds off, such as around a support tip or a
   // wall's pixel steps, not a slot), and over something cured on one of the few layers under that
   const fuse = new Float64Array(sl.count), fsx = new Float64Array(sl.count), fsy = new Float64Array(sl.count);
-  if (below && under) {
-    const F = fuseSpans(C, below.runs, under, margin);
+  let fuseLinks: Int32Array = new Int32Array(0);
+  /** the component of C each span of S (inside C) lies in */
+  const labelsIn = (S: Runs) => {
+    const l = new Int32Array(S.x0.length);
     for (let j = 0, q = 0; j < C.start.length - 1; j++)
+      for (let e = S.start[j]; e < S.start[j + 1]; e++) { q = Math.max(q, C.start[j]); while (C.x1[q] < S.x0[e]) q++; l[e] = sl.label[q]; }
+    return l;
+  };
+  if (below && under) {
+    const F = fuseSpans(C, below.runs, under, margin), fl = labelsIn(F);
+    for (let j = 0; j < C.start.length - 1; j++)
       for (let e = F.start[j]; e < F.start[j + 1]; e++) {
-        q = Math.max(q, C.start[j]);
-        while (C.x1[q] < F.x0[e]) q++;
-        const c = sl.label[q], len = F.x1[e] - F.x0[e] + 1;
+        const c = fl[e], len = F.x1[e] - F.x0[e] + 1;
         fuse[c] += len; fsx[c] += ((F.x0[e] + F.x1[e] + 1) / 2) * len; fsy[c] += (j + 0.5) * len;
       }
+    // what each gap that fills in cures onto, on each of the layers under it: every downward-face pixel over one
+    // counts here, however close to the layer below (the margin only keeps corners out of the gap report)
+    if (deep.length) {
+      const F0 = runsOp(runsOp(C, below.runs, 'sub'), under, 'and');
+      if (F0.x0.length) {
+        const l0 = labelsIn(F0), out: number[] = [];
+        for (const D of deep) { const p = overlapPairs(F0, l0, D.runs, D.label); for (let o = 0; o < p.length; o += 3) out.push(p[o], D.d, p[o + 1], p[o + 2]); }
+        fuseLinks = Int32Array.from(out);
+      }
+    }
   }
-  const facts: LayerFacts = { px: runPixels(C), solid, unsup, usx, usy, solidLinks, hole, holeOwner, holeLinks, fuse, fsx, fsy };
+  const facts: LayerFacts = { px: runPixels(C), solid, unsup, usx, usy, solidLinks, hole, holeOwner, holeLinks, fuse, fsx, fsy, fuseLinks };
   return { facts, parts };
 }
 
@@ -700,7 +722,7 @@ export function fuseSpans(C: Runs, below: Runs, under: Runs, margin: number) {
 
 /** The typed arrays inside a LayerFacts, for transferring it between threads. */
 export function factBuffers(f: LayerFacts): ArrayBuffer[] {
-  return [f.solid.area, f.solid.sx, f.solid.sy, f.solid.box, f.unsup, f.usx, f.usy, f.solidLinks, f.hole.area, f.hole.sx, f.hole.sy, f.hole.box, f.holeOwner, f.holeLinks, f.fuse, f.fsx, f.fsy]
+  return [f.solid.area, f.solid.sx, f.solid.sy, f.solid.box, f.unsup, f.usx, f.usy, f.solidLinks, f.hole.area, f.hole.sx, f.hole.sy, f.hole.box, f.holeOwner, f.holeLinks, f.fuse, f.fsx, f.fsy, ...(f.fuseLinks ? [f.fuseLinks] : [])]
     .map((a) => a.buffer as ArrayBuffer);
 }
 
@@ -729,21 +751,28 @@ export function scanStack(t: Tris, g: Grid, reach: number, k0 = 0, k1 = g.nLayer
  */
 export function scanLayers(at: (k: number) => Runs, g: Grid, reach: number, k0 = 0, k1 = g.nLayers, gaps?: Uint8Array, slope = true): LayerFacts[] {
   const out: LayerFacts[] = [];
-  const hist = new Map<number, Runs>(), win = slope ? slopeWindow(g) : 0, sr = slopeReach(g);
+  const hist = new Map<number, Runs>(), labels = new Map<number, Int32Array>(), win = slope ? slopeWindow(g) : 0, sr = slopeReach(g);
+  // a layer's solid labels, for what a filled gap cures onto (kept as long as the runs)
+  const labelOf = (k: number) => { let l = labels.get(k); if (!l) { l = layerParts(hist.get(k)!, g.nx).sl.label; labels.set(k, l); } return l; };
   let below: { runs: Runs; parts: LayerParts } | null = null;
   for (let k = firstSliced(k0, gaps, win); k < k1; k++) {
     const runs = at(k);
     hist.set(k, runs);
     hist.delete(k - 1 - Math.max(gaps ? 64 : 1, win));
-    if (k < k0) { if (k === k0 - 1) below = { runs, parts: layerParts(runs, g.nx) }; continue; }
+    labels.delete(k - 1 - Math.max(gaps ? 64 : 1, win));
+    if (k < k0) { if (k === k0 - 1) { below = { runs, parts: layerParts(runs, g.nx) }; labels.set(k, below.parts.sl.label); } continue; }
     // the layers 2 … m+1 under this one, merged: where this layer's downward face finds one of them, the gap fills in
     let under: Runs | null = null;
-    const m = gaps ? gaps[k] : 0;
-    for (let i = 2; i <= m + 1 && k - i >= 0; i++) { const r = hist.get(k - i)!; under = under ? runsOp(under, r, 'or') : r; }
+    const m = gaps ? gaps[k] : 0, deep: { runs: Runs; label: Int32Array; d: number }[] = [];
+    for (let i = 2; i <= m + 1 && k - i >= 0; i++) { const r = hist.get(k - i)!; under = under ? runsOp(under, r, 'or') : r; deep.push({ runs: r, label: [] as unknown as Int32Array, d: i }); }
     const far = win && k - win >= 0 ? { runs: hist.get(k - win)!, reach: sr } : null;
-    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach, under, gapMargin(g, m), g.pitch, far);
+    // labels only when this layer has a downward face over a filled gap (most layers have none)
+    const needDeep = !!under && !!below && runsOp(runsOp(runs, below.runs, 'sub'), under, 'and').x0.length > 0;
+    if (needDeep) for (const D of deep) D.label = labelOf(k - D.d);
+    const r = scanLayer(runs, k === 0 ? null : below, g.nx, reach, under, gapMargin(g, m), g.pitch, far, needDeep ? deep : []);
     out.push(r.facts);
     below = { runs, parts: r.parts };
+    labels.set(k, r.parts.sl.label);
   }
   return out;
 }

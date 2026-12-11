@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bleedDepth, cureDepth, cureReport, findGaps, gapLayers, layerExposure } from '../../src/resin/cure';
-import { overhangReach } from '../../src/resin/issues';
+import { findIssues, overhangReach } from '../../src/resin/issues';
 import { gridFor, scanStack, type Tris } from '../../src/resin/layerscan';
 import { findResinPrinter } from '../../src/resin/printers';
 import { findResin } from '../../src/resin/resins';
@@ -78,6 +78,18 @@ describe('gaps that fill in', () => {
     const facts = split ? [...scanStack(t, g, 7, 0, split, gaps), ...scanStack(t, g, 7, split, g.nLayers, gaps)] : scanStack(t, g, 7, 0, g.nLayers, gaps);
     return { g, gaps, facts, found: findGaps(facts, g, gaps) };
   }
+
+  it('a piece over a gap that fills in is joined, not an island; over a taller gap it floats', () => {
+    // a 10 × 10 slab on the plate and a second one `gap` above it, nothing else joining them
+    const two = (gap: number) => boxes([[0, 0, 0, 10, 10, 1], [0, 0, 1 + gap, 10, 10, 2 + gap]]);
+    const s = generic();
+    expect(findIssues(scan(two(0.1), s).facts, scan(two(0.1), s).g).islands.length).toBe(0);
+    // split across two scans (as the workers do), the link still holds
+    const sp = scan(two(0.1), s, 21);
+    expect(findIssues(sp.facts, sp.g).islands.length).toBe(0);
+    const far = scan(two(0.5), s);
+    expect(findIssues(far.facts, far.g).islands.length).toBe(1);
+  });
 
   it('a slot shorter than the bleed closes, a taller one stays open', () => {
     const s = generic();
