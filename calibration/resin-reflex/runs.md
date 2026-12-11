@@ -7,7 +7,7 @@ Log the room and resin temperature, the resin's age and the film's age with each
 | Run | Date | Room / resin | Normal exposure | Slots open, coupon 1 | Slots open, coupon 2 | Post-cure | Notes |
 |---|---|---|---|---|---|---|---|
 | 1 | 2026-12-10 | cabinet 19 °C / resin 18.6 °C, heated by the printer (set 22 °C), 23.8 °C at its sensor when the print started (the vat may vary) | 1.9 s | (predicted 5–8) | (predicted 5–8) | | Blueprint: Z-compensation 0, anti-aliasing on, contour compensation off, fuzzing 0, suction-cup processing off. Film about halfway through its life. Resin a few months old, mixed thoroughly just before. |
-| 1b | 2026-12-10 | room 20.3 °C / resin heated by the printer again | 1.9 s | 8 only (predicted 5–8) | none (predicted 5–8) | | Redrawn plate A (`33ff17b`: curl plates tilted 45°, pieces nearer the middle). Tank cleaned after run 1's failure. Blueprint Z-compensation 0 (as in run 1). Predicted worst peel 37% at layer 123 (the 3 mm plate); the curl plates start at layer 81 (4 mm). |
+| 1b | 2026-12-10 | room 20.3 °C / resin heated by the printer again | 1.9 s | 8 only (predicted 5–8) | none (predicted 5–8) | 3 min, no heat, flipped halfway (Elegoo cure station, turntable) | Redrawn plate A (`33ff17b`: curl plates tilted 45°, pieces nearer the middle). Tank cleaned after run 1's failure. Blueprint Z-compensation 0 (as in run 1). Predicted worst peel 37% at layer 123 (the 3 mm plate); the curl plates start at layer 81 (4 mm). |
 | 2 | | | 3.5 s | (predicted 6–8) | (predicted 6–8) | | |
 
 **Run 1 (2026-12-10): the three curl plates, then flat (parallel to the film) on 32 tips of 0.6 mm, tore off
@@ -64,14 +64,16 @@ three, the 1 mm the most: `LOCKED` = 0.15 x measured / predicted would read 0.26
 doesn't fit all three. With the scan's floor for a bow near 0.01-0.03 mm, the 1 mm plate's bow is clear and the
 others only just above it. Not fitted yet: the post-cure scans come next.
 
-**Run 1b after post-cure (2026-12-11).** Post-cure: a few minutes in the cure station (details to add: minutes,
-flipped or on edge, heat). Top-side scan of all five pieces, plates top face up, walls standing on their rafts;
+**Run 1b after post-cure (2026-12-11).** Post-cure: all five together in an Elegoo cure station on its
+turntable, no heat, 3 min in all: 1:30 top face up, then the plates flipped onto their top faces and the walls
+turned 180°, then 1:30 more. So both faces got the same light, the top face first. Top-side scan of all five pieces, plates top face up, walls standing on their rafts;
 the plates told apart by how deep their side faces go (0.9 / 2.0 / 3.1 mm). Measured as before (1 mm cells, 1.2
 where the map widened them, smooth quadratic fit). The 1 mm plate's bow along its length doubled, 0.044 -> 0.085
 mm (flatness 0.050 -> 0.099); the 2 mm plate went 0.039 -> 0.049 and the 3 mm 0.042 -> 0.034, both within the
 scan's floor of each other. The walls read 0.009-0.029 mm on each face by the same method (predicted 0.004 /
 0.006), which puts this method's floor near 0.01-0.03 mm. WarpSim says post-cure barely changes curl; here it
-doubled the thinnest plate's. Taken together, curl is about the same or less as plates get thicker, the
+doubled the thinnest plate's, and its top face (cured first) came out more concave, so the extra bow isn't one
+face simply getting more light. Taken together, curl is about the same or less as plates get thicker, the
 opposite of the model's trend, and post-cure adds a lot to a thin plate. Only the 1 mm plate stands clearly
 above the floor, so these say more about the model's shape than its scale: no `LOCKED` fit from this run.
 
