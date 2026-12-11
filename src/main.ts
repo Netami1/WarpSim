@@ -124,6 +124,9 @@ interface State {
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
 const SEL_KEY = 'warpsim.selection';
 const MODE_KEY = 'warpsim.mode';
+/** resin Issues view: how opaque the part is when see-through, percent */
+const SEE_KEY = 'warpsim.seeOpacity';
+const SEE_DEFAULT = 40;
 const savedMode = (() => { try { return localStorage.getItem(MODE_KEY) === 'resin' ? 'resin' : 'fdm'; } catch { return 'fdm'; } })();
 type Selection = Pick<State, 'printerId' | 'filamentName' | 'processName' | 'plate'> & { plateMax?: number };
 const savedSel = (() => { try { return JSON.parse(localStorage.getItem(SEL_KEY) ?? 'null') as Selection | null; } catch { return null; } })();
@@ -206,6 +209,9 @@ function markStale() {
 // ------------------------------------------------------------------ viewer
 
 const viewer = new Viewer($('viewport'));
+viewer.seeOpacity = (() => {
+  try { const v = Number(localStorage.getItem(SEE_KEY)); return v >= 10 && v <= 90 ? v / 100 : SEE_DEFAULT / 100; } catch { return SEE_DEFAULT / 100; }
+})();
 viewerReady = true;
 /** The aux fan arrow follows the printer's fan side and the speed set; at 0% it is hidden. */
 /** What the 3D view draws from the settings: the aux fan arrow and the brim. */
@@ -321,7 +327,7 @@ function renderViewControls() {
   host.innerHTML = `${overlayButton('view-controls', 'view controls')}
     <label class="vc-keep">View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : r || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
     ${st.mode === 'resin' && st.resinRun && isLayerView() ? `<label title="${viewer.mode === 'layer' ? 'Cuts the part away above this layer, its cut face coloured by issue; the top layer shows the whole part' : 'The layer shown'}">Layer <input id="vc-layer" type="range" min="1" max="${shownRun()!.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
-    ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label title="Show the part see-through, so the issues painted inside it show"><input id="vc-see" type="checkbox" ${viewer.seeThrough ? 'checked' : ''}> See-through</label>` : ''}
+    ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label title="Show the part see-through, so the issues painted inside it show"><input id="vc-see" type="checkbox" ${viewer.seeThrough ? 'checked' : ''}> See-through</label>${viewer.seeThrough ? `<label title="How opaque the part is when see-through"><input id="vc-seeop" type="range" min="10" max="90" step="5" value="${Math.round(viewer.seeOpacity * 100)}" style="width:80px"> <span id="vc-seeopv">${Math.round(viewer.seeOpacity * 100)}%</span></label>` : ''}` : ''}
     ${r && (isWarpMode(viewer.mode) || ['bed', 'strain'].includes(viewer.mode)) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && isWarpMode(viewer.mode) ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
@@ -344,7 +350,14 @@ function renderViewControls() {
   };
   $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; if (st.mode === 'resin') showResinLayer(); else viewer.refresh(); renderViewControls(); };
   const see = document.getElementById('vc-see') as HTMLInputElement | null;
-  if (see) see.onchange = () => { viewer.seeThrough = see.checked; showResinLayer(); };
+  if (see) see.onchange = () => { viewer.seeThrough = see.checked; showResinLayer(); renderViewControls(); };
+  const seeOp = document.getElementById('vc-seeop') as HTMLInputElement | null;
+  if (seeOp) seeOp.oninput = () => {
+    viewer.seeOpacity = +seeOp.value / 100;
+    $('vc-seeopv').textContent = `${seeOp.value}%`;
+    try { localStorage.setItem(SEE_KEY, seeOp.value); } catch { /* private mode */ }
+    viewer.refresh();
+  };
   const ly = document.getElementById('vc-layer') as HTMLInputElement | null;
   if (ly) ly.oninput = () => { st.resinLayer = +ly.value - 1; $('vc-layerv').textContent = resinLayerLabel(); showResinLayerSoon(); };
   const ex = document.getElementById('vc-ex') as HTMLInputElement | null;
@@ -652,8 +665,9 @@ async function simulateResin() {
     st.resinLayer = g.nLayers - 1;
     lastRun.resin = key;
     st.stale = false;
-    // the issues painted on the part, as a slicer shades overhangs
+    // the issues painted on the part, as a slicer shades overhangs, seen through it
     viewer.mode = 'layer';
+    viewer.seeThrough = true;
     showResinLayer();
     if (s.curl) startCurl(mesh, s);
   } catch (e) {
@@ -1053,7 +1067,7 @@ runButtonsReady = true;
 // source, then reload. (The copy of the slicer's presets stays cached; it is data, not a setting.)
 $('btn-reset').onclick = () => {
   if (!confirm('Reset WarpSim? This removes the loaded model and results and puts every setting back to its default.')) return;
-  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); localStorage.removeItem(LAYOUT_KEY); localStorage.removeItem(MODE_KEY); localStorage.removeItem(OVERLAY_KEY); } catch { /* private mode */ }
+  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); localStorage.removeItem(LAYOUT_KEY); localStorage.removeItem(MODE_KEY); localStorage.removeItem(OVERLAY_KEY); localStorage.removeItem(SEE_KEY); } catch { /* private mode */ }
   location.reload();
 };
 setBusy(false);

@@ -202,6 +202,8 @@ export class Viewer {
   private paintSrc: { mesh: MeshData; cls: Uint8Array } | null = null;
   /** In the Layers view, the part is drawn see-through so the issues painted inside it show. */
   seeThrough = false;
+  /** how opaque the part is when see-through (0–1); auto-fix's supports and the cut face a little more */
+  seeOpacity = 0.4;
   private stencilGeo: THREE.BufferGeometry | null = null;
   private cap: { h: number; layer: number; vals: Float32Array } | null = null;
   /** the simulated mesh, for telling whether a point of the cut is inside the part */
@@ -923,17 +925,20 @@ export class Viewer {
     const see = this.seeThrough && this.mode === 'layer';
     for (const mesh of this.objMeshes.values()) {
       const m = mesh.material as THREE.MeshStandardMaterial;
-      m.opacity = ghost ? 0.18 : see ? 0.22 : 1;
+      m.opacity = ghost ? 0.18 : see ? this.seeOpacity : 1;
+      // faded, drawn after the see-through plate (2) and its grid (3): it writes no depth, so they would cover it
+      mesh.renderOrder = ghost || see ? 3.5 : 0;
       m.depthWrite = !ghost && !see;
       m.needsUpdate = true;
     }
     for (const mesh of this.fixGroup.children as THREE.Mesh[]) {
       const m = mesh.material as THREE.MeshStandardMaterial;
       if (m.depthTest === false) continue; // the cuts are see-through already
-      m.opacity = see ? 0.35 : 1;
+      m.opacity = see ? Math.min(1, this.seeOpacity + 0.15) : 1;
+      mesh.renderOrder = see ? 3.6 : 2;
       m.depthWrite = !see;
     }
-    if (this.overlay) (this.overlay.material as THREE.MeshBasicMaterial).opacity = see ? 0.55 : 1;
+    if (this.overlay) (this.overlay.material as THREE.MeshBasicMaterial).opacity = see ? Math.min(1, this.seeOpacity + 0.3) : 1;
     if (!r || this.mode === 'model' || overlay || !this.simMesh) { if (!overlay) this.onLegend(null); return; }
     if (isWarpMode(this.mode)) this.buildWarpSurface(r);
     else this.buildFieldSurface(r);
