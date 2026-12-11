@@ -22,9 +22,11 @@ import { defaultResinSettings } from './resin/settings';
 import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
 import { QSTRIDE } from './resin/fix/columns';
-import { columnsWith, layersWith, releaseResinWorkers, scanFileInWorkers, scanInWorkers, scanWith, type LayerInput } from './resin/run';
+import { columnsWith, layersWith, releaseResinWorkers, scanWith, type LayerInput } from './resin/run';
 import { autoFix, fixableCount, geomOf, recheck, type AutoFix, type FixEnv } from './resin/fix/autofix';
-import { fixLayer, fixedSource, moveGeom, shapesTris, type Shape } from './resin/fix/shapes';
+import { fixLayer, fixedSource, moveGeom, noGeom, shapesTris, type FixGeom, type Shape } from './resin/fix/shapes';
+import { cavityMesh, holeRods, placeHole, HOLE_DEFAULT, HOLE_SIZES } from './resin/partcut';
+import { WALL_DEFAULT, WALL_MAX, WALL_MIN } from './resin/hollow';
 import { fixedPieces, saveFixed } from './resin/fix/export';
 import { meshSoup, piecesStl, threeMfBytes, type Piece } from './io/exportPlate';
 import { cleanRegion, DEFAULT_LIFT, pickResinOrient, shortlist, type MeshScore, type ResinOrientResult, type SliceScore } from './resin/orient';
@@ -258,6 +260,25 @@ viewer.onCleanPicked = (id, tri) => {
   viewer.setObjects(st.objects, st.mode === 'resin');
   renderSidebar();
 };
+viewer.onHolePicked = (id, p, n) => {
+  const o = st.objects.find((q) => q.id === id);
+  if (!o || st.busy) return;
+  st.selId = id;
+  // a click on a hole removes it; elsewhere it drills one
+  const near = (o.holes ?? []).findIndex((h) => { const rods = holeRods({ ...o, holes: [h] }); const a = rods[0].a, b = rods[0].b; return segDist(p, a, b) <= h.d / 2 + 0.3; });
+  if (near >= 0) { o.holes!.splice(near, 1); st.orientMsg = ''; sceneChanged(); return; }
+  const h = placeHole(o, p, n, holeSize);
+  if ('why' in h) { st.orientMsg = h.why; renderSidebar(); return; }
+  (o.holes ??= []).push(h);
+  st.orientMsg = '';
+  sceneChanged();
+};
+/** Distance from p to the segment ab. */
+function segDist(p: number[], a: number[], b: number[]) {
+  const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+  const t = Math.max(0, Math.min(1, (ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2]) / (ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2 || 1)));
+  return Math.hypot(ap[0] - t * ab[0], ap[1] - t * ab[1], ap[2] - t * ab[2]);
+}
 viewer.onObjectRotated = (id, axis, deg) => {
   const o = st.objects.find((q) => q.id === id);
   if (!o || st.busy) return;
@@ -652,9 +673,11 @@ async function simulateResin() {
   resinAbort = new AbortController();
   try {
     const gaps = gapLayers(s, g.nLayers), prog = (f: number) => showProgress('Checking each layer', f);
+    // the drain holes placed by hand are part of the print from the start
+    const user = userGeom(), ug = user.cut.length ? user : null;
     const facts = gFile && sl
-      ? await scanFileInWorkers(sl.model.file, gFile, reach / pitch, gaps, prog, resinAbort.signal)
-      : await scanInWorkers(mesh, g, reach / pitch, gaps, prog, resinAbort.signal);
+      ? await scanWith({ file: sl.model.file }, gFile, reach / pitch, gaps, ug && moveGeom(ug, -sl.off[0], -sl.off[1], -sl.off[2]), prog, resinAbort.signal)
+      : await scanWith({ mesh }, g, reach / pitch, gaps, ug, prog, resinAbort.signal);
     if (mesh !== st.mesh) return;
     st.resinFile = gFile && sl ? { grid: gFile, src: allLayers(sl.model.file), cache: new Map() } : null;
     st.resinRun = resinRun(facts, g, s, reach, gaps);
@@ -789,8 +812,23 @@ function showFixShapes() {
   const g = geomOf(st.fix!.r.fixes);
   viewer.setFixes(shapesTris(g.add, 16), shapesTris(g.cut, 24));
 }
-/** The part's own layers on plate grid g: the sliced file's own image (a few kept), or the mesh sliced again. */
+/** The drain holes placed by hand on the parts of the plate shown, as cuts in its coordinates. */
+function userGeom(): FixGeom {
+  if (st.mode !== 'resin') return noGeom();
+  const L = layout(), [ox, oy] = plateOrigin(st.plateSel, L);
+  return { add: [], cut: st.objects.filter((o) => placement(o, L).plate === st.plateSel).flatMap((o) => holeRods(o, o.x - ox, o.y - oy, o.lift ?? 0)) };
+}
+/** The fixes with the drain holes placed by hand added. */
+function withUser(f: FixGeom | null): FixGeom | null {
+  const u = userGeom();
+  return u.cut.length ? { add: f?.add ?? [], cut: [...(f?.cut ?? []), ...u.cut] } : f;
+}
+/** The part's layers on plate grid g as checked: its own, with the drain holes placed by hand cut out. */
 function baseSource(g: Grid): (k: number) => Runs {
+  return fixedSource(ownSource(g), userGeom(), g);
+}
+/** The part's own layers on plate grid g: the sliced file's own image (a few kept), or the mesh sliced again. */
+function ownSource(g: Grid): (k: number) => Runs {
   const fs = st.resinFile;
   if (fs) {
     // the file's layers are decoded in its own mm: g moved back by the offset (the fixed print's grid can be larger)
@@ -836,7 +874,7 @@ function dropFix() {
 function fixEnv(input: LayerInput): FixEnv {
   const s = st.resin, reach = overhangReach(s), o = st.resinOff, file = 'file' in input;
   const g2 = (g: Grid): Grid => (file ? { ...g, origin: [g.origin[0] - o[0], g.origin[1] - o[1]], z0: g.z0 - o[2] } : g);
-  const f2 = (f: ReturnType<typeof geomOf>) => (file ? moveGeom(f, -o[0], -o[1], -o[2]) : f);
+  const f2 = (f: ReturnType<typeof geomOf>) => { const h = withUser(f)!; return file ? moveGeom(h, -o[0], -o[1], -o[2]) : h; };
   return {
     s, reach,
     scan: (g, fix, gaps, prog, only) => scanWith(input, g2(g), reach / g.pitch, gaps, f2(fix), prog, resinAbort?.signal, only),
@@ -904,12 +942,17 @@ const fixGroup = (w: string): FixWhat => (w === 'support' ? 'support' : w === 'r
 
 /** What the plate shown has that the loaded file did not, each a change that can be left out of the export. */
 function exportItems(): ExpItem[] {
-  const L = layout(), on = st.objects.filter((o) => placement(o, L).plate === st.plateSel), sliced = !!(slicedOnPlate() && st.fix && 'file' in st.fix.input);
+  const L = layout(), on = st.objects.filter((o) => placement(o, L).plate === st.plateSel), sliced = slicedSave();
   const items: ExpItem[] = [];
   if (on.length > 1) for (const o of on) items.push({ key: `part:${o.id}`, label: esc(o.name) });
   if (!sliced && on.some((o) => !isIdentity(o.rot))) items.push({ key: 'turn', label: on.length > 1 ? 'Parts turned from the file' : 'Turned from the file', hint: 'Untick to save as the file had it, sitting on the plate where it is now.' });
   const lift = st.mode === 'resin' && !sliced ? Math.max(0, ...on.map((o) => o.lift ?? 0)) : 0;
   if (lift > 0) items.push({ key: 'lift', label: `Raised ${+lift.toFixed(2)} mm off the plate` });
+  if (st.mode === 'resin') {
+    const hol = on.filter((o) => o.hollow?.inner), nh = on.reduce((n, o) => n + (o.holes?.length ?? 0), 0);
+    if (hol.length && !sliced) { const w = [...new Set(hol.map((o) => o.hollow!.wall))]; items.push({ key: 'hollow', label: `Hollowed (walls ${w.join(', ')} mm)` }); }
+    if (nh) items.push({ key: 'myholes', label: `Drain holes you placed (${nh})` });
+  }
   const fx = st.fix;
   if (fx) {
     // the fixes were made for the part as turned and raised: without those they would be in the wrong place
@@ -927,8 +970,12 @@ function exportItems(): ExpItem[] {
 }
 const expOn = (it: ExpItem) => !it.off && !expOff.has(it.key);
 
+/** Whether the plate is saved as the sliced file with changes drawn into its layers. */
+function slicedSave() {
+  return !!slicedOnPlate() && (st.fix ? 'file' in st.fix.input : userGeom().cut.length > 0);
+}
 function exportHtml() {
-  const items = exportItems(), sliced = slicedOnPlate() && st.fix && 'file' in st.fix.input ? st.sliced!.model.file : null;
+  const items = exportItems(), sliced = slicedSave() ? st.sliced!.model.file : null;
   const rows = items.map((it) => it.key
     ? `<label class="exp-row${it.off ? ' muted' : ''}" ${it.hint ? `title="${it.hint}"` : ''}><input type="checkbox" data-exp="${it.key}" ${expOn(it) ? 'checked' : ''} ${it.off ? 'disabled' : ''}> ${it.label}${it.off ? ` <span class="muted">(${it.off})</span>` : ''}</label>`
     : `<div class="note">${it.hint}</div>`).join('');
@@ -972,16 +1019,22 @@ async function exportPlate() {
     await nextFrame();
     let out: { blob: Blob; name: string; note?: string };
     const sl = slicedOnPlate();
-    if (sl && fx && 'file' in fx.input) {
-      const o = st.resinOff;
-      out = await saveFixed(fx.input, moveGeom(geomOf(fixes), -o[0], -o[1], -o[2]), st.modelName || 'part', (f) => showProgress('Saving', f, false));
+    if (sl && slicedSave()) {
+      const o = sl.off, g = geomOf(fixes), mine = isOn('myholes') ? userGeom().cut : [];
+      out = await saveFixed(fx && 'file' in fx.input ? fx.input : { file: sl.model.file }, moveGeom({ add: g.add, cut: [...g.cut, ...mine] }, -o[0], -o[1], -o[2]), st.modelName || 'part', (f) => showProgress('Saving', f, false));
     } else {
+      const resin = st.mode === 'resin';
+      const cut: Shape[] = [];
       const parts = on.filter((o) => isOn(`part:${o.id}`)).map((o) => {
-        const m = isOn('turn') ? o.mesh : toObject(o.base, o.id, o.name).mesh;
-        return { o, name: o.name, tris: meshSoup(m, o.x - ox, o.y - oy, st.mode === 'resin' && isOn('lift') ? (o.lift ?? 0) : 0), add: [] as Shape[] };
+        // the part as saved: turned or as in the file; its hollow and holes go with it either way
+        const v: SceneObject = isOn('turn') ? o : { ...o, rot: IDENTITY, mesh: toObject(o.base, o.id, o.name).mesh };
+        const dx = o.x - ox, dy = o.y - oy, dz = resin && isOn('lift') ? (o.lift ?? 0) : 0;
+        const cav = resin && isOn('hollow') ? cavityMesh(v) : null;
+        if (resin && isOn('myholes')) cut.push(...holeRods(v, dx, dy, dz));
+        // the cavity's surface facing out of it: the solid cut away
+        return { o, name: o.name, tris: meshSoup(v.mesh, dx, dy, dz), add: [] as Shape[], cavity: cav ? meshSoup({ positions: cav.positions, indices: flipTris(cav.indices) }, dx, dy, dz) : undefined };
       });
       // each added fix goes with the part it was made for: the one nearest the issue it answers
-      const cut: Shape[] = [];
       for (const f of fixes) {
         if (f.op === 'cut') { cut.push(...f.shapes); continue; }
         const [x, y] = f.for.at, d = (o: SceneObject) => Math.hypot(Math.max(0, Math.abs(x - (o.x - ox)) - o.half[0]), Math.max(0, Math.abs(y - (o.y - oy)) - o.half[1]));
@@ -989,7 +1042,7 @@ async function exportPlate() {
         parts.find((p) => p.o === own)?.add.push(...f.shapes);
       }
       if (!parts.length) { alert('Nothing to save: every part is unticked.'); return; }
-      const r = fixes.length ? await fixedPieces(parts, cut) : { pieces: parts.map((p): Piece => ({ name: p.name, tris: p.tris })) };
+      const r = fixes.length || cut.length || parts.some((p) => p.cavity) ? await fixedPieces(parts, cut) : { pieces: parts.map((p): Piece => ({ name: p.name, tris: p.tris })) };
       const bytes = expFmt === '3mf' ? threeMfBytes(r.pieces) : piecesStl(r.pieces);
       out = { blob: new Blob([bytes as BlobPart], { type: expFmt === '3mf' ? 'model/3mf' : 'model/stl' }), name: `${name}-${tag}.${expFmt}`, note: r.note };
     }
@@ -1002,6 +1055,12 @@ async function exportPlate() {
   } catch (e) {
     alert(`Could not save: ${(e as Error).message}`);
   } finally { setBusy(false); }
+}
+/** Triangle indices facing the other way. */
+function flipTris(I: Uint32Array) {
+  const J = I.slice();
+  for (let t = 0; t < J.length; t += 3) { J[t + 1] = I[t + 2]; J[t + 2] = I[t + 1]; }
+  return J;
 }
 /** Jumps the Issues view to height z. */
 function goToZ(z: number) {
@@ -1059,6 +1118,7 @@ async function runOptimize() {
 function setMode(m: State['mode']) {
   if (st.busy || m === st.mode) return;
   if (cleanOn) setClean(false);
+  if (holesOn) setHoles(false);
   st.mode = m;
   try { localStorage.setItem(MODE_KEY, m); } catch { /* private mode */ }
   showMode();
@@ -1246,7 +1306,7 @@ function sceneChanged(reframe = false) {
   stopCurl();
   if (!st.objects.some((o) => o.id === st.selId)) { st.selId = null; selectOnPlate(); }
   viewer.select(st.selId);
-  st.mesh = plateMesh(st.objects, st.plateSel, layout(), st.mode === 'resin');
+  st.mesh = plateMesh(st.objects, st.plateSel, layout(), st.mode === 'resin', st.mode === 'resin' ? cavityMesh : undefined);
   // the resin workers keep the last mesh's triangles: a new mesh starts them afresh
   releaseResinWorkers();
   st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
@@ -1291,6 +1351,7 @@ function setFaceMode(on: boolean) {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && st.faceMode) setFaceMode(false);
   else if (e.key === 'Escape' && cleanOn) setClean(false);
+  else if (e.key === 'Escape' && holesOn) setHoles(false);
   else if (e.key === 'Escape' && rotateOn) setRotate(false);
   // R toggles the rotate rings, as in slicers (not while typing)
   const typing = e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
@@ -1404,6 +1465,40 @@ function setClean(on: boolean) {
   viewer.setCleanMode(on);
   renderSidebar();
 }
+/** resin: a click on a part places a drain hole */
+let holesOn = false;
+let holeSize = HOLE_DEFAULT;
+let wallDefault = WALL_DEFAULT;
+function setHoles(on: boolean) {
+  holesOn = on;
+  if (on && st.faceMode) setFaceMode(false);
+  if (on && cleanOn) setClean(false);
+  if (on && viewer.mode !== 'model') { viewer.mode = 'model'; viewer.refresh(); renderViewControls(); }
+  viewer.setHoleMode(on);
+  renderSidebar();
+}
+/** Hollows a part to walls `wall` mm thick on the worker pool; the old results no longer apply. */
+async function hollowPart(o: SceneObject, wall: number) {
+  if (st.busy) return;
+  o.hollow = { wall };
+  st.orientMsg = '';
+  setBusy(true);
+  showProgress('Hollowing', null, false);
+  try {
+    const r = await poolCall({ type: 'resin-hollow', mesh: o.base, wall });
+    if (r.type === 'resin-hollow') o.hollow = 'why' in r.result ? { wall, why: r.result.why } : { wall, ...r.result };
+  } catch (e) {
+    o.hollow = { wall, why: `Hollowing failed: ${(e as Error).message}` };
+  } finally { setBusy(false); }
+  sceneChanged();
+}
+function hollowNote(o: SceneObject) {
+  const h = o.hollow!;
+  if (h.why) return h.why;
+  if (!h.inner) return 'Hollowing…';
+  const ml = h.volume! / 1000, sealed = !o.holes?.length;
+  return `${ml < 10 ? ml.toFixed(1) : Math.round(ml)} ml of resin saved${h.cavities! > 1 ? ` in ${h.cavities} hollows` : ''} (worked on ${h.voxel!.toFixed(2)} mm voxels). ${sealed ? 'Sealed, it traps uncured resin, which can crack the part later: add drain holes.' : ''}`;
+}
 /** Area of a part's triangles, mm². */
 function trisArea(o: SceneObject, tris: number[]) {
   const P = o.mesh.positions, I = o.mesh.indices;
@@ -1444,6 +1539,11 @@ function orientHtml() {
     ${st.mode === 'resin' ? `<div class="orient-row tight"><span class="muted">Raise off the plate</span><input id="or-lift" type="number" min="0" max="50" step="0.5" value="${o.lift ?? 0}" style="width:64px"><span class="muted">mm</span></div>
     <div class="orient-row tight"><button id="or-clean" class="${cleanOn ? 'active' : ''}" title="Click the part where it must stay free of support marks (a face, a detailed side); click a marked side to unmark it. Auto-orient turns it away from the plate.">${cleanOn ? 'Click the side…' : 'Keep clean'}</button>${o.clean?.length ? `<span class="muted">${mm2(trisArea(o, o.clean))} mm² marked</span><button id="or-clean-clear" class="link">Clear</button>` : '<span class="muted">nothing marked</span>'}</div>
     ${cleanOn ? '<div class="note">Click the part where it must stay free of support marks: a face, or a side of a detailed area (marked in teal). Click a marked side to unmark it. Esc when done. Auto-orient keeps it away from the plate, so the supports go elsewhere; fine detail is kept away on its own.</div>' : ''}
+    <div class="orient-row tight"><label class="exp-row" title="Hollow the part, leaving walls this thick: less resin and less pull on each layer. A hollow needs drain holes."><input type="checkbox" id="or-hollow" ${o.hollow ? 'checked' : ''}> Hollow</label><span class="muted">walls</span><input id="or-wall" type="number" min="${WALL_MIN}" max="${WALL_MAX}" step="0.1" value="${o.hollow?.wall ?? wallDefault}" style="width:56px"><span class="muted">mm</span></div>
+    ${o.hollow ? `<div class="note">${hollowNote(o)}</div>` : ''}
+    <div class="orient-row tight"><button id="or-holes" class="${holesOn ? 'active' : ''}" title="Click the part to drill a drain hole there, straight in through the wall; click a hole to remove it">${holesOn ? 'Click the part…' : 'Drain holes'}</button><select id="or-hole-d" title="Size of the next hole">${HOLE_SIZES.map((d) => `<option value="${d}" ${d === holeSize ? 'selected' : ''}>${d} mm</option>`).join('')}</select>${o.holes?.length ? `<span class="muted">${o.holes.length} placed</span><button id="or-holes-clear" class="link">Clear</button>` : ''}</div>
+    ${o.holes?.length ? `<div class="hole-list">${o.holes.map((h, i) => `<div class="orient-row tight"><span class="muted">Hole ${i + 1}</span><select data-hole="${i}">${HOLE_SIZES.concat(HOLE_SIZES.includes(h.d) ? [] : [h.d]).map((d) => `<option value="${d}" ${d === h.d ? 'selected' : ''}>${d} mm</option>`).join('')}</select><span class="muted">${h.len.toFixed(1)} mm deep</span><button class="link" data-hole-del="${i}" title="Remove this hole">✕</button></div>`).join('')}</div>` : ''}
+    ${holesOn ? '<div class="note">Click the part where a hole should go: it is drilled straight in, through the wall into the hollow. Click a hole to remove it. Esc when done. Two holes drain best: one low, near the plate, so resin runs out, and one high so air gets in. A single hole toward the film can leave a suction cup.</div>' : ''}
     <div class="note">Resin parts usually print raised on supports, ${DEFAULT_LIFT} mm or so: the first layers are over-exposed to grip the plate, so they spread and are hard to get off. 0 puts the part on the plate.${(o.lift ?? 0) > 0 ? ' A raised part needs supports: after Simulate, Auto-fix adds them.' : ''}</div>` : ''}
     ${st.faceMode ? '<div class="note">Click a flat face of a part in the view to put it face down on the bed. Esc cancels.</div>' : ''}
     ${st.orientMsg ? `<div class="note">${st.orientMsg}</div>` : ''}
@@ -1458,6 +1558,31 @@ function wireOrient(host: HTMLElement) {
   if (cb) cb.onclick = () => { if (!st.busy) setClean(!cleanOn); };
   const cc = host.querySelector<HTMLButtonElement>('#or-clean-clear');
   if (cc) cc.onclick = () => { if (st.busy) return; o.clean = []; st.orientMsg = ''; viewer.setObjects(st.objects, true); renderSidebar(); };
+  const hol = host.querySelector<HTMLInputElement>('#or-hollow'), wall = host.querySelector<HTMLInputElement>('#or-wall');
+  const wallVal = () => { const v = parseFloat(wall!.value); return Number.isFinite(v) && v >= WALL_MIN && v <= WALL_MAX ? v : null; };
+  if (hol) hol.onchange = () => {
+    if (st.busy) { hol.checked = !!o.hollow; return; }
+    if (!hol.checked) { o.hollow = undefined; st.orientMsg = ''; sceneChanged(); return; }
+    void hollowPart(o, wallVal() ?? wallDefault);
+  };
+  if (wall) wall.onchange = () => {
+    const v = wallVal();
+    if (st.busy || v === null) { wall.value = String(o.hollow?.wall ?? wallDefault); return; }
+    wallDefault = v;
+    if (o.hollow) void hollowPart(o, v);
+  };
+  const hb = host.querySelector<HTMLButtonElement>('#or-holes');
+  if (hb) hb.onclick = () => { if (!st.busy) setHoles(!holesOn); };
+  const hd = host.querySelector<HTMLSelectElement>('#or-hole-d');
+  if (hd) hd.onchange = () => { holeSize = parseFloat(hd.value); };
+  const hc = host.querySelector<HTMLButtonElement>('#or-holes-clear');
+  if (hc) hc.onclick = () => { if (st.busy) return; o.holes = []; st.orientMsg = ''; sceneChanged(); };
+  host.querySelectorAll<HTMLSelectElement>('select[data-hole]').forEach((s) => {
+    s.onchange = () => { const h = o.holes?.[+s.dataset.hole!]; if (!h || st.busy) return; h.d = parseFloat(s.value); sceneChanged(); };
+  });
+  host.querySelectorAll<HTMLButtonElement>('button[data-hole-del]').forEach((b) => {
+    b.onclick = () => { if (st.busy || !o.holes) return; o.holes.splice(+b.dataset.holeDel!, 1); sceneChanged(); };
+  });
   const lift = host.querySelector<HTMLInputElement>('#or-lift');
   if (lift) lift.onchange = () => {
     const v = parseFloat(lift.value);
@@ -2042,7 +2167,9 @@ function modelSize() {
   for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], p[i + c]); mx[c] = Math.max(mx[c], p[i + c]); }
   const size = ` · ${(mx[0] - mn[0]).toFixed(1)} × ${(mx[1] - mn[1]).toFixed(1)} × ${(mx[2] - mn[2]).toFixed(1)} mm`;
   if (st.sliced && st.objects.some((o) => o.id === st.sliced!.objId)) return `${size} · sliced`;
-  return `${size} · ${(st.mesh.indices.length / 3).toLocaleString()} triangles`;
+  // the parts' own triangles: a hollow's cavity surface is WarpSim's, not the file's
+  const L = layout(), own = st.objects.filter((o) => placement(o, L).plate === st.plateSel).reduce((n, o) => n + o.mesh.indices.length / 3, 0);
+  return `${size} · ${own.toLocaleString()} triangles`;
 }
 
 // ------------------------------------------------------------------ results

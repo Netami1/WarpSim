@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 import { autoOrient } from '../io/orient';
+import { hollowMesh } from '../resin/hollow';
 import { meshScores, orientCandidates, partScale, sliceScore } from '../resin/orient';
 import type { MeshData, WorkerRequest, WorkerResponse } from './types';
 import { WarpSession } from './warp';
@@ -29,6 +30,11 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       if (req.step === 'candidates') post({ id: req.id, type: 'resin-orient', downs: orientCandidates(req.mesh), scale: partScale(req.mesh) });
       else if (req.step === 'mesh') post({ id: req.id, type: 'resin-orient', mesh: meshScores(req.mesh, req.downs!, req.plate, req.clean) });
       else post({ id: req.id, type: 'resin-orient', slice: req.downs!.map((d) => sliceScore(req.mesh, d)) });
+      return;
+    }
+    if (req.type === 'resin-hollow') {
+      const result = hollowMesh(req.mesh, req.wall);
+      post({ id: req.id, type: 'resin-hollow', result }, 'inner' in result ? [result.inner.positions.buffer, result.inner.indices.buffer] : []);
       return;
     }
     const s = sessionFor(req.mesh);

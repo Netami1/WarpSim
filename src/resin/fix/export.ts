@@ -91,12 +91,21 @@ function trisOf(part: { getMesh(): { triVerts: Uint32Array; vertProperties: Floa
   return T;
 }
 
+/** The same triangles facing the other way. */
+function flipped(T: Float32Array) {
+  const o = T.slice();
+  for (let i = 0; i < o.length; i += 9) for (let a = 0; a < 3; a++) { o[i + 3 + a] = T[i + 6 + a]; o[i + 6 + a] = T[i + 3 + a]; }
+  return o;
+}
+
 /**
- * The plate's parts with their fixes, each part and its supports (and raft) as separate pieces, the holes cut out
- * of both (with manifold-3d). A part that is not a closed solid keeps no holes; the note says which and where.
+ * The plate's parts with their fixes, each part and its supports (and raft) as separate pieces, a hollowed part's
+ * cavity (`cavity`: its surface, facing out of the cavity) and the holes cut out (with manifold-3d). A part that is
+ * not a closed solid keeps no holes and is saved with its cavity as a second shell inside it, facing in (which
+ * slicers read as hollow); the note says which and where the holes go.
  */
-export async function fixedPieces(parts: { name: string; tris: Float32Array; add: Shape[] }[], cut: Shape[]): Promise<{ pieces: Piece[]; note?: string }> {
-  if (!cut.length) {
+export async function fixedPieces(parts: { name: string; tris: Float32Array; add: Shape[]; cavity?: Float32Array }[], cut: Shape[]): Promise<{ pieces: Piece[]; note?: string }> {
+  if (!cut.length && !parts.some((p) => p.cavity)) {
     const pieces: Piece[] = [];
     for (const p of parts) {
       pieces.push({ name: p.name, tris: p.tris });
@@ -109,17 +118,23 @@ export async function fixedPieces(parts: { name: string; tris: Float32Array; add
   const keep: Keep = (x) => { made.push(x); return x; };
   const open: string[] = [];
   try {
-    const holes = keep(M.Manifold.union(cut.map((r) => keep(rodManifold(M, r as Rod)))));
+    const holes = cut.length ? keep(M.Manifold.union(cut.map((r) => keep(rodManifold(M, r as Rod))))) : null;
     const pieces: Piece[] = [];
     for (const p of parts) {
-      try { pieces.push({ name: p.name, tris: trisOf(keep(solidOf(M, p.tris, keep).subtract(holes))) }); } catch { open.push(p.name); pieces.push({ name: p.name, tris: p.tris }); }
+      try {
+        let s = solidOf(M, p.tris, keep);
+        if (p.cavity) s = keep(s.subtract(solidOf(M, p.cavity, keep)));
+        if (holes) s = keep(s.subtract(holes));
+        pieces.push({ name: p.name, tris: trisOf(s) });
+      } catch { open.push(p.name); pieces.push({ name: p.name, tris: p.cavity ? cat(p.tris, flipped(p.cavity)) : p.tris }); }
       if (p.add.length) {
         // holes are cut through the supports too, as in the check (a support across a drain does not plug it)
         const sup = keep(M.Manifold.union(p.add.map((c) => keep(addManifold(M, c)))));
-        pieces.push({ name: `${p.name} supports`, tris: trisOf(keep(sup.subtract(holes))) });
+        pieces.push({ name: `${p.name} supports`, tris: trisOf(holes ? keep(sup.subtract(holes)) : sup) });
       }
     }
-    return { pieces, note: open.length ? `${open.join(', ')} ${open.length === 1 ? 'is' : 'are'} not a closed solid, so the holes could not be cut into ${open.length === 1 ? 'it' : 'them'}. Drill them in your slicer:\n${holeList(cut as Rod[])}` : undefined };
+    const what = cut.length ? `the holes could not be cut into ${open.length === 1 ? 'it' : 'them'}` : 'the hollow is saved as a second shell inside';
+    return { pieces, note: open.length ? `${open.join(', ')} ${open.length === 1 ? 'is' : 'are'} not a closed solid, so ${what}.${cut.length ? ` Drill them in your slicer:\n${holeList(cut as Rod[])}` : ''}` : undefined };
   } finally {
     for (const x of made) { try { x.delete(); } catch { /* already gone */ } }
   }

@@ -3,6 +3,7 @@
 
 import type { OrientResult } from '../io/orient';
 import type { MeshScore, OrientScale, SliceScore } from '../resin/orient';
+import type { HollowResult } from '../resin/hollow';
 
 export type PlateType = 'textured_pei' | 'smooth_pei' | 'cool' | 'engineering' | 'supertack';
 export type FanDirection = 'left' | 'right' | 'both' | 'undefine';
@@ -367,7 +368,9 @@ export type WorkerRequest =
   | { id: number; type: 'sweep'; mesh: MeshData; settings: SimSettings; temps: number[] }
   | { id: number; type: 'orient'; mesh: MeshData }
   /** resin orientation (src/resin/orient.ts): the candidates, their mesh scores, or their sliced scores */
-  | { id: number; type: 'resin-orient'; mesh: MeshData; step: 'candidates' | 'mesh' | 'slice'; downs?: [number, number, number][]; plate?: [number, number]; clean?: number[] };
+  | { id: number; type: 'resin-orient'; mesh: MeshData; step: 'candidates' | 'mesh' | 'slice'; downs?: [number, number, number][]; plate?: [number, number]; clean?: number[] }
+  /** resin hollowing (src/resin/hollow.ts): the cavity that leaves walls `wall` mm thick */
+  | { id: number; type: 'resin-hollow'; mesh: MeshData; wall: number };
 
 export type WorkerResponse =
   | { id: number; type: 'progress'; stage: string; fraction: number }
@@ -376,4 +379,5 @@ export type WorkerResponse =
   | { id: number; type: 'sweep'; points?: RemovalPoint[] }
   | { id: number; type: 'orient'; result: OrientResult }
   | { id: number; type: 'resin-orient'; downs?: [number, number, number][]; scale?: OrientScale; mesh?: MeshScore[]; slice?: SliceScore[] }
+  | { id: number; type: 'resin-hollow'; result: HollowResult }
   | { id: number; type: 'error'; message: string };

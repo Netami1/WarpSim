@@ -17,10 +17,21 @@ class Grow<T extends Float32Array | Uint32Array> {
   done() { return this.a.slice(0, this.n) as T; }
 }
 
-/** The surface of the filled cells of `vol` (X fastest, then Y, then Z; 1 = filled), mapped to mm by `map`. */
-export function surfaceNets(vol: Uint8Array, X: number, Y: number, Z: number, map: AxisMap): MeshData {
+/**
+ * The surface of the filled cells of `vol` (X fastest, then Y, then Z; 1 = filled), mapped to mm by `map`. With
+ * `field` (same layout, positive where filled, negative where not) each edge crossing sits where the field, taken
+ * as linear between the two cell centres, is zero, rather than halfway.
+ */
+export function surfaceNets(vol: Uint8Array, X: number, Y: number, Z: number, map: AxisMap, field?: Float32Array): MeshData {
   const PX = X + 2, PY = Y + 2, PZ = Z + 2, CX = PX - 1, CY = PY - 1;
   const at = (x: number, y: number, z: number) => (x < 1 || y < 1 || z < 1 || x > X || y > Y || z > Z ? 0 : vol[((z - 1) * Y + (y - 1)) * X + (x - 1)]);
+  const fAt = (x: number, y: number, z: number) => (x < 1 || y < 1 || z < 1 || x > X || y > Y || z > Z ? -1 : field![((z - 1) * Y + (y - 1)) * X + (x - 1)]);
+  // where along an edge from corner value a to b the crossing lies (0 … 1)
+  const cross = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+    if (!field) return 0.5;
+    const a = fAt(x0, y0, z0), b = fAt(x1, y1, z1);
+    return a === b ? 0.5 : Math.min(1, Math.max(0, a / (a - b)));
+  };
   const pos = new Grow(new Float32Array(1 << 16), (n) => new Float32Array(n));
   const idx = new Grow(new Uint32Array(1 << 16), (n) => new Uint32Array(n));
   let prev = new Int32Array(CX * CY).fill(-1), cur = new Int32Array(CX * CY).fill(-1);
@@ -44,9 +55,9 @@ export function surfaceNets(vol: Uint8Array, X: number, Y: number, Z: number, ma
         // the 12 edges: along x (corners k, k+1), y (k, k+2), z (k, k+4)
         for (let k = 0; k < 8; k++) {
           const kx = k & 1, ky = (k >> 1) & 1, kz = k >> 2;
-          if (!kx && c[k] !== c[k + 1]) { sx += x + 0.5; sy += y + ky; sz += z + kz; n++; }
-          if (!ky && c[k] !== c[k + 2]) { sx += x + kx; sy += y + 0.5; sz += z + kz; n++; }
-          if (!kz && c[k] !== c[k + 4]) { sx += x + kx; sy += y + ky; sz += z + 0.5; n++; }
+          if (!kx && c[k] !== c[k + 1]) { sx += x + cross(x, y + ky, z + kz, x + 1, y + ky, z + kz); sy += y + ky; sz += z + kz; n++; }
+          if (!ky && c[k] !== c[k + 2]) { sx += x + kx; sy += y + cross(x + kx, y, z + kz, x + kx, y + 1, z + kz); sz += z + kz; n++; }
+          if (!kz && c[k] !== c[k + 4]) { sx += x + kx; sy += y + ky; sz += z + cross(x + kx, y + ky, z, x + kx, y + ky, z + 1); n++; }
         }
         pos.push(map.o[0] + map.s[0] * (sx / n)); pos.push(map.o[1] + map.s[1] * (sy / n)); pos.push(map.o[2] + map.s[2] * (sz / n));
         cur[y * CX + x] = nv++;

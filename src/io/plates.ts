@@ -4,6 +4,7 @@
 // Only the selected plate is simulated; parts belong to the plate their centre is over.
 
 import type { MeshData } from '../sim/types';
+import type { DrainHole, PartHollow } from '../resin/partcut';
 import { cleanRotation, IDENTITY, rotateMesh, type Mat3 } from './orient';
 
 export const PLATE_GAP = 0.2; // Bambu Studio LOGICAL_PART_PLATE_GAP
@@ -26,6 +27,10 @@ export interface SceneObject {
   lift?: number;
   /** resin mode: triangles of `mesh` (the same in every turn of it) on the side to keep free of support marks */
   clean?: number[];
+  /** resin mode: hollowed, with walls this thick (the cavity's surface in `base`'s frame once made) */
+  hollow?: PartHollow;
+  /** resin mode: drain holes placed by hand, in `base`'s frame */
+  holes?: DrainHole[];
 }
 
 export interface PlateLayout { n: number; w: number; d: number }
@@ -88,21 +93,28 @@ export function keepOnPlate(o: SceneObject, plate: number, L: PlateLayout) {
   o.y = fit(o.y, o.half[1], oy, L.d);
 }
 
-/** The parts on one plate as one mesh, in that plate's own coordinates (what gets simulated). */
-export function plateMesh(objs: SceneObject[], plate: number, L: PlateLayout, lifted = false): MeshData | null {
+/**
+ * The parts on one plate as one mesh, in that plate's own coordinates (what gets simulated). `inner` gives a part's
+ * extra shells in its mesh frame (a hollow's cavity, facing in), added after the part's own triangles.
+ */
+export function plateMesh(objs: SceneObject[], plate: number, L: PlateLayout, lifted = false, inner?: (o: SceneObject) => MeshData | null): MeshData | null {
   const on = objs.filter((o) => placement(o, L).plate === plate);
   if (!on.length) return null;
   const [ox, oy] = plateOrigin(plate, L);
+  const shells = on.map((o) => [o.mesh, ...(inner ? [inner(o)].filter((m): m is MeshData => !!m) : [])]);
   let nv = 0, ni = 0;
-  for (const o of on) { nv += o.mesh.positions.length; ni += o.mesh.indices.length; }
+  for (const s of shells) for (const m of s) { nv += m.positions.length; ni += m.indices.length; }
   const pos = new Float32Array(nv), idx = new Uint32Array(ni);
   let pv = 0, pi = 0;
   const parts = new Uint32Array(on.length);
   on.forEach((o, k) => {
     parts[k] = pi / 3;
-    const base = pv / 3, p = o.mesh.positions, dx = o.x - ox, dy = o.y - oy, dz = lifted ? (o.lift ?? 0) : 0;
-    for (let i = 0; i < p.length; i += 3) { pos[pv++] = p[i] + dx; pos[pv++] = p[i + 1] + dy; pos[pv++] = p[i + 2] + dz; }
-    for (const k of o.mesh.indices) idx[pi++] = k + base;
+    const dx = o.x - ox, dy = o.y - oy, dz = lifted ? (o.lift ?? 0) : 0;
+    for (const m of shells[k]) {
+      const base = pv / 3, p = m.positions;
+      for (let i = 0; i < p.length; i += 3) { pos[pv++] = p[i] + dx; pos[pv++] = p[i + 1] + dy; pos[pv++] = p[i + 2] + dz; }
+      for (const q of m.indices) idx[pi++] = q + base;
+    }
   });
   return { positions: pos, indices: idx, parts };
 }
