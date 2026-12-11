@@ -624,7 +624,8 @@ export interface LayerFacts {
   fsx: Float64Array;
   /**
    * (component, layers down, component there, pixels) quads: where a downward face's gap fills in, the piece it
-   * cures onto. The island check counts a piece joined through such a gap as joined.
+   * cures onto (the first cured layer under it). The island check counts a piece joined through such a gap as
+   * joined; the peel load goes down through one only from a piece the layers don't join to the plate.
    */
   fuseLinks?: Int32Array;
   fsy: Float64Array;
@@ -700,15 +701,21 @@ export function scanLayer(C: Runs, below: { runs: Runs; parts: LayerParts } | nu
         const c = fl[e], len = F.x1[e] - F.x0[e] + 1;
         fuse[c] += len; fsx[c] += ((F.x0[e] + F.x1[e] + 1) / 2) * len; fsy[c] += (j + 0.5) * len;
       }
-    // what each gap that fills in cures onto, on each of the layers under it: every downward-face pixel over one
-    // counts here, however close to the layer below (the margin only keeps corners out of the gap report)
+    // what each gap that fills in cures onto: the first cured layer under each downward-face pixel over one (the
+    // cure stops there). Every such pixel counts, however close to the layer below (the margin only keeps corners
+    // out of the gap report).
     if (deep.length) {
-      const F0 = runsOp(runsOp(C, below.runs, 'sub'), under, 'and');
-      if (F0.x0.length) {
-        const l0 = labelsIn(F0), out: number[] = [];
-        for (const D of deep) { const p = overlapPairs(F0, l0, D.runs, D.label); for (let o = 0; o < p.length; o += 3) out.push(p[o], D.d, p[o + 1], p[o + 2]); }
-        fuseLinks = Int32Array.from(out);
+      let rest = runsOp(runsOp(C, below.runs, 'sub'), under, 'and');
+      const out: number[] = [];
+      for (const D of deep) {
+        if (!rest.x0.length) break;
+        const hit = runsOp(rest, D.runs, 'and');
+        if (!hit.x0.length) continue;
+        const p = overlapPairs(hit, labelsIn(hit), D.runs, D.label);
+        for (let o = 0; o < p.length; o += 3) out.push(p[o], D.d, p[o + 1], p[o + 2]);
+        rest = runsOp(rest, D.runs, 'sub');
       }
+      fuseLinks = Int32Array.from(out);
     }
   }
   const facts: LayerFacts = { px: runPixels(C), solid, unsup, usx, usy, solidLinks, hole, holeOwner, holeLinks, fuse, fsx, fsy, fuseLinks };

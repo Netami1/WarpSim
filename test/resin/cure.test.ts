@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { bleedDepth, cureDepth, cureReport, findGaps, gapLayers, layerExposure } from '../../src/resin/cure';
 import { findIssues, overhangReach } from '../../src/resin/issues';
+import { findLoads } from '../../src/resin/peel';
 import { gridFor, scanStack, type Tris } from '../../src/resin/layerscan';
 import { findResinPrinter } from '../../src/resin/printers';
 import { findResin } from '../../src/resin/resins';
@@ -89,6 +90,10 @@ describe('gaps that fill in', () => {
     expect(findIssues(sp.facts, sp.g).islands.length).toBe(0);
     const far = scan(two(0.5), s);
     expect(findIssues(far.facts, far.g).islands.length).toBe(1);
+    // the peel load goes down through the cured gap too: the upper slab's layers have a load ratio
+    const near = scan(two(0.1), s), L = findLoads(near.facts, findIssues(near.facts, near.g), near.g, s);
+    const top = near.g.nLayers - 1;
+    expect(Number.isFinite(L.ratio[top][0])).toBe(true);
   });
 
   it('a slot shorter than the bleed closes, a taller one stays open', () => {

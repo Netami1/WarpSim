@@ -118,11 +118,32 @@ export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: 
     pull.push(F);
   }
 
+  // ---- joins through gaps that fill in, used only by a piece the layers don't join to the plate (else held by
+  // nothing): elsewhere they are mostly a pixel or two of a sloped wall's steps, and sharing pulls through those
+  // would load branches the layers never join. Ignoring them there errs on the side of failing.
+  const reach = new Uint8Array(N), viaGap = new Uint8Array(N);
+  for (let k = 0; k < n; k++) {
+    if (k === 0) { reach.fill(1, base[0], base[1]); continue; }
+    const L = facts[k].solidLinks, FL = facts[k].fuseLinks;
+    for (let o = 0; o < L.length; o += 3) if (reach[base[k - 1] + L[o + 1]]) reach[base[k] + L[o]] = 1;
+    if (FL) for (let o = 0; o < FL.length; o += 4) {
+      const c = base[k] + FL[o];
+      if (k - FL[o + 1] >= 0 && (!reach[c] || viaGap[c]) && reach[base[k - FL[o + 1]] + FL[o + 2]]) { reach[c] = 1; viaGap[c] = 1; }
+    }
+  }
+  const gapLinks = (k: number, fn: (c: number, t: number, w: number) => void) => {
+    const FL = facts[k].fuseLinks;
+    if (FL) for (let o = 0; o < FL.length; o += 4) if (viaGap[base[k] + FL[o]]) fn(FL[o], base[k - FL[o + 1]] + FL[o + 2], FL[o + 3]);
+  };
+
   // ---- segments: chains of one piece standing on one piece
   const above = new Int32Array(N), belowN = new Int32Array(N), belowOne = new Int32Array(N).fill(-1);
   for (let k = 1; k < n; k++) {
     const L = facts[k].solidLinks;
     for (let o = 0; o < L.length; o += 3) { const c = base[k] + L[o], b = base[k - 1] + L[o + 1]; above[b]++; belowN[c]++; belowOne[c] = b; }
+    // joined through a gap: the piece starts a segment, and the one it cures onto (a few layers down, often partway
+    // up a taller piece) ends one, so the pull enters there
+    gapLinks(k, (c, t) => { belowN[base[k] + c] += 2; above[t] += 2; });
   }
   const segOf = new Int32Array(N), chainPrev = new Int32Array(N).fill(-1);
   const minA = new Float64Array(N), minAt = new Int32Array(N); // narrowest section from the segment's bottom up to here
@@ -152,6 +173,12 @@ export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: 
       if (!grounded[t]) continue; // a branch that never reaches the plate holds nothing
       tSeg.push(t); tW.push(Math.max(1, L[o + 2])); grounded[sg] = 1;
     }
+    // and through gaps that fill in, the cured contact holding like the layers' own
+    gapLinks(k, (cc, tg, w) => {
+      const t = segOf[tg];
+      if (cc !== c || !grounded[t]) return;
+      tSeg.push(t); tW.push(Math.max(1, w)); grounded[sg] = 1;
+    });
   }
   tStart[nSeg] = tSeg.length;
   // what each segment can hold down to the plate: its narrowest layer, or what it stands on (each branch
@@ -257,6 +284,7 @@ export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: 
   for (let k = 1; k < n; k++) {
     const L = facts[k].solidLinks;
     for (let o = 0; o < L.length; o += 3) body.union(base[k] + L[o], base[k - 1] + L[o + 1]);
+    gapLinks(k, (c, t) => body.union(base[k] + c, t));
   }
   const bottom = new Map<number, number>(), comps = new Map<number, number[]>(), sxy = new Map<number, [number, number, number]>();
   if (n) for (let c = 0; c < facts[0].solid.n; c++) {
