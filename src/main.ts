@@ -37,6 +37,7 @@ import { decodeLayer, isSlicedName, parseSliced, toGrid, unreadableReason, type 
 import { allLayers, fileGrid, openSliced, type SlicedModel } from './resin/formats/load';
 import { RESIN_PRINTERS } from './resin/printers';
 import { FIX_LAYER_LEGEND, layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
+import { PAINT_COLORS, PAINT_LEGEND, paintMesh } from './resin/paint';
 import { overhangReach } from './resin/issues';
 import { issueLayer, issueList, issueRows, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
 import { fmtTime, isWarpMode, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
@@ -293,6 +294,7 @@ const VIEW_MODES: { id: ViewMode; label: string }[] = [
 
 const RESIN_VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: 'model', label: 'Model' },
+  { id: 'paint', label: 'Issues on the part' },
   { id: 'layer', label: 'Layers' },
   { id: 'peel', label: 'Peel load' },
   { id: 'onbed', label: 'Curl on the plate' },
@@ -325,7 +327,7 @@ function renderViewControls() {
     ${r && isWarpMode(viewer.mode) ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
     ${r && viewer.mode === 'temp' && snaps.length ? `<label>Print progress <input id="vc-t" type="range" min="0" max="${snaps.length - 1}" step="1" value="${viewer.snapshot}" style="width:180px"> <span id="vc-tv">${fmtTime(snaps[viewer.snapshot]?.t ?? 0)}</span></label>` : ''}
-    ${r && viewer.mode !== 'model' && !isLayerView() ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}
+    ${r && viewer.mode !== 'model' && viewer.mode !== 'paint' && !isLayerView() ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}
     ${st.objects.length ? `<label>Plate <select id="vc-plate">${Array.from({ length: st.plates }, (_, i) => `<option value="${i}" ${i === st.plateSel ? 'selected' : ''}>${i + 1}${plateCount(i) ? ` · ${plateCount(i)} part${plateCount(i) === 1 ? '' : 's'}` : ' · empty'}</option>`).join('')}</select></label>
     <button id="vc-addplate" class="link" title="Add an empty build plate">Add plate</button>` : ''}
     <button id="vc-below" class="link" title="Look at the underside through the plate">View from below</button>`;
@@ -651,7 +653,8 @@ async function simulateResin() {
     st.resinLayer = g.nLayers - 1;
     lastRun.resin = key;
     st.stale = false;
-    viewer.mode = 'layer';
+    // the issues painted on the part, as a slicer shades overhangs
+    viewer.mode = 'paint';
     showResinLayer();
     if (s.curl) startCurl(mesh, s);
   } catch (e) {
@@ -687,10 +690,49 @@ function issueSolids(r: ResinRun) {
 }
 const SEE_NOTE = 'Seen through the part: each issue as a solid where it is, as wide as its largest area';
 
+/**
+ * The painted part of each run, per mesh and per "minor issues too": worked out once (it slices the issue layers
+ * again), then kept.
+ */
+const paintOf = new WeakMap<ResinRun, Map<string, Uint8Array>>();
+let painting: { key: string; run: ResinRun; sig: { cancelled: boolean } } | null = null;
+const paintIds = new WeakMap<MeshData, number>();
+let paintSeq = 0;
+/** The Issues-on-the-part view: run r's issues painted on the part, weak spots as dots (they lie inside). */
+function showResinPaint(r: ResinRun) {
+  const mesh = st.mesh!;
+  viewer.setLayerOverlay(null);
+  const k = `${paintIds.get(mesh) ?? (paintIds.set(mesh, ++paintSeq), paintSeq)}|${+st.allIssues}`;
+  const marks = issueList(r, st.allIssues).flatMap((i) => (i.kind === 'weak' ? [{ at: i.neckAt, color: ISSUE_COLORS.weak }] : []));
+  viewer.setMarkers(marks, Math.max(0.4, Math.max(r.grid.nx, r.grid.ny) * r.grid.pitch / 120));
+  const items = [...PAINT_LEGEND.items, { color: ISSUE_COLORS.weak, label: 'Weak spot (dot): a support tip or neck the peel may break' },
+    ...(fixShown() ? FIX_LAYER_LEGEND.items.slice(-2) : [])];
+  const done = paintOf.get(r)?.get(k);
+  if (done) { viewer.setPaint(mesh, done, PAINT_COLORS); renderLegend({ ...PAINT_LEGEND, items }); return; }
+  viewer.setPaint(null, null);
+  renderLegend({ ...PAINT_LEGEND, items, note: 'Painting the issues on the part…' });
+  if (painting?.key === k && painting.run === r) return;
+  if (painting) painting.sig.cancelled = true;
+  const sig = { cancelled: false };
+  painting = { key: k, run: r, sig };
+  paintMesh(mesh, r, layerSource(r), st.allIssues, (f) => renderLegend({ ...PAINT_LEGEND, items, note: `Painting the issues on the part… ${Math.round(100 * f)}%` }), sig)
+    .then((cls) => {
+      if (sig.cancelled) return;
+      painting = null;
+      let m = paintOf.get(r);
+      if (!m) paintOf.set(r, (m = new Map()));
+      m.set(k, cls);
+      if (viewer.mode === 'paint' && shownRun() === r && st.mesh === mesh) showResinLayer();
+    })
+    .catch((e) => { painting = null; console.error(e); });
+}
+
 /** Draws the chosen layer, coloured by issue, over the part in the Layers view (nothing in the other views). */
 function showResinLayer() {
   const r = shownRun();
   showFixShapes();
+  if (r && st.mesh && viewer.mode === 'paint') { viewer.setIssueSolids([]); showResinPaint(r); viewer.refresh(); return; }
+  viewer.setPaint(null, null);
   viewer.setIssueSolids(r && st.mesh && viewer.mode === 'layer' ? issueSolids(r) : []);
   if (!r || !st.mesh || !isLayerView()) { viewer.setLayerOverlay(null); viewer.setMarkers([]); viewer.refresh(); return; }
   const peel = viewer.mode === 'peel';
@@ -788,8 +830,8 @@ async function runAutoFix() {
     const r = await autoFix(fixEnv(input), run.grid, run, facts, (t, f) => showProgress(`Auto-fix · ${t}`, f));
     if (run !== st.resinRun) return;
     st.fix = { r, input, g0: run.grid }; st.fixShow = 'after'; st.fixDirty = false; st.resinTab = 'fixes'; st.fixView = newFixView();
-    // the whole fixed print, with what is left seen through it
-    viewer.mode = 'layer'; st.resinLayer = r.after.grid.nLayers - 1;
+    // the fixed print, with what is left painted on it
+    viewer.mode = 'paint'; st.resinLayer = r.after.grid.nLayers - 1;
     showResinLayer();
   } catch (e) {
     if ((e as Error).name !== 'AbortError') alert(`Auto-fix failed: ${(e as Error).message}`);
@@ -1175,6 +1217,8 @@ function sceneChanged(reframe = false) {
   st.resinRun = null; st.resinFile = null; st.resinFacts = null;
   dropFix();
   viewer.setLayerOverlay(null);
+  viewer.setPaint(null, null);
+  if (painting) { painting.sig.cancelled = true; painting = null; }
   viewer.setMarkers([]);
   updateRunButtons();
   renderOptBanner();

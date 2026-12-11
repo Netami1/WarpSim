@@ -6,7 +6,7 @@ import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { brimMesh } from './brim';
 import { buildWarpMesh, denseNodalField, fieldAt, gridPlaces, nodalFromVoxels, sampleDense, warpAt, type GridPlace, type WarpMesh } from './meshwarp';
 
-export type ViewMode = 'model' | 'onbed' | 'after' | 'cured' | 'temp' | 'strain' | 'bed' | 'fill' | 'layer' | 'peel';
+export type ViewMode = 'model' | 'onbed' | 'after' | 'cured' | 'temp' | 'strain' | 'bed' | 'fill' | 'layer' | 'peel' | 'paint';
 /** the views drawn as the part's warped shape */
 export const isWarpMode = (m: ViewMode) => m === 'onbed' || m === 'after' || m === 'cured';
 
@@ -199,6 +199,8 @@ export class Viewer {
   private markerGeo = new THREE.SphereGeometry(1, 16, 12);
   /** resin issues as solids where they are (Layers view), seen through the part */
   private issueGroup = new THREE.Group();
+  /** resin 'paint' view: the part's triangles near an issue, coloured by its class, laid just over the part */
+  private paintMesh: THREE.Mesh | null = null;
   private issueGeo = new THREE.CylinderGeometry(1, 1, 1, 24, 1).rotateX(Math.PI / 2);
   /** In the Layers view, the part is drawn see-through so the issue solids inside it show. */
   seeThrough = true;
@@ -827,6 +829,53 @@ export class Viewer {
     this.applyOverlayClip();
   }
 
+/**
+ * Paints the part (plate mm, as the results) in the 'paint' view: each triangle whose class `cls[t]` is non-zero is
+ * drawn just over the part in `colors[cls]` (RGB 0–255), the way a slicer shades overhangs. Null removes it.
+ */
+  setPaint(mesh: MeshData | null, cls: Uint8Array | null, colors: Record<number, readonly number[]> = {}) {
+    if (this.paintMesh) {
+      this.resultGroup.remove(this.paintMesh);
+      this.paintMesh.geometry.dispose();
+      (this.paintMesh.material as THREE.Material).dispose();
+      this.paintMesh = null;
+    }
+    if (mesh && cls) {
+      const P = mesh.positions, I = mesh.indices;
+      let n = 0;
+      for (let t = 0; t < cls.length; t++) if (cls[t]) n++;
+      if (n) {
+        const pos = new Float32Array(9 * n), nrm = new Float32Array(9 * n), col = new Uint8Array(9 * n);
+        let o = 0;
+        for (let t = 0; t < cls.length; t++) {
+          if (!cls[t]) continue;
+          const a = 3 * I[3 * t], b = 3 * I[3 * t + 1], c = 3 * I[3 * t + 2];
+          const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+          let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+          const l = Math.hypot(nx, ny, nz) || 1;
+          nx /= l; ny /= l; nz /= l;
+          const rgb = colors[cls[t]] ?? [255, 0, 255];
+          for (const v of [a, b, c]) {
+            pos[o] = P[v] + 0.02 * nx; pos[o + 1] = P[v + 1] + 0.02 * ny; pos[o + 2] = P[v + 2] + 0.02 * nz;
+            nrm[o] = nx; nrm[o + 1] = ny; nrm[o + 2] = nz;
+            col[o] = rgb[0]; col[o + 1] = rgb[1]; col[o + 2] = rgb[2];
+            o += 3;
+          }
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+        g.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
+        const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.65, metalness: 0.05, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+        m.raycast = () => {};
+        m.renderOrder = 2;
+        this.paintMesh = m;
+        this.resultGroup.add(m);
+      }
+    }
+    this.refresh();
+  }
+
 /** Small dots at plate positions (e.g. resin issues), drawn through the part; an empty list removes them. */
   setMarkers(list: { at: [number, number, number]; color: string }[], radius = 0.8) {
     for (const m of this.markerGroup.children) ((m as THREE.Mesh).material as THREE.Material).dispose();
@@ -874,10 +923,11 @@ export class Viewer {
     }
     this.clearCap();
     const r = this.result;
-    const overlay = this.mode === 'layer' || this.mode === 'peel';
-    const ghost = !!r && this.mode !== 'model' && !overlay;
-    this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || (this.showModel && ghost));
-    this.fixGroup.visible = !this.busy && (this.mode === 'model' || overlay);
+    const overlay = this.mode === 'layer' || this.mode === 'peel', painted = this.mode === 'paint';
+    const ghost = !!r && this.mode !== 'model' && !overlay && !painted;
+    this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || painted || (this.showModel && ghost));
+    this.fixGroup.visible = !this.busy && (this.mode === 'model' || overlay || painted);
+    if (this.paintMesh) this.paintMesh.visible = painted;
     this.issueGroup.visible = this.mode === 'layer'; // hidden with the results while busy
     this.applyOverlayClip();
     // the Layers view, see-through: the part (and auto-fix's supports, and the layer's image) faded, so the issue
@@ -896,7 +946,7 @@ export class Viewer {
       m.depthWrite = !see;
     }
     if (this.overlay) (this.overlay.material as THREE.MeshBasicMaterial).opacity = see ? 0.55 : 1;
-    if (!r || this.mode === 'model' || overlay || !this.simMesh) { if (!overlay) this.onLegend(null); return; }
+    if (!r || this.mode === 'model' || overlay || painted || !this.simMesh) { if (!overlay && !painted) this.onLegend(null); return; }
     if (isWarpMode(this.mode)) this.buildWarpSurface(r);
     else this.buildFieldSurface(r);
   }

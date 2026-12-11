@@ -114,6 +114,51 @@ export const PEEL_LEGEND = {
   ],
 };
 
+/** What a layer's pixel is, as the Layers view colours it and the painted part takes it (later classes win). */
+export const PX = { solid: 1, island: 2, cup: 3, trap: 4, overhang: 5, gap: 6 } as const;
+export type PxClass = (typeof PX)[keyof typeof PX];
+
+/**
+ * The spans of layer k by class: cured (or floating), a cup's or trap's opening, the pixels hanging past the reach
+ * or on a face too flat, and the downward face over a gap that fills in. `C` is the layer (from `at`); `all`:
+ * minor issues' pieces and holes too, else they stay plain. Spans come in drawing order, later ones over earlier.
+ * `want` skips the overhang or gap pixels (the overhang check is most of the time) on layers known to have none.
+ */
+export function layerClassSpans(at: (k: number) => Runs, C: Runs, run: ResinRun, k: number, all: boolean,
+  emit: (cls: PxClass, j: number, x0: number, x1: number) => void, want = { overhang: true, gap: true }) {
+  const g = run.grid, parts = layerParts(C, g.nx);
+  const qs = all ? null : run.issues.quietSolid[k], qh = all ? null : run.issues.quietHole[k];
+  const sFlags = run.issues.solidFlags[k], hFlags = run.issues.holeFlags[k];
+  for (let j = 0; j < g.ny; j++) {
+    for (let q = C.start[j]; q < C.start[j + 1]; q++)
+      emit(sFlags?.[parts.sl.label[q]] && !qs?.[parts.sl.label[q]] ? PX.island : PX.solid, j, C.x0[q], C.x1[q]);
+    const E = parts.E;
+    for (let q = E.start[j]; q < E.start[j + 1]; q++) {
+      const hl = parts.hl[q];
+      if (hl < 0 || !hFlags?.[hl] || qh?.[hl]) continue;
+      emit(hFlags[hl] & 2 ? PX.trap : PX.cup, j, E.x0[q], E.x1[q]);
+    }
+  }
+  if (k === 0) return;
+  const B = at(k - 1);
+  if (want.overhang) {
+    const win = slopeWindow(g), far = k - win >= 0 ? { runs: at(k - win), reach: slopeReach(g) } : null;
+    const u = needSpans(C, parts.sl.label, B, run.reach / g.pitch, g.nx, g.pitch, far);
+    for (let s = 0; s < u.row.length; s++) if (!sFlags?.[u.comp[s]] && !qs?.[u.comp[s]]) emit(PX.overhang, u.row[s], u.x0[s], u.x1[s]);
+  }
+  if (!want.gap) return;
+  // the downward face over a gap that fills in (as the scan found it)
+  let under: Runs | null = null;
+  for (let i = 2; i <= run.gapLayers[k] + 1 && k - i >= 0; i++) { const r = at(k - i); under = under ? runsOp(under, r, 'or') : r; }
+  if (under) {
+    const F = fuseSpans(C, B, under, gapMargin(g, run.gapLayers[k]));
+    for (let j = 0; j < g.ny; j++) for (let q = F.start[j]; q < F.start[j + 1]; q++) emit(PX.gap, j, F.x0[q], F.x1[q]);
+  }
+}
+const PX_PAINT: Record<PxClass, [readonly number[], number]> = {
+  1: [LAYER_COLORS.solid, 235], 2: [LAYER_COLORS.island, 235], 3: [LAYER_COLORS.cup, 150], 4: [LAYER_COLORS.trap, 150], 5: [LAYER_COLORS.overhang, 245], 6: [LAYER_COLORS.gap, 250],
+};
+
 /** Largest texture side drawn; finer grids are drawn at a whole-number fraction of their resolution. */
 const MAX_SIDE = 4096;
 
@@ -133,18 +178,14 @@ export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mo
     }
   };
   const C = at(k);
-  const parts = layerParts(C, g.nx);
   // auto-fix: what it added (where cured) and what it cut away, over the verdict colours
   const paintFix = () => {
     if (!fix) return;
     if (fix.add) { const A = runsOp(fix.add, C, 'and'); for (let j = 0; j < g.ny; j++) for (let q = A.start[j]; q < A.start[j + 1]; q++) paint(j, A.x0[q], A.x1[q], LAYER_COLORS.added, 245); }
     if (fix.cut) for (let j = 0; j < g.ny; j++) for (let q = fix.cut.start[j]; q < fix.cut.start[j + 1]; q++) paint(j, fix.cut.x0[q], fix.cut.x1[q], LAYER_COLORS.cut, 230);
   };
-  // minor issues' pieces and holes stay plain unless all are asked for
-  const qs = all ? null : run.issues.quietSolid[k], qh = all ? null : run.issues.quietHole[k];
-  const sFlags = run.issues.solidFlags[k], hFlags = run.issues.holeFlags[k];
   if (mode === 'peel') {
-    const R = run.loads.ratio[k];
+    const R = run.loads.ratio[k], parts = layerParts(C, g.nx);
     for (let j = 0; j < g.ny; j++)
       for (let q = C.start[j]; q < C.start[j + 1]; q++) {
         const r = R?.[parts.sl.label[q]] ?? NaN;
@@ -153,29 +194,7 @@ export function layerImage(at: (k: number) => Runs, run: ResinRun, k: number, mo
     paintFix();
     return { rgba, w, h, size: [w * f * g.pitch, h * f * g.pitch] as [number, number] };
   }
-  for (let j = 0; j < g.ny; j++) {
-    for (let q = C.start[j]; q < C.start[j + 1]; q++)
-      paint(j, C.x0[q], C.x1[q], sFlags?.[parts.sl.label[q]] && !qs?.[parts.sl.label[q]] ? LAYER_COLORS.island : LAYER_COLORS.solid, 235);
-    const E = parts.E;
-    for (let q = E.start[j]; q < E.start[j + 1]; q++) {
-      const hl = parts.hl[q];
-      if (hl < 0 || !hFlags?.[hl] || qh?.[hl]) continue;
-      paint(j, E.x0[q], E.x1[q], hFlags[hl] & 2 ? LAYER_COLORS.trap : LAYER_COLORS.cup, 150);
-    }
-  }
-  if (k > 0) {
-    const B = at(k - 1);
-    const win = slopeWindow(g), far = k - win >= 0 ? { runs: at(k - win), reach: slopeReach(g) } : null;
-    const u = needSpans(C, parts.sl.label, B, run.reach / g.pitch, g.nx, g.pitch, far);
-    for (let s = 0; s < u.row.length; s++) if (!sFlags?.[u.comp[s]] && !qs?.[u.comp[s]]) paint(u.row[s], u.x0[s], u.x1[s], LAYER_COLORS.overhang, 245);
-    // the downward face over a gap that fills in (as the scan found it)
-    let under: Runs | null = null;
-    for (let i = 2; i <= run.gapLayers[k] + 1 && k - i >= 0; i++) { const r = at(k - i); under = under ? runsOp(under, r, 'or') : r; }
-    if (under) {
-      const F = fuseSpans(C, B, under, gapMargin(g, run.gapLayers[k]));
-      for (let j = 0; j < g.ny; j++) for (let q = F.start[j]; q < F.start[j + 1]; q++) paint(j, F.x0[q], F.x1[q], LAYER_COLORS.gap, 250);
-    }
-  }
+  layerClassSpans(at, C, run, k, all, (cls, j, x0, x1) => { const [c, a] = PX_PAINT[cls]; paint(j, x0, x1, c, a); });
   paintFix();
   /** plate mm the picture covers (a whole number of analysis pixels per picture pixel) */
   const size: [number, number] = [w * f * g.pitch, h * f * g.pitch];
