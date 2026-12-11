@@ -77,6 +77,18 @@ face simply getting more light. Taken together, curl is about the same or less a
 opposite of the model's trend, and post-cure adds a lot to a thin plate. Only the 1 mm plate stands clearly
 above the floor, so these say more about the model's shape than its scale: no `LOCKED` fit from this run.
 
+**Model fitted to run 1b (2026-12-11).** The post-cure change goes as the thickness squared (+0.041 / +0.010 /
++0.007 mm of bow, where 1/t² from the 1 mm plate gives 0.010 and 0.005): the mark of a thin, less-cured skin
+under the top face, which got only its own layer's light where resin deeper in got the layers above it too. It
+was already pulling before post-cure (the 1 mm plate's bow). WarpSim now has that skin (`SKIN_GREEN` 0.05%
+shrink by the time the part is washed and dry, `SKIN_POST` 0.08% more in post-cure, linear, for resin that got
+its own layer's light only), and `LOCKED` fitted with it at 0.012 (0 to about 0.03 fits; set to 0.01, from
+0.15). Along the way two faults in the curl solve came out: the weak springs that keep a free body from drifting
+added up to a bed that held a 1 mm plate flat over about 22 mm, and thin parts were one voxel thick; the springs
+are now 10⁵ times weaker and a thin part gets a finer grid for the skin. Predicted now 0.050 / 0.020 / 0.019 mm
+washed and dry and 0.100 / 0.034 / 0.026 mm after post-cure (the 2 and 3 mm at the scan's floor), walls under
+0.01 mm. Plate C's strips test it.
+
 | Run | Piece | Flatness after removal | Flatness after post-cure | Predicted (removal / post-cure) | Notes |
 |---|---|---|---|---|---|
 | 1 | curl plate 1 mm (flat) | tore off | | | onto the film, first layer |
@@ -87,6 +99,16 @@ above the floor, so these say more about the model's shape than its scale: no `L
 | 1b | curl plate 3 mm (45°) | 0.042 mm | 0.034 mm | 0.094 / 0.088 mm | little bow (−0.018 mm), a slight twist (0.022 mm) |
 | 1b | wall 1 mm | under 0.03 mm | 0.009 / 0.018 mm | 0.004 / 0.004 mm | on its raft (as designed); below the scan's floor |
 | 1b | wall 2 mm | under 0.03 mm | 0.021 / 0.029 mm | 0.004 / 0.006 mm | on its raft (as designed); below the scan's floor |
+
+## Plate C (long curl strips)
+
+Flatness of the top face (bow along the length in brackets, + with the top face concave), cut off the tips.
+
+| Run | Date | Piece | Washed and dry | After post-cure | Predicted (washed / post-cured) | Notes |
+|---|---|---|---|---|---|---|
+| C1 | | strip 1 (1 mm) | | | 0.150 / 0.290 mm (bow 144 / 281 µm) | |
+| C1 | | strip 2 (1.5 mm) | | | 0.090 / 0.157 mm (bow 87 / 151 µm) | |
+| C1 | | strip 3 (2 mm) | | | 0.055 / 0.093 mm (bow 52 / 89 µm) | |
 
 ## Plate B (tips, cups, ledges)
 

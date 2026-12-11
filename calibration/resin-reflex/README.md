@@ -2,22 +2,23 @@
 
 WarpSim's resin mode stands on estimates: the film's peel stress, the green (uncured-in-the-vat) resin's
 strength, the suction of an open cup, how far an unsupported ledge prints, how deep the light bleeds down
-through a layer, and how much of the cure shrinkage locks in while printing. Two plates measure them:
+through a layer, and how the cure shrinkage curls a part. Three plates measure them:
 
 | Plate | Piece | What it measures | WarpSim's number it fits |
 |---|---|---|---|
 | A (safe) | slot coupons | which slots the light from above closes | Z-bleed, so the resin's penetration depth Dp and critical dose Ec (with run 2's exposure) |
-| A | curl plates, 1 / 2 / 3 mm | flatness of the top face, after removal and after post-cure | the share of print shrinkage that locks in (`LOCKED`), post-cure shrinkage |
+| A | curl plates, 1 / 2 / 3 mm | flatness of the top face, after removal and after post-cure | the less-cured skin's shrinkage (`SKIN_GREEN`, `SKIN_POST`) and the share of print shrinkage that locks in (`LOCKED`): fitted on run 1b |
 | A | walls, 1 / 2 mm | the same, standing up | the same, and whether thin walls bow at all |
 | B (sacrificial) | tip ladder | which pads tear off their one support tip, for four tip sizes | green strength at a tip (`strengthGreen`), and whether it depends on the tip's size |
 | B | cups, vented and unvented | the printer's force curve over each cup's own layers | cup suction (`CUP_PRESSURE`) |
 | B | ledge wall | how far each ledge really prints | overhang reach |
+| C (safe) | curl strips, 70 mm long, 1 / 1.5 / 2 mm | the same as plate A's curl plates, with bows three times as large | checks run 1b's fit: how curl grows with length and falls with thickness |
 
 The plate grip (`PLATE_GRIP`) isn't tested: a part that lets go of the plate takes the rest of the print with it.
 
 ## The print
 
-`build.py` writes `plate_A.stl` and `plate_B.stl` (and each piece on its own in `pieces/`). Both are drawn on the
+`build.py` writes `plate_A.stl`, `plate_B.stl` and `plate_C.stl` (and each piece on its own in `pieces/`). All are drawn on the
 plate: z = 0 is the build plate, and every piece brings its own 1 mm raft and supports. All heights are whole
 0.05 mm layers.
 
@@ -65,9 +66,20 @@ its own. The cups and the ledge wall stand on their rafts and are not meant to c
 | Cups | 1.5 mm deep tubes of 12, 16 and 20 mm bore, 1.2 mm wall, each on a solid pedestal standing on the raft: unvented (back row, **N**), and with a 3 × 1 mm slot through the wall at the tube's foot (front row, **V**). Each tube starts 2 mm higher than the one before (1N at 6 mm, 1V 8, 2N 10, 2V 12, 3N 14, 3V 16), so each prints on its own 30 layers | right, back | number 1–3 above each pair |
 | Ledge wall | 48 mm long, 2 mm thick, 4 mm tall wall; ledges 4 mm wide, 0.6 mm thick, 2 mm above the raft, 0.2, 0.3, 0.45, 0.6, 0.8, 1, 1.5 and 2 mm long, nothing under them | right, front | 1–8 dots on the wall's top above each ledge |
 
+### Plate C: safe, 55 mm tall
+
+Plate A's curl plates, longer: run 1b found only the 1 mm plate's curl clearly above what the scanner resolves
+(0.01–0.03 mm). Curl grows with the length squared, so these 70 mm strips bow about three times as much.
+
+| Piece | Size | Where | Marked |
+|---|---|---|---|
+| Curl strips | 70 × 15 mm, 1, 1.5 and 2 mm thick, tilted 45°, lower end 3 mm above the raft, on 76 tips of 0.6 mm under the lower face | rows at y = 22, 0, −22 (thinnest at the back), centred on x = 0 | raft number 1 / 2 / 3 (thinnest first); glyphs on each top face near its corners, as plate A's plates |
+
+Bare strips for the scans: `ref/curl_strip_1.stl` … `ref/curl_strip_3.stl`. About 2 h 50 min (WarpSim's estimate).
+
 ## WarpSim's prediction
 
-`npx vite-node calibration/resin-reflex/predict.ts` (about 25 s; `CURL=0` skips the curl, about 3 s). Every
+`npx vite-node calibration/resin-reflex/predict.ts` (about 3 min; `CURL=0` skips the curl, about 3 s). Every
 piece checked on its own at the Reflex's 29.7 µm pixel, with the Reflex RS profile and the estimates of the
 day the plates were drawn: cure depth 0.125 mm, Z-bleed 0.204 mm, overhang reach 0.72 mm, peel stress 0.0188 MPa,
 green strength 25 MPa, suction 0.05 MPa.
@@ -139,20 +151,27 @@ prints clean is the reach. (Before run 1 WarpSim's reach was 0.72 mm: ledges 5 a
 Hold each coupon against a bright light (or poke a 0.1 mm feeler through). A slot partly open counts as open.
 
 **Curl**: flatness (peak to valley, best-fit plane removed; on the tilted plates, of the movement through
-the face) of the top face of the plates and the outer long
-face of the walls (above the markers), as printed and after post-cure. Curl grows in step with `LOCKED`
-(0.15 today), so the scans give it directly: `LOCKED` = 0.15 × measured ÷ predicted.
+the face) of the top face of the plates and strips (cut off their tips, 1.5 mm in from the edges, as scanned)
+and the outer long face of the walls (above the markers), washed and dry and after post-cure; for the plates and
+strips also the bow along the length (+ with the top face concave). Since run 1b (2026-12-11) WarpSim curls
+these mostly through the less-cured skin under the top face (`SKIN_GREEN` 0.05%, `SKIN_POST` 0.08%), which bends
+a plate by about its thickness squared; `LOCKED` is 0.01. Drawn predictions were 0.029 / 0.070 / 0.094 mm for
+plate A's plates, the wrong way round.
 
-| piece | after removal | after post-cure |
-|---|---|---|
-| curl plate 1 mm | 0.029 mm | 0.030 mm |
-| curl plate 2 mm | 0.070 mm | 0.066 mm |
-| curl plate 3 mm | 0.094 mm | 0.088 mm |
-| wall 1 mm | 0.004 mm | 0.004 mm |
-| wall 2 mm | 0.004 mm | 0.006 mm |
+| piece | after removal | after post-cure | measured (run 1b) |
+|---|---|---|---|
+| curl plate 1 mm | 0.050 mm (bow 45 µm) | 0.100 mm (bow 87 µm) | 0.050 / 0.099 mm |
+| curl plate 2 mm | 0.020 mm (bow 18 µm) | 0.034 mm (bow 30 µm) | 0.039 / 0.049 mm |
+| curl plate 3 mm | 0.019 mm (bow 17 µm) | 0.026 mm (bow 22 µm) | 0.042 / 0.034 mm |
+| wall 1 mm | 0.000 mm | 0.004 mm | under 0.03 / 0.009–0.018 mm |
+| wall 2 mm | 0.000 mm | 0.007 mm | under 0.03 / 0.021–0.029 mm |
+| curl strip 1 (1 mm) | 0.150 mm (bow 144 µm) | 0.290 mm (bow 281 µm) | |
+| curl strip 2 (1.5 mm) | 0.090 mm (bow 87 µm) | 0.157 mm (bow 151 µm) | |
+| curl strip 3 (2 mm) | 0.055 mm (bow 52 µm) | 0.093 mm (bow 89 µm) | |
 
-These are small, near what the scanner resolves: a curl plate that comes off visibly bowed says `LOCKED` is far
-higher. The walls are a check: WarpSim says they stay flat.
+The scanner reads a flat face as 0.01–0.03 mm (the walls), so the 2 and 3 mm plates are at its floor. The strips
+are the test: the thinnest should bow about three times what plate A's 1 mm plate did, and the thickest a third
+of the thinnest.
 
 ## Doing the run
 
@@ -168,6 +187,8 @@ higher. The walls are a check: WarpSim says they stay flat.
    layers 121–360 (each tube and the gap after it; a screenshot of each stretch, zoomed in, will do). **Then clean
    the film** (above).
 6. Run 2: plate A again at 3.5 s normal exposure (only the slot coupons are needed); log the slots.
-7. Fit: `CAL='{"strengthGreen":…}' npx vite-node calibration/resin-reflex/predict.ts` with trial numbers until
+7. Plate C on its own, at the normal 1.9 s, handled like plate A's curl plates: cut the tips, wash, dry, scan
+   the three strips top face up, post-cure the same way as run 1b (3 min, flipped halfway), scan again.
+8. Fit: `CAL='{"strengthGreen":…}' npx vite-node calibration/resin-reflex/predict.ts` with trial numbers until
    the predicted ratios cross 1 between the pads that held and those that tore off (the same for the cups with
    `cupPressure`, the slots with `penetrationDepth` / `criticalDose`).

@@ -198,21 +198,20 @@ CURL_TILT = 45.0    # curl plates' tilt from the plate, degrees
 CURL_Z0 = RAFT + 3.0  # their lowest edge, mm
 
 
-def curl_frame(cx, t):
-    """Where a tilted curl plate's own (a, b, c) coordinates go: a along its 40 mm length rising at CURL_TILT,
+def curl_frame(cx, t, L=40.0):
+    """Where a tilted curl plate's own (a, b, c) coordinates go: a along its length L rising at CURL_TILT,
     b along its width (y), c through its thickness (c = 0 the lower face). Returns (origin x, u, w): a point is
     (ox + a u0 + c w0, cy + b, CURL_Z0 + a u2 + c w2); the plate is centred on cx along x."""
     th = math.radians(CURL_TILT)
     u, w = (math.cos(th), math.sin(th)), (-math.sin(th), math.cos(th))
-    span = 40.0 * u[0] - t * w[0]          # its footprint along x: from c = t at a = 0 to c = 0 at a = L
+    span = L * u[0] - t * w[0]             # its footprint along x: from c = t at a = 0 to c = 0 at a = L
     ox = cx - span / 2 - t * w[0]
     return ox, u, w
 
 
-def curl_plate(cx, cy, t, glyphs):
-    """40 x 20 x t plate tilted CURL_TILT, its lower end CURL_Z0 up, on 0.6 mm tips under its lower face."""
-    L, W = 40.0, 20.0
-    ox, u, w = curl_frame(cx, t)
+def curl_plate(cx, cy, t, glyphs, L=40.0, W=20.0, tag=None):
+    """L x W x t plate tilted CURL_TILT, its lower end CURL_Z0 up, on 0.6 mm tips under its lower face."""
+    ox, u, w = curl_frame(cx, t, L)
     to_plate = lambda p: (ox + p[0] * u[0] + p[2] * w[0], cy + p[1], CURL_Z0 + p[0] * u[1] + p[2] * w[1])
     # drawn flat in its own frame (a, b, c), then tilted
     flat = box(0, -W / 2, 0, L, W / 2, t)
@@ -222,12 +221,14 @@ def curl_plate(cx, cy, t, glyphs):
     body.tris = [tuple(to_plate(v) for v in tri) for tri in flat.tris]
     # tips: straight up from the raft to the lower face, 0.3 mm into it; a row at its lowest edge first
     sup = Mesh()
-    for a in [0.6, 4.0, 8.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0, 36.0, 39.4]:
-        for b in [-8.0, -3.0, 3.0, 8.0]:
+    r = W / 2 - 2.0
+    rows = [-r, -r * 3 / 8, r * 3 / 8, r]   # -8, -3, 3, 8 on a 20 mm plate
+    for a in [0.6] + [4.0 * k for k in range(1, int((L - 1.0) // 4.0) + 1) if 4.0 * k < L - 1.0] + [L - 0.6]:
+        for b in rows:
             x, y, z = to_plate((a, b, 0.0))
             sup.add(tip(x, y, z + 0.3, 0.6))
     xs = [v[0] for tri in body.tris for v in tri]
-    printed = Mesh().add(raft(min(xs), cy - W / 2, max(xs), cy + W / 2)).add(sup).add(body).add(label(str(int(t)), min(xs) - 2.5, cy + W / 2 + 2.0, RAFT))
+    printed = Mesh().add(raft(min(xs), cy - W / 2, max(xs), cy + W / 2)).add(sup).add(body).add(label(tag or str(int(t)), min(xs) - 2.5, cy + W / 2 + 2.0, RAFT))
     return printed, box(-L / 2, -W / 2, 0, L / 2, W / 2, t)
 
 
@@ -388,6 +389,8 @@ CURL_X, CURL_Y = [-40.0, 0.0, 40.0], 18.0
 WALL_X, WALL_Y = [-25.0, 25.0], -8.0
 SLOT_X, SLOT_Y = [-20.0, 20.0], -24.0
 LADDER_AT, CUPS_AT, LEDGES_AT = (-41.0, 2.0), (50.0, 10.0), (48.0, -36.0)
+# plate C: long curl strips, one row each (labelled 1, 2, 3 from the thinnest), all in the middle of the plate
+STRIP_T, STRIP_L, STRIP_W, STRIP_Y = [1.0, 1.5, 2.0], 70.0, 15.0, [22.0, 0.0, -22.0]
 
 
 def main():
@@ -406,7 +409,11 @@ def main():
     pieces["B_tip_ladder"] = tip_ladder(*LADDER_AT)
     pieces["B_cups"] = cups(*CUPS_AT)
     pieces["B_ledges"] = ledge_wall(*LEDGES_AT)
-    plates = {"A": Mesh(), "B": Mesh()}
+    # plate C
+    for i, (t, g) in enumerate(zip(STRIP_T, [["triangle", "cross", "ring", "L"], ["arrow", "T", "Z", "H"], ["X", "U", "plus2", "E"]])):
+        p, r = curl_plate(0.0, STRIP_Y[i], t, g, STRIP_L, STRIP_W, str(i + 1))
+        pieces[f"C_curl_strip_{i + 1}"], refs[f"curl_strip_{i + 1}"] = p, r
+    plates = {"A": Mesh(), "B": Mesh(), "C": Mesh()}
     for name, m in pieces.items():
         for a, b, c in m.tris:
             for v in (a, b, c):

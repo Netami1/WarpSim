@@ -19,7 +19,7 @@ import { overhangReach } from '../../src/resin/issues';
 import { bleedDepth, cureDepth, dose, gapLayers } from '../../src/resin/cure';
 import { resinRun } from '../../src/resin/result';
 import { CUP_PRESSURE, peelStress } from '../../src/resin/peel';
-import { curlTuning, solveCurl, type CurlResult } from '../../src/resin/curl';
+import { solveCurl, type CurlResult } from '../../src/resin/curl';
 
 const DIR = 'calibration/resin-reflex/pieces';
 const s = defaultResinSettings(findResinPrinter('heygears-reflex-rs')!);
@@ -192,26 +192,51 @@ function flatnessTilted(c: CurlResult, d: Float32Array, pick: (p: number[]) => b
   return hi - lo;
 }
 
+/** Bow along a tilted plate's length (µm, + with its ends toward the top face, which is then concave): a quadratic fit over the face. */
+function bowTilted(c: CurlResult, d: Float32Array, pick: (p: number[]) => boolean, toLocal: (p: number[]) => number[], nrm: number[], mid: number, half: number) {
+  const G = c.grid, NX = G.nx + 1, NY = G.ny + 1, M = Array.from({ length: 6 }, () => new Float64Array(6)), r = new Float64Array(6);
+  c.nodes.forEach((g, i) => {
+    const p = [G.origin[0] + (g % NX) * G.dx, G.origin[1] + (Math.floor(g / NX) % NY) * G.dx, G.origin[2] + Math.floor(g / (NX * NY)) * G.dz];
+    if (!pick(p)) return;
+    const [a0, b] = toLocal(p), a = a0 - mid, z = d[3 * i] * nrm[0] + d[3 * i + 1] * nrm[1] + d[3 * i + 2] * nrm[2], f = [1, a, b, a * a, a * b, b * b];
+    for (let q = 0; q < 6; q++) { r[q] += f[q] * z; for (let k = 0; k < 6; k++) M[q][k] += f[q] * f[k]; }
+  });
+  for (let q = 0; q < 6; q++) { let p = q; for (let k = q + 1; k < 6; k++) if (Math.abs(M[k][q]) > Math.abs(M[p][q])) p = k; [M[q], M[p]] = [M[p], M[q]]; [r[q], r[p]] = [r[p], r[q]];
+    if (!M[q][q]) return NaN; for (let k = 0; k < 6; k++) if (k !== q) { const f = M[k][q] / M[q][q]; for (let j = 0; j < 6; j++) M[k][j] -= f * M[q][j]; r[k] -= f * r[q]; } }
+  return (r[3] / M[3][3]) * half * half * 1000;
+}
+
+/** A tilted curl plate's top face (build.py curl_frame) for the bare plate in ref/, tilted into place: the scans are of plates cut off their tips. */
+function curlPiece(ref: string, t: number, cx: number, cy: number, L: number, W: number) {
+  const P = stl(join('calibration/resin-reflex/ref', `${ref}.stl`)).P;
+  const th = Math.PI / 4, cs = Math.cos(th), sn = Math.sin(th), z0 = RAFT + 3, ox = cx - (L * cs + t * sn) / 2 + t * sn;
+  for (let k = 0; k < P.length; k += 3) { const a = P[k] + L / 2, b = P[k + 1], cc = P[k + 2]; P[k] = ox + a * cs - cc * sn; P[k + 1] = cy + b; P[k + 2] = z0 + a * sn + cc * cs; }
+  const c = solveCurl({ P, I: null }, s);
+  if (!c) return null;
+  // a along its length, c through it from the lower face
+  const toLocal = (p: number[]) => { const dx = p[0] - ox, dz = p[2] - z0; return [dx * cs + dz * sn, p[1] - cy, -dx * sn + dz * cs]; };
+  const step = Math.max(c.grid.dx, c.grid.dz), nrm = [-sn, 0, cs];
+  // the top face's nodes within a voxel under it, 1.5 mm in from its edges as the scans were cropped
+  const pick = (p: number[]) => { const [a, b, cc] = toLocal(p); return cc <= t + 1e-6 && cc > t - step && a > 1.5 && a < L - 1.5 && Math.abs(b) < W / 2 - 1.5; };
+  const f = (d: Float32Array) => `${fmt(flatnessTilted(c, d, pick, toLocal, nrm), 3)} mm (bow ${fmt(bowTilted(c, d, pick, toLocal, nrm, L / 2, L / 2 - 1.5), 0)} µm)`;
+  return `${f(c.dispFree)} | ${f(c.dispPost)} |`;
+}
+
 if (process.env.CURL !== '0') {
-  curlTuning.detail = 'normal';
-  console.log('Curl (plate A), from LOCKED = 0.15 of the print shrinkage: flatness (peak to valley, best-fit plane removed)');
-  console.log('of the scanned face, as printed (after removal) and after post-cure. Curl scales with LOCKED: the scans fit it.');
+  console.log('Curl: flatness of the scanned face (peak to valley, best-fit plane removed) and its bow along the length');
+  console.log('(+ with the top face concave), after removal (washed and dry) and after post-cure. Curl plates and strips');
+  console.log('cut off their tips, as scanned; walls on their rafts.');
   console.log('| piece | face | after removal | after post-cure |');
   console.log('|---|---|---|---|');
   for (const [i, t] of [1, 2, 3].entries()) {
-    const name = `A_curl_plate_${t}mm`;
-    if (!want(name) || !files.includes(name)) continue;
-    const c = solveCurl(stl(join(DIR, `${name}.stl`)), s);
-    if (!c) continue;
-    // tilted 45° (build.py curl_frame): a along its length, c through it from the lower face
-    const cx = CURL_X[i], cy = CURL_Y, th = Math.PI / 4, cs = Math.cos(th), sn = Math.sin(th), z0 = RAFT + 3;
-    const ox = cx - (40 * cs + t * sn) / 2 + t * sn;
-    const toLocal = (p: number[]) => { const dx = p[0] - ox, dz = p[2] - z0; return [dx * cs + dz * sn, p[1] - cy, -dx * sn + dz * cs]; };
-    const step = Math.max(c.grid.dx, c.grid.dz);
-    // the top face's nodes: within a voxel under it, away from its ends and sides (and the markers' corners)
-    const pick = (p: number[]) => { const [a, b, cc] = toLocal(p); return cc <= t + 1e-6 && cc > t - step && a > 5 && a < 35 && Math.abs(b) < 8; };
-    const nrm = [-sn, 0, cs];
-    console.log(`| curl plate ${t} mm | top | ${fmt(flatnessTilted(c, c.dispFree, pick, toLocal, nrm), 3)} mm | ${fmt(flatnessTilted(c, c.dispPost, pick, toLocal, nrm), 3)} mm |`);
+    if (!want(`A_curl_plate_${t}mm`)) continue;
+    const r = curlPiece(`curl_plate_${t}mm`, t, CURL_X[i], CURL_Y, 40, 20);
+    if (r) console.log(`| curl plate ${t} mm | top | ${r}`);
+  }
+  for (const [i, t] of [1, 1.5, 2].entries()) {
+    if (!want(`C_curl_strip_${i + 1}`)) continue;
+    const r = curlPiece(`curl_strip_${i + 1}`, t, 0, [22, 0, -22][i], 70, 15);
+    if (r) console.log(`| curl strip ${i + 1} (${t} mm) | top | ${r}`);
   }
   for (const [i, t] of [1, 2].entries()) {
     const name = `A_wall_${t}mm`;
