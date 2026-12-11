@@ -64,52 +64,77 @@ export const layerZ = (g: Grid, k: number) => g.z0 + (k + 0.5) * g.layerHeight +
 
 /**
  * Row crossings of one layer, split by direction: where scanning toward +x enters a shell (`into`) and where it
- * leaves one (`outOf`), by the triangle's facing.
+ * leaves one (`outOf`), by the triangle's facing. Kept flat (row, direction, x) and sorted into rows once the
+ * layer's triangles are all in.
  */
-interface RowCross { into: number[][]; outOf: number[][] }
-const rowCross = (ny: number): RowCross => ({ into: Array.from({ length: ny }, () => []), outOf: Array.from({ length: ny }, () => []) });
+class RowCross {
+  n = 0;
+  x = new Float64Array(1024);
+  key = new Int32Array(1024);
+  /** per row j: its crossings out of a shell from off[2j], into one from off[2j + 1], up to off[2j + 2] */
+  off: Int32Array;
+  sorted = new Float64Array(1024);
+  constructor(readonly ny: number) { this.off = new Int32Array(2 * ny + 1); }
+  push(j: number, into: boolean, x: number) {
+    if (this.n === this.x.length) {
+      const x2 = new Float64Array(2 * this.n), k2 = new Int32Array(2 * this.n);
+      x2.set(this.x); k2.set(this.key); this.x = x2; this.key = k2;
+    }
+    this.x[this.n] = x; this.key[this.n++] = 2 * j + (into ? 1 : 0);
+  }
+  /** Sorts the crossings into rows (and each row's two lists by x), then forgets them for the next layer. */
+  sort() {
+    const n = this.n, off = this.off, key = this.key;
+    off.fill(0);
+    for (let i = 0; i < n; i++) off[key[i] + 1]++;
+    for (let i = 0; i < off.length - 1; i++) off[i + 1] += off[i];
+    if (this.sorted.length < n) this.sorted = new Float64Array(this.x.length);
+    const S = this.sorted, at = off.slice(0, off.length - 1);
+    for (let i = 0; i < n; i++) S[at[key[i]]++] = this.x[i];
+    for (let i = 0; i < off.length - 1; i++) if (off[i + 1] - off[i] > 1) S.subarray(off[i], off[i + 1]).sort();
+    this.n = 0;
+  }
+}
 
 /** Pushes the row crossings of triangle `tri` with the plane at `z`. */
 function crossRows(t: Tris, tri: number, z: number, g: Grid, rows: RowCross) {
   const P = t.P, a = vtx(t, tri, 0), b = vtx(t, tri, 1), c = vtx(t, tri, 2);
   let n = 0, xa = 0, ya = 0, xb = 0, yb = 0;
-  const edge = (u: number, v: number) => {
+  // the two edges crossing the plane (none or two), in the order a-b, b-c, c-a
+  for (let e = 0; e < 3; e++) {
+    const u = e === 0 ? a : e === 1 ? b : c, v = e === 0 ? b : e === 1 ? c : a;
     const zu = P[u + 2], zv = P[v + 2];
-    if ((zu < z) === (zv < z)) return;
+    if ((zu < z) === (zv < z)) continue;
     const f = (z - zu) / (zv - zu), x = P[u] + f * (P[v] - P[u]), y = P[u + 1] + f * (P[v + 1] - P[u + 1]);
     if (n === 0) { xa = x; ya = y; } else { xb = x; yb = y; }
     n++;
-  };
-  edge(a, b); edge(b, c); edge(c, a);
+  }
   if (n !== 2) return;
   // the outward normal's x part says which way the boundary runs: facing +x the solid is behind (leaving)
   const nx = (P[b + 1] - P[a + 1]) * (P[c + 2] - P[a + 2]) - (P[b + 2] - P[a + 2]) * (P[c + 1] - P[a + 1]);
   if (nx === 0) return;
-  const list = nx > 0 ? rows.outOf : rows.into;
+  const into = !(nx > 0);
   const p = g.pitch, oy = g.origin[1];
   // crossings with pixel-row centres, half-open in y so a shared end counts once
   const j0 = Math.max(0, Math.ceil((Math.min(ya, yb) - oy) / p - 0.5));
   const j1 = Math.min(g.ny - 1, Math.ceil((Math.max(ya, yb) - oy) / p - 0.5) - 1);
-  for (let j = j0; j <= j1; j++) list[j].push(xa + ((oy + (j + 0.5) * p - ya) / (yb - ya)) * (xb - xa));
+  for (let j = j0; j <= j1; j++) rows.push(j, into, xa + ((oy + (j + 0.5) * p - ya) / (yb - ya)) * (xb - xa));
 }
-
-const byValue = (u: number, v: number) => u - v;
 
 /**
  * Turns each row's crossings into runs (pixels whose centre has nonzero winding), merging runs that touch. Rows
  * whose crossings do not pair up are swept one way only (see the top of the file).
  */
 function rowsToRuns(rows: RowCross, g: Grid): Runs {
+  rows.sort();
+  const S = rows.sorted, off = rows.off;
   // which way the layer faces: in its closed rows, whether the first crossing goes into the solid or out of it
   // (out first: a mesh saved inside out)
   let inFirst = 0, outFirst = 0;
   for (let j = 0; j < g.ny; j++) {
-    const up = rows.into[j], down = rows.outOf[j];
-    if (!up.length || up.length !== down.length) continue;
-    let a = Infinity, b = Infinity;
-    for (const x of up) if (x < a) a = x;
-    for (const x of down) if (x < b) b = x;
-    if (a <= b) inFirst++; else outFirst++;
+    const d0 = off[2 * j], u0 = off[2 * j + 1], u1 = off[2 * j + 2];
+    if (u1 === u0 || u1 - u0 !== u0 - d0) continue;
+    if (S[u0] <= S[d0]) inFirst++; else outFirst++;
   }
   const sense = inFirst >= outFirst ? 1 : -1;
   const start = new Int32Array(g.ny + 1);
@@ -125,15 +150,14 @@ function rowsToRuns(rows: RowCross, g: Grid): Runs {
   };
   for (let j = 0; j < g.ny; j++) {
     start[j] = x0.length;
-    const up = rows.into[j], down = rows.outOf[j];
-    if (up.length + down.length >= 2) {
-      up.sort(byValue); down.sort(byValue);
+    const d0 = off[2 * j], u0 = off[2 * j + 1], u1 = off[2 * j + 2];
+    if (u1 - d0 >= 2) {
       // sweep both lists in x; a span is solid while the winding number is not zero
-      const open = up.length !== down.length;
-      let a = 0, b = 0, wind = 0, from = 0;
-      while (a < up.length || b < down.length) {
-        const enter = b >= down.length || (a < up.length && up[a] <= down[b]);
-        const x = enter ? up[a++] : down[b++];
+      const open = u1 - u0 !== u0 - d0;
+      let a = u0, b = d0, wind = 0, from = 0;
+      while (a < u1 || b < u0) {
+        const enter = b >= u0 || (a < u1 && S[a] <= S[b]);
+        const x = enter ? S[a++] : S[b++];
         const was = wind;
         wind += enter ? 1 : -1;
         if (open && wind * sense < 0) wind = 0;
@@ -141,10 +165,26 @@ function rowsToRuns(rows: RowCross, g: Grid): Runs {
         else if (was !== 0 && wind === 0) push(j, from, x);
       }
     }
-    up.length = 0; down.length = 0;
   }
   start[g.ny] = x0.length;
   return { start, x0: Int32Array.from(x0), x1: Int32Array.from(x1) };
+}
+
+/** Triangle indices 0 … n − 1 ordered by zlo (a radix sort on the float bits; equal values in any order). */
+function orderByZ(zlo: Float32Array): Int32Array {
+  const n = zlo.length, bits = new Uint32Array(zlo.buffer, zlo.byteOffset, n), key = new Uint32Array(n);
+  // float bits made to sort as unsigned integers: negatives flipped whole, positives with the sign bit set
+  for (let i = 0; i < n; i++) { const v = bits[i]; key[i] = v & 0x80000000 ? ~v >>> 0 : (v | 0x80000000) >>> 0; }
+  let src = Int32Array.from({ length: n }, (_, i) => i), dst = new Int32Array(n);
+  const cnt = new Int32Array(65537);
+  for (const shift of [0, 16]) {
+    cnt.fill(0);
+    for (let i = 0; i < n; i++) cnt[((key[src[i]] >>> shift) & 0xffff) + 1]++;
+    for (let i = 0; i < 65536; i++) cnt[i + 1] += cnt[i];
+    for (let i = 0; i < n; i++) { const t = src[i]; dst[cnt[(key[t] >>> shift) & 0xffff]++] = t; }
+    [src, dst] = [dst, src];
+  }
+  return src;
 }
 
 /**
@@ -156,7 +196,8 @@ export class LayerSweep {
   private zlo: Float32Array;
   private zhi: Float32Array;
   private next = 0;
-  private active: number[] = [];
+  private active = new Int32Array(1024);
+  private nActive = 0;
   private rows: RowCross;
   constructor(private t: Tris, private g: Grid) {
     const n = triCount(t);
@@ -165,16 +206,22 @@ export class LayerSweep {
       const a = t.P[vtx(t, tri, 0) + 2], b = t.P[vtx(t, tri, 1) + 2], c = t.P[vtx(t, tri, 2) + 2];
       this.zlo[tri] = Math.min(a, b, c); this.zhi[tri] = Math.max(a, b, c);
     }
-    const zlo = this.zlo;
-    this.order = Int32Array.from({ length: n }, (_, i) => i).sort((p, q) => zlo[p] - zlo[q]);
-    this.rows = rowCross(g.ny);
+    this.order = orderByZ(this.zlo);
+    this.rows = new RowCross(g.ny);
   }
   at(k: number): Runs {
-    const z = layerZ(this.g, k), n = this.order.length;
-    while (this.next < n && this.zlo[this.order[this.next]] <= z) this.active.push(this.order[this.next++]);
-    const zhi = this.zhi;
-    this.active = this.active.filter((t) => zhi[t] >= z);
-    for (const tri of this.active) crossRows(this.t, tri, z, this.g, this.rows);
+    const z = layerZ(this.g, k), n = this.order.length, zhi = this.zhi;
+    // drop the triangles that end under the plane, take in those starting at or under it
+    let m = 0;
+    for (let i = 0; i < this.nActive; i++) { const t = this.active[i]; if (zhi[t] >= z) this.active[m++] = t; }
+    while (this.next < n && this.zlo[this.order[this.next]] <= z) {
+      const t = this.order[this.next++];
+      if (!(zhi[t] >= z)) continue;
+      if (m === this.active.length) { const a2 = new Int32Array(2 * m); a2.set(this.active); this.active = a2; }
+      this.active[m++] = t;
+    }
+    this.nActive = m;
+    for (let i = 0; i < m; i++) crossRows(this.t, this.active[i], z, this.g, this.rows);
     return rowsToRuns(this.rows, this.g);
   }
 }
@@ -242,7 +289,7 @@ export function zRanges(t: Tris) {
 
 /** Slices one layer by testing every triangle: for showing a single layer. */
 export function sliceOne(t: Tris, z: { zlo: Float32Array; zhi: Float32Array }, g: Grid, k: number): Runs {
-  const rows = rowCross(g.ny);
+  const rows = new RowCross(g.ny);
   const zz = layerZ(g, k);
   for (let tri = 0; tri < z.zlo.length; tri++) if (z.zlo[tri] <= zz && z.zhi[tri] >= zz) crossRows(t, tri, zz, g, rows);
   return rowsToRuns(rows, g);
