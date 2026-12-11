@@ -6,8 +6,14 @@ import { coarseCells, decodeLayer, runsBox, toGrid, type FileLayers } from './fo
 import { fixedSource, type FixGeom } from './fix/shapes';
 import { probeColumns, type ColumnHits } from './fix/columns';
 
-/** Where a scan's layers come from: triangles (plain xyz) or a sliced file's layers, with fixes drawn in. */
-export type LayerFrom = { soup: Float32Array; src?: undefined; fix?: FixGeom } | { src: FileLayers; soup?: undefined; fix?: FixGeom };
+/**
+ * Where a scan's layers come from, with fixes drawn in: triangles (plain xyz) or a sliced file's layers. Triangles
+ * sent with a `band` number are kept under it, and a later request may name the band alone; `drop` lists bands to
+ * forget.
+ */
+export type LayerFrom =
+  | { soup?: Float32Array; band: number; drop?: number[]; src?: undefined; fix?: FixGeom }
+  | { src: FileLayers; soup?: undefined; band?: undefined; drop?: undefined; fix?: FixGeom };
 export type ScanRequest =
   | ({ kind: 'scan'; id: number; grid: Grid; reach: number; k0: number; k1: number; gaps: Uint8Array } & LayerFrom)
   | ({ kind: 'layers'; id: number; grid: Grid; k0: number; k1: number; want: Int32Array } & LayerFrom)
@@ -22,6 +28,8 @@ export type ScanReply =
   | { kind: 'error'; id: number; message: string };
 
 const post = (m: ScanReply, t: ArrayBuffer[] = []) => (self as unknown as Worker).postMessage(m, t);
+/** the triangles kept, by band */
+const bands = new Map<number, Float32Array>();
 
 self.onmessage = (ev: MessageEvent<ScanRequest>) => {
   const q = ev.data;
@@ -38,8 +46,14 @@ self.onmessage = (ev: MessageEvent<ScanRequest>) => {
     }
     // layers asked for in increasing order, from the triangles (a sweep) or the file
     let at: (k: number) => Runs;
-    if (q.soup) { const sw = new LayerSweep({ P: q.soup, I: null }, q.grid); at = (k) => sw.at(k); }
-    else { const src = q.src!; at = (k) => toGrid(decodeLayer(src, k), src.map, q.grid); }
+    if (q.band !== undefined) {
+      for (const b of q.drop ?? []) bands.delete(b);
+      if (q.soup) bands.set(q.band, q.soup);
+      const soup = bands.get(q.band);
+      if (!soup) throw new Error('Layer scan worker lost its triangles');
+      const sw = new LayerSweep({ P: soup, I: null }, q.grid);
+      at = (k) => sw.at(k);
+    } else { const src = q.src!; at = (k) => toGrid(decodeLayer(src, k), src.map, q.grid); }
     at = fixedSource(at, q.fix, q.grid);
     if (q.kind === 'scan') {
       const facts = scanLayers(at, q.grid, q.reach, q.k0, q.k1, q.gaps);

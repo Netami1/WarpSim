@@ -22,7 +22,7 @@ import { defaultResinSettings } from './resin/settings';
 import type { ResinSettings } from './resin/types';
 import { resinSections } from './resin/ui';
 import { QSTRIDE } from './resin/fix/columns';
-import { columnsWith, layersWith, scanFileInWorkers, scanInWorkers, scanWith, type LayerInput } from './resin/run';
+import { columnsWith, layersWith, releaseResinWorkers, scanFileInWorkers, scanInWorkers, scanWith, type LayerInput } from './resin/run';
 import { autoFix, fixableCount, geomOf, recheck, type AutoFix, type FixEnv } from './resin/fix/autofix';
 import { fixLayer, fixedSource, moveGeom, shapesTris, type Shape } from './resin/fix/shapes';
 import { fixedPieces, saveFixed } from './resin/fix/export';
@@ -1244,6 +1244,8 @@ function sceneChanged(reframe = false) {
   if (!st.objects.some((o) => o.id === st.selId)) { st.selId = null; selectOnPlate(); }
   viewer.select(st.selId);
   st.mesh = plateMesh(st.objects, st.plateSel, layout(), st.mode === 'resin');
+  // the resin workers keep the last mesh's triangles: a new mesh starts them afresh
+  releaseResinWorkers();
   st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
   st.resinRun = null; st.resinFile = null; st.resinFacts = null;
   dropFix();
