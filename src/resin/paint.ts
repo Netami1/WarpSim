@@ -116,17 +116,22 @@ export async function paintMesh(mesh: MeshData, run: ResinRun, at: (k: number) =
   const weak = issueList(run, all).flatMap((i) => (i.kind === 'weak' ? [i] : []));
   const { layers, overhang, gap, voids } = paintLayers(run, all);
   if (!layers.length && !weak.length) return { tri: triCls, voids: [] };
-  const want = new Set(layers);
+  const want = new Uint8Array(g.nLayers);
+  for (const k of layers) want[k] = 1;
   // samples of the triangles, by layer: (triangle, x, y)
-  const byK = new Map<number, number[]>();
-  const add = (k: number, t: number, x: number, y: number) => {
-    if (!want.has(k)) return;
-    let b = byK.get(k);
-    if (!b) byK.set(k, (b = []));
-    b.push(t, x, y);
-  };
+  const byK: (number[] | undefined)[] = new Array(g.nLayers);
+  const wanted = (k: number) => k >= 0 && k < g.nLayers && want[k] === 1;
+  const add = (k: number, t: number, x: number, y: number) => { if (wanted(k)) (byK[k] ??= []).push(t, x, y); };
+  // wanted layers counted up to each layer: a triangle whose layers (and a couple round them) hold none is passed by
+  const upTo = new Int32Array(g.nLayers + 1);
+  for (let k = 0; k < g.nLayers; k++) upTo[k + 1] = upTo[k] + want[k];
   for (let t = 0; t < nt; t++) {
     const a = 3 * I[3 * t], b = 3 * I[3 * t + 1], c = 3 * I[3 * t + 2];
+    {
+      const za = P[a + 2], zb = P[b + 2], zc = P[c + 2];
+      const k0 = Math.max(0, Math.floor((Math.min(za, zb, zc) - g.z0) / h) - 2), k1 = Math.min(g.nLayers - 1, Math.ceil((Math.max(za, zb, zc) - g.z0) / h) + 2);
+      if (!(k1 >= k0) || upTo[k1 + 1] === upTo[k0]) continue;
+    }
     const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
     const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, len = Math.hypot(nx, ny, nz);
     if (!len) continue;
@@ -134,10 +139,11 @@ export async function paintMesh(mesh: MeshData, run: ResinRun, at: (k: number) =
     const mx = (P[a] + P[b] + P[c]) / 3, my = (P[a + 1] + P[b + 1] + P[c + 1]) / 3, mz = (P[a + 2] + P[b + 2] + P[c + 2]) / 3;
     const zlo = Math.min(P[a + 2], P[b + 2], P[c + 2]), zhi = Math.max(P[a + 2], P[b + 2], P[c + 2]);
     if ((zhi - g.z0) / h + 1 < 0) continue;
-    for (const v of [-1, a, b, c]) {
-      const x = v < 0 ? mx : (2 * mx + P[v]) / 3, y = v < 0 ? my : (2 * my + P[v + 1]) / 3, z = v < 0 ? mz : (2 * mz + P[v + 2]) / 3;
-      const f = (z - g.z0) / h;
-      add(shift > 0 ? Math.ceil(f - shift) : shift < 0 ? Math.floor(f + shift) : Math.floor(f), t, x, y);
+    for (let s = 0; s < 4; s++) {
+      const v = s === 0 ? -1 : s === 1 ? a : s === 2 ? b : c;
+      const z = v < 0 ? mz : (2 * mz + P[v + 2]) / 3, f = (z - g.z0) / h;
+      const k = shift > 0 ? Math.ceil(f - shift) : shift < 0 ? Math.floor(f + shift) : Math.floor(f);
+      if (wanted(k)) add(k, t, v < 0 ? mx : (2 * mx + P[v]) / 3, v < 0 ? my : (2 * my + P[v + 1]) / 3);
     }
     // a tall wall crosses many layers: one more sample in its first layer and one in its last
     if ((zhi - zlo) / h > 4) { add(Math.floor((zlo - g.z0) / h + 0.5), t, mx, my); add(Math.floor((zhi - g.z0) / h - 0.5), t, mx, my); }
@@ -153,7 +159,7 @@ export async function paintMesh(mesh: MeshData, run: ResinRun, at: (k: number) =
   let last = performance.now(), done = 0;
   for (const k of layers) {
     if (signal?.cancelled) return { tri: triCls, voids: [] };
-    const S = byK.get(k);
+    const S = byK[k];
     done++;
     if (!S && !voids.has(k)) continue;
     grid.fill(0);
