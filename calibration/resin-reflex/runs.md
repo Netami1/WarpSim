@@ -7,7 +7,7 @@ Log the room and resin temperature, the resin's age and the film's age with each
 | Run | Date | Room / resin | Normal exposure | Slots open, coupon 1 | Slots open, coupon 2 | Post-cure | Notes |
 |---|---|---|---|---|---|---|---|
 | 1 | 2026-12-10 | cabinet 19 °C / resin 18.6 °C, heated by the printer (set 22 °C), 23.8 °C at its sensor when the print started (the vat may vary) | 1.9 s | (predicted 5–8) | (predicted 5–8) | | Blueprint: Z-compensation 0, anti-aliasing on, contour compensation off, fuzzing 0, suction-cup processing off. Film about halfway through its life. Resin a few months old, mixed thoroughly just before. |
-| 1b | 2026-12-10 | room 20.3 °C / resin heated by the printer again | 1.9 s | (predicted 5–8) | (predicted 5–8) | | Redrawn plate A (`33ff17b`: curl plates tilted 45°, pieces nearer the middle). Tank cleaned after run 1's failure. Blueprint Z-compensation 0 (as in run 1). Predicted worst peel 37% at layer 123 (the 3 mm plate); the curl plates start at layer 81 (4 mm). |
+| 1b | 2026-12-10 | room 20.3 °C / resin heated by the printer again | 1.9 s | 8 only (predicted 5–8) | none (predicted 5–8) | | Redrawn plate A (`33ff17b`: curl plates tilted 45°, pieces nearer the middle). Tank cleaned after run 1's failure. Blueprint Z-compensation 0 (as in run 1). Predicted worst peel 37% at layer 123 (the 3 mm plate); the curl plates start at layer 81 (4 mm). |
 | 2 | | | 3.5 s | (predicted 6–8) | (predicted 6–8) | | |
 
 **Run 1 (2026-12-10): the three curl plates, then flat (parallel to the film) on 32 tips of 0.6 mm, tore off
@@ -38,6 +38,20 @@ Reflex has a load cell, and its force curve settles the run:
 - WarpSim now uses both: the HeyGears heated tank as its own release type (base 0.0081 MPa, 0.009 at these
   settings) and green strength 0.7 MPa (at most 0.77, since they broke). Run 1's flat plates then read 107%,
   the tilted reprint 37%.
+
+**Run 1b slots (checked 2026-12-11, washed and dried overnight, not post-cured).** Coupon 1: daylight through
+slot 8 only; coupon 2: through none. Several of the others show as openings in the side faces but no light
+comes through. WarpSim predicted slots 1–4 close (Z-bleed 0.20 mm) and 5–8 stay open: taken at face value the
+bleed closes up to 7–8 layers (0.35–0.40 mm), about twice the prediction. But slits 0.05–0.40 mm tall and 8 mm
+long hold resin by capillarity that a wash may not clear, and it cures in daylight while drying, so some of
+these may be plugged rather than cured shut. Run 2 (3.5 s) and a coupon cut open across its slots would tell
+the two apart. Not fitted yet.
+
+**Run 1b scan, before post-cure (2026-12-11), pieces still on their supports and rafts.** Creality scan at
+0.1 mm, no smoothing. Planes fitted to each large face (3-sigma cut-off): curl plate top faces scatter
+0.009–0.020 mm with a bow (fitted sagitta) of 0.019–0.035 mm; the wall faces 0.008–0.015 mm and 0.012–0.029 mm.
+The walls are predicted flat to 0.004 mm, so about 0.01–0.03 mm is this scan's floor for a bow, and the plates
+show no bow above it while their tips hold them. The predictions are for pieces cut off their tips.
 
 | Run | Piece | Flatness after removal | Flatness after post-cure | Predicted (removal / post-cure) | Notes |
 |---|---|---|---|---|---|
