@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WarpSim: FDM warping simulator</title>
-    <meta name="description" content="Browser-based FDM 3D-printing warp simulator: see where a part will lift off the bed and how it distorts after removal, for Bambu Lab and OrcaSlicer profiles." />
+    <title>WarpSim: FDM warping and resin print simulator</title>
+    <meta name="description" content="Browser-based 3D-printing simulator. FDM: see where a part will lift off the bed and how it distorts after removal, for Bambu Lab and OrcaSlicer profiles. Resin: find islands, suction cups, weak supports and curl before you print, and fix them." />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="canonical" href="https://netami1.github.io/WarpSim/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="WarpSim" />
     <meta property="og:title" content="WarpSim: will your print lift off the bed?" />
-    <meta property="og:description" content="A free FDM warp simulator that runs in your browser: see where a part lifts off the bed, how it distorts after removal, and which settings fix it. Bambu Studio and OrcaSlicer profiles." />
+    <meta property="og:description" content="A free 3D-print simulator that runs in your browser. FDM: see where a part lifts off the bed, how it distorts after removal, and which settings fix it, from Bambu Studio and OrcaSlicer profiles. Resin: islands, suction cups, peel through supports and curl, with Auto-fix." />
     <meta property="og:url" content="https://netami1.github.io/WarpSim/" />
     <meta property="og:image" content="https://netami1.github.io/WarpSim/og-image.jpg" />
     <meta property="og:image:width" content="1200" />
@@ -21,7 +21,7 @@
   </head>
   <body>
     <header class="topbar">
-      <div class="brand">WarpSim <span class="tag">beta · runs entirely in your browser · <a href="https://github.com/Netami1/WarpSim" target="_blank" rel="noopener">source</a> · <a href="https://github.com/Netami1/WarpSim/issues/new?template=print-result.yml" target="_blank" rel="noopener" title="Simulated a part and then printed it? Tell us how it really came out: it helps fit the model to more printers, plates and plastics.">report a print</a> · <a href="https://ko-fi.com/netami1" target="_blank" rel="noopener" title="WarpSim is free. If it saved you a print, you can buy me a coffee on Ko-fi.">support</a></span></div>
+      <div class="brand">WarpSim <span class="tag">beta · runs entirely in your browser · <a href="https://github.com/Netami1/WarpSim" target="_blank" rel="noopener">source</a> · <a id="report-print" href="https://github.com/Netami1/WarpSim/issues/new?template=print-result.yml" target="_blank" rel="noopener" title="Simulated a part and then printed it? Tell us how it really came out: it helps fit the model to more printers, plates and plastics.">report a print</a> · <a href="https://ko-fi.com/netami1" target="_blank" rel="noopener" title="WarpSim is free. If it saved you a print, you can buy me a coffee on Ko-fi.">support</a></span></div>
       <div class="mode-toggle" role="group" aria-label="Printer type"><button id="mode-fdm" title="Filament printers">FDM</button><button id="mode-resin" title="Bottom-up resin printers (MSLA, DLP, SLA)">Resin</button></div>
       <div class="actions">
         <button id="btn-sim" class="primary">Simulate</button>

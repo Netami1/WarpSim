@@ -1,14 +1,14 @@
 {
   "name": "warpsim",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "AGPL-3.0-or-later",
   "repository": {
     "type": "git",
     "url": "https://github.com/Netami1/WarpSim.git"
   },
   "homepage": "https://netami1.github.io/WarpSim/",
-  "description": "Browser-native FDM warping simulator: thermal history + viscoelastic relaxation + voxel FEA with bed adhesion, driven by Bambu Lab profiles.",
+  "description": "Browser-native 3D-print simulator. FDM warping: thermal history + viscoelastic relaxation + voxel FEA with bed adhesion, driven by Bambu Lab profiles. Resin printability: islands, suction cups, peel through supports, cure and curl, with Auto-fix.",
   "type": "module",
   "scripts": {
     "dev": "vite",

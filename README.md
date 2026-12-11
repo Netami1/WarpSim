@@ -1,26 +1,33 @@
 # WarpSim
 
-A browser-native FDM warping simulator. Load an STL / 3MF / OBJ / PLY, pick a Bambu Lab printer,
-filament and process profile (or import your own presets or a Bambu Studio project 3MF), and see
-where the part will lift off the bed while printing and how it will distort after removal. Then use
-**Sensitivity** to see which settings matter for *this* part, and **Optimize** to search for settings
-that minimise warping.
+A browser-native simulator for FDM warping and resin printability. It has two modes, switched at the
+top of the page:
+
+- **FDM**: load an STL / 3MF / OBJ / PLY, pick a Bambu Lab printer, filament and process profile (or
+  import your own presets or a Bambu Studio project 3MF), and see where the part will lift off the bed
+  while printing and how it will distort after removal. Then use **Sensitivity** to see which settings
+  matter for *this* part, and **Optimize** to search for settings that minimise warping.
+- **Resin**, for bottom-up MSLA / DLP / SLA printers: load a supported model or a sliced file
+  (`.goo`, `.sl1`), and see what will fail: islands, overhangs, suction cups, resin traps, supports
+  and necks the peel tears, gaps that fill in, curl. **Auto-fix** adds supports, drain holes and a raft
+  for what it finds. See *Resin mode* below.
 
 **Try it: <https://netami1.github.io/WarpSim/>**
 
-Everything runs client-side (a Web Worker does the simulation): models and presets never leave your
+Everything runs client-side (Web Workers do the simulation): models and presets never leave your
 computer, and it can be hosted as a static site.
 
-> **Beta.** The model is fitted to test prints from one printer (a Bambu Lab H2D) on a Textured PEI
-> plate. See *Calibration status* below for how well it does and where it is still a guess.
-> When it is unsure whether a part stays down, it leans to "lifts". Tried it on a print? Please
-> [report how it came out](https://github.com/Netami1/WarpSim/issues/new/choose): results from other
-> printers and plates are what the model needs most.
+> **Beta.** FDM mode is fitted to test prints from one printer (a Bambu Lab H2D) on a Textured PEI
+> plate, resin mode to three calibration plates on one resin printer (a HeyGears Reflex RS). See
+> *FDM calibration status* and *Resin calibration status* below for how well each does and where it
+> is still a guess. When it is unsure whether a part stays down, FDM mode leans to "lifts". Tried it
+> on a print? Please [report how it came out](https://github.com/Netami1/WarpSim/issues/new/choose):
+> results from other printers, plates, films and resins are what the model needs most.
 
 ```
 npm install
 npm run dev        # http://localhost:5173
-npm test           # physics trend tests (Node ≥ 18)
+npm test           # physics trend and resin tests (Node ≥ 18)
 npm run build      # static site in dist/
 npm run profiles   # regenerate the built-in presets (src/data/bambu-presets.json) from a local Bambu Studio install
 ```
@@ -71,9 +78,10 @@ Studio's, tries every side the part can rest on (the faces of its convex hull, p
 directions) and scores each: overhang steeper than 45° and the support under it count most, then a
 large flat bottom, then a low height; a side it would topple from (its centre of mass not over what it
 rests on) is a last resort. It only tips the part, so it keeps facing the way it did. *Whole plate*
-does every part on the plate. It runs in the worker (`src/io/orient.ts`).
+does every part on the plate. It runs in the worker (`src/io/orient.ts`). In resin mode *Auto-orient*
+raises and tilts the part instead (see *Resin mode*).
 
-## Using your own slicer presets (Bambu Studio or OrcaSlicer)
+## Using your own slicer presets (FDM: Bambu Studio or OrcaSlicer)
 
 Under *Printer & profile*, set **Presets from** to Bambu Studio or OrcaSlicer.
 
@@ -111,7 +119,7 @@ say whether a printer is enclosed, so that is a guess, with a switch under *Cool
 The local server only answers same-origin `GET /__slicers[/bambu|/orca]` requests. It is read-only
 and strips g-code and other unused keys.
 
-## How the simulation works
+## How the FDM simulation works
 
 1. **Voxelise** the mesh (ray-parity fill) on a grid whose layer height is a multiple of the profile's
    layer height. Each voxel gets a solid fraction from walls, top/bottom shells and sparse infill.
@@ -176,7 +184,7 @@ per mm (it takes cleaning off and can mark the edge), so it suggests one only as
 The part fan's min and max speeds are listed but start unticked: less part fan can leave overhangs,
 bridges and small features drooping or rough, so the search only trades them for warp if you tick them.
 
-## Calibration status: read this
+## FDM calibration status: read this
 
 WarpSim has been checked against 21 test pieces from eleven prints on a Bambu Lab H2D, all on the
 Textured PEI plate: watched during the print (a slip of paper slid under an end counts as lifting,
@@ -225,13 +233,13 @@ and a 200 mm ASA bar lifts on an open frame (≈ 1.7) but holds in a 65 °C cham
 ABS and ASA were treated as stress-free at about 100 °C. With their 100 °C beds, that made the bottom
 layers soft and stress-free, so open frames came out *better* than enclosed printers.
 
-## Known limitations / roadmap
+## FDM limitations / roadmap
 
 - The build is solved in steps of *Build step* mm, not layer by layer, and the step length sets how
   much layer-on-layer mismatch is locked in. It is fitted to the ASA blocks (30 mm tall); how well it
   carries over to thin walls and tall shells is still open.
 - Peel uses a stress criterion averaged over a fixed length, not a fracture-energy model.
-- No supports. Parts can be moved and turned but not scaled.
+- No supports in FDM mode. Parts can be moved and turned but not scaled.
 - Fan airflow is a direction-weighted heat-transfer coefficient, not CFD.
 - Bambu profile values in `src/data/bambu-presets.json` are extracted from the local Bambu Studio
   install (settings only, inheritance resolved, `src/io/profiles.ts`). Per-extruder / nozzle-variant
@@ -242,7 +250,116 @@ layers soft and stress-free, so open frames came out *better* than enclosed prin
   lower than a full run, so simulate their suggestion before printing it.
 - *Optimize* does not try infill, or switching the chamber fan off on Bambu printers that run it
   automatically. Try those by hand.
-- Calibration: more printers, plates, plastics and brims (see *Calibration status*).
+- Calibration: more printers, plates, plastics and brims (see *FDM calibration status*).
+
+## Resin mode
+
+Switch **FDM / Resin** at the top to check a part for a bottom-up resin printer (MSLA, DLP or SLA: the
+part hangs upside down from the plate and every layer is peeled off the film at the bottom of the vat).
+The loaded parts stay; the settings, results and views change. Pick the printer, resin and release
+(FEP, nFEP, ACF, a tilting vat, a flexible film, HeyGears' heated tank), and the layer height,
+exposures, lift and resin temperature. Built in: HeyGears UltraCraft Reflex RS, Elegoo Saturn 4 Ultra
+16K, Anycubic Photon Mono M7 Pro, Phrozen Sonic Mighty 12K, Original Prusa SL1S Speed and Formlabs
+Form 4 (`src/resin/printers.ts`); a generic standard resin and Sunlu ABS-Like (`src/resin/resins.ts`).
+
+### What it checks
+
+The part is sliced at the printer's pixel size (or read from a sliced file) and checked layer by layer,
+walking up from the plate the way the print grows (`src/resin/layerscan.ts`, `issues.ts`, `peel.ts`,
+`cure.ts`):
+
+- **Islands**: a piece that starts in mid-air, with nothing printed so far joining it to the plate. Only
+  the film holds it until something reaches it.
+- **Overhangs**: cured pixels with nothing on the layer below within the overhang reach (2 mm on the
+  measured printer), and downward faces too flat to build on their own.
+- **Suction cups**: an empty region closed toward the plate and open toward the film. Each lift pulls
+  a vacuum in it.
+- **Resin traps**: a void still sealed when the print ends. It keeps liquid resin inside.
+- **Peel risk through supports and necks**: every piece of every layer is pulled by the film over its
+  area, plus the suction of any open cup it rings. That pull is followed down through what is already
+  printed to the plate, shared among parallel supports and added up where they join. Every section it
+  passes is checked: pull ÷ (area × the green resin's strength). A thin support tip or a narrow neck in
+  the part is where it tears.
+- **Plate grip**: each separate body's bottom layers must hold against its worst layer's total pull.
+- **Cure depth**: each layer's dose (light × time) must cure through the layer and well into the one
+  before, or the layers don't bond.
+- **Gaps that fill in**: under a downward face the light goes on into the resin, and the later layers
+  shine through too, so the face grows down. A slot or gap under it shorter than that closes.
+- **Curl**: the cure shrinkage that is locked in once a layer has gelled onto the one before, plus the
+  less-cured skin under the surface, solved on the same voxel FE solver as FDM mode
+  (`src/resin/curl.ts`). It shows on the plate, after removal and after post-cure. *Work out curl* can
+  be turned off for a faster check.
+
+The results show as tiles (peel risk, what to fix first), an Issues list, and views painted on the
+part or cut away at any layer.
+
+### Files
+
+- **Models**: STL, 3MF, OBJ or PLY in millimetres, **with the supports in the mesh** (WarpSim checks the
+  print as it will be, supports and all). From a slicer, export the supported part as an STL.
+- **Sliced files**: Elegoo `.goo` and Prusa `.sl1` / `.sl1s`, checked from their own layer images with
+  the settings the slicer wrote into them.
+- Encrypted formats can't be read: newer CHITUBOX `.ctb` and HeyGears Blueprint `.ultx`. Export a
+  supported STL from the slicer instead.
+
+### Auto-orient, Auto-fix and Export
+
+- **Auto-orient** turns each part for resin: raised on supports and tilted so that no large flat face
+  lies parallel to the film, few faces need supports, few spots start in mid-air, the layers grow
+  gradually and no cavity opens toward the film (`src/resin/orient.ts`). *Keep clean* marks a side of
+  the part to keep free of support marks.
+- **Auto-fix** (after Simulate) adds what the check asks for and checks the print again with it, a few
+  rounds over: supports straight down to the plate or the part, each ending in a ball half sunk into
+  the face; a drain hole through a cup's floor or its thinnest wall, and a drain and a vent for a
+  trap; a thin raft under a body whose feet grip the plate too weakly; and, where a cup can't be
+  drilled, the cup filled in solid (*Auto-fix fills cups it cannot vent* turns that off). Minor issues
+  are left alone. (`src/resin/fix/`.)
+- **Export** saves the plate as it is now: turned, raised, with Auto-fix's supports and holes, each of
+  which can be left out. A model is saved as one STL or as a 3MF with each part and its supports as
+  their own objects. A sliced file is saved in its own format, with the fixes drawn into its layer
+  images.
+
+### Resin calibration status
+
+Resin mode is fitted to three calibration plates printed on a HeyGears Reflex RS (heated tank, without
+the pulsing module) with Sunlu ABS-Like resin at 0.05 mm layers. The plates, the predictions and what
+was measured are in `calibration/resin-reflex/README.md` and `calibration/resin-reflex/runs.md`.
+
+Measured on that printer and resin:
+
+- **Peel stress**: the film pulls 0.009 MPa on new area (area that wasn't solid in the layer before),
+  and 43% of that on area that was. A piece pulls hardest on the layer it first appears.
+- **Green strength at tip contacts**: 0.47 MPa at a 0.5 mm contact, higher per mm² for thinner ones,
+  as 1/√d over 0.3–0.8 mm.
+- **Cup suction**: too small to see on the printer's force curve, so at most 0.001 MPa.
+- **Overhang reach**: 2 mm (every ledge up to 2 mm printed full length).
+- **Curl**: the less-cured skin under the top faces, plus a small share of the print shrinkage that
+  locks in, from scans of 1–3 mm plates and walls before and after post-cure.
+
+Still estimates, so trust them less:
+
+- **Other films and printers**: their peel stress is from published load-cell measurements, not ours.
+- **Plate grip**: not tested (a part that lets go of the plate takes the rest of the print with it).
+- **Cure numbers**: each resin's penetration depth and critical dose are datasheet-style values, until
+  a cure test.
+- **The layers just after the raft**: on plate B they pulled two to three times what WarpSim gives. It
+  isn't modelled yet.
+
+Printed something after checking it in resin mode? Please
+[report how it came out](https://github.com/Netami1/WarpSim/issues/new?template=resin-print-result.yml).
+
+### Resin limits
+
+- One printer and one resin are measured. Everything else starts from the measured numbers or from
+  published values.
+- Auto-fix's supports are WarpSim's own: straight columns with ball tips. Look them over in your
+  slicer, or support the part there and check the result here.
+- WarpSim doesn't hollow parts or add drain holes to a hollowed part you haven't already made.
+- A sliced file's 3D view is rebuilt from its layers on a coarse voxel grid. The checks themselves read
+  the file's own layer images.
+- Curl is fitted on thin plates and walls only. A thick or large part's curl is less certain.
+- Peel is a stress over each layer's area, not the film's real peel front, and the lift speed and
+  resin temperature scale it by an estimated power law.
 
 ## License
 
@@ -253,3 +370,5 @@ If you host a modified copy for others to use, you must offer them its source.
 OrcaSlicer are their owners' names; WarpSim is not affiliated with or endorsed by them.
 The 3DBenchy sample (`public/samples/3DBenchy.stl.gz`, the unmodified STL, gzipped) is by
 [Creative Tools](https://www.3dbenchy.com/), released under CC0 (public domain) in 2025.
+Resin mode's Export cuts holes with [manifold-3d](https://github.com/elalish/manifold) (Apache-2.0),
+bundled into the built site.
