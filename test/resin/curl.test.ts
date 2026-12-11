@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { curlResolution, solveCurl, voxelizeLayers } from '../../src/resin/curl';
+import { curlResolution, curlTuning, solveCurl, voxelizeLayers } from '../../src/resin/curl';
 import { findResin } from '../../src/resin/resins';
 import { defaultResinSettings } from '../../src/resin/settings';
 import type { ResinSettings } from '../../src/resin/types';
@@ -38,13 +38,48 @@ describe('curl from cure shrinkage', () => {
   }, 60_000);
 
   it('curl scales with the shrinkage, and nothing locked in means no curl until post-cure', () => {
-    const s = base(), b = onPillars(20, 2);
-    const one = curl(b, s), two = curl(b, { ...s, material: { ...s.material, shrinkPrint: 2 * s.material.shrinkPrint } });
-    expect(two.free.max / one.free.max).toBeCloseTo(2, 1);
-    // no print shrinkage: flat; post-cure shrinks the skin of a thin flange more than its thick root
-    const flange: Box[] = [[0, 0, 0, 10, 10, 10], [10, 0, 0, 30, 10, 1.5]];
-    const post = curl(flange, { ...s, material: { ...s.material, shrinkPrint: 0 } });
-    expect(post.free.max).toBeLessThan(1e-6);
-    expect(post.post.max).toBeGreaterThan(0.01);
+    const skin = [curlTuning.skinGreen, curlTuning.skinPost];
+    curlTuning.skinGreen = curlTuning.skinPost = 0;
+    try {
+      const s = base(), b = onPillars(20, 2);
+      const one = curl(b, s), two = curl(b, { ...s, material: { ...s.material, shrinkPrint: 2 * s.material.shrinkPrint } });
+      expect(two.free.max / one.free.max).toBeCloseTo(2, 1);
+      // no print shrinkage: flat; post-cure shrinks the skin of a thin flange more than its thick root
+      const flange: Box[] = [[0, 0, 0, 10, 10, 10], [10, 0, 0, 30, 10, 1.5]];
+      const post = curl(flange, { ...s, material: { ...s.material, shrinkPrint: 0 } });
+      expect(post.free.max).toBeLessThan(1e-6);
+      expect(post.post.max).toBeGreaterThan(0.01);
+    } finally {
+      [curlTuning.skinGreen, curlTuning.skinPost] = skin;
+    }
   }, 60_000);
+
+  it('the less-cured skin bends a thin plate with its top concave, by about the thickness squared, and more in post-cure', () => {
+    // free plates 40 × 20 mm lying flat, nothing locked in: only the skin under the top face curls them
+    const s = { ...base(), material: { ...findResin('standard')!, shrinkPrint: 0, shrinkPostCure: 0 } };
+    const bow = (th: number) => {
+      const r = curl([[0, 0, 2, 40, 20, 2 + th]], s), G = r.grid, NX = G.nx + 1, NY = G.ny + 1;
+      // the top face's mid line along x: the ends' height over the middle's
+      let mid = 0, nm = 0, end = 0, ne = 0;
+      r.nodes.forEach((g, i) => {
+        const x = G.origin[0] + (g % NX) * G.dx, y = G.origin[1] + (Math.floor(g / NX) % NY) * G.dx, z = G.origin[2] + Math.floor(g / (NX * NY)) * G.dz;
+        if (Math.abs(z - (2 + th)) > 1e-6 || Math.abs(y - 10) > G.dx / 2 + 1e-6) return;
+        if (Math.abs(x - 20) < G.dx / 2 + 1e-6) { mid += r.dispFree[3 * i + 2]; nm++; }
+        if (x < 2 || x > 38) { end += r.dispFree[3 * i + 2]; ne++; }
+      });
+      return { free: end / ne - mid / nm, post: r.post.max, across: r.across };
+    };
+    const one = bow(1), two = bow(2);
+    expect(one.across).toBeGreaterThanOrEqual(3); // the thin plate got a finer grid
+    expect(one.free).toBeGreaterThan(0.01); // ends up: the top face concave
+    expect(one.free / two.free).toBeGreaterThan(3);
+    expect(one.free / two.free).toBeLessThan(6);
+    expect(one.post).toBeGreaterThan(2 * one.free);
+  }, 120_000);
+
+  it('a wall standing up has no skin to speak of: nothing printed over it only along its top edge', () => {
+    const s = { ...base(), material: { ...findResin('standard')!, shrinkPrint: 0, shrinkPostCure: 0 } };
+    const wall = curl([[0, 0, 0, 40, 1, 15]], s), plate = curl([[0, 0, 2, 40, 15, 3]], s);
+    expect(wall.post.max).toBeLessThan(0.2 * plate.post.max);
+  }, 120_000);
 });
