@@ -7,7 +7,7 @@ import type { Grid, LayerFacts, Runs } from '../layerscan';
 import { AT_RISK } from '../peel';
 import { resinRun, type ResinRun } from '../result';
 import type { ResinSettings } from '../types';
-import type { ColumnHits } from './columns';
+import { QSTRIDE, type ColumnHits } from './columns';
 import { bendQueries, buildFixes, columnQueries, layersNeeded, onPartSupports, pickBends, planRequests, shortSupports, type Bend, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
 import { shapesBox, type FixGeom } from './shapes';
 
@@ -126,15 +126,21 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
     plan.fills = plan.fills.filter((r) => !fixes.some((f) => f.what === 'fill' && sameIssue(f.for, r.for)));
     if (!plan.supports.length && !plan.holes.length && !plan.side.length && !plan.pads.length && !plan.fills.length) { for (const s of plan.skips) skipOf.set(key(s.for), s); break; }
     step('finding where supports land', 0.25);
-    const hits = await env.columns(g, geom, columnQueries(plan.supports, plan.holes));
+    // the tilted tips any support might take are probed in the same pass through the layers as the supports
+    // themselves (which ones want one is only known from that probe)
+    const main = columnQueries(plan.supports, plan.holes), allBends = bendQueries(g, plan, plan.supports.map((_, i) => i));
+    const q = new Float64Array(main.length + allBends.q.length);
+    q.set(main); q.set(allBends.q, main.length);
+    const probed = await env.columns(g, geom, q), nMain = main.length / QSTRIDE;
+    const part = (a: number, b: number): ColumnHits => ({ solidBelow: probed.solidBelow.subarray(a, b), emptyBelow: probed.emptyBelow.subarray(a, b), emptyAbove: probed.emptyAbove.subarray(a, b) });
+    const hits = part(0, nMain);
     // faces too close above the part for a support straight down, and supports that would stand on the part:
     // a tilted tip from beside, where one fits (for the second, only one standing on the plate)
     const short = shortSupports(g, plan, hits), onPart = onPartSupports(g, plan, hits);
     let bends: Map<number, Bend> | undefined;
     if (short.length || onPart.length) {
-      step('finding room for tilted tips', 0.32);
-      const bq = bendQueries(g, plan, [...short, ...onPart]);
-      if (bq.cands.length) bends = pickBends(g, bq, await env.columns(g, geom, bq.q), new Set(onPart));
+      const want = new Set([...short, ...onPart]), bq = { cands: allBends.cands.filter((c) => want.has(c.i)), q: allBends.q };
+      if (bq.cands.length) bends = pickBends(g, bq, part(nMain, probed.solidBelow.length), new Set(onPart));
     }
     const built = buildFixes(g, plan, hits, fixes.length + 1, round, env.s, bends);
     for (const s of built.skips) skipOf.set(key(s.for), s);
