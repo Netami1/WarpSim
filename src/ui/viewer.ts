@@ -3,6 +3,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { flatRegion } from '../io/orient';
 import { placement, plateOrigin, type PlateLayout, type SceneObject } from '../io/plates';
 import type { MeshData, SimResult, SimSettings } from '../sim/types';
+import { shapesTris } from '../resin/fix/shapes';
+import { holeRods } from '../resin/partcut';
 import { brimMesh } from './brim';
 import { buildWarpMesh, denseNodalField, fieldAt, gridPlaces, nodalFromVoxels, sampleDense, warpAt, type GridPlace, type WarpMesh } from './meshwarp';
 
@@ -180,6 +182,10 @@ export class Viewer {
   /** keep-clean mode: a click on a part marks (or unmarks) the side round the triangle clicked */
   private cleanMode = false;
   onCleanPicked: (id: number, tri: number) => void = () => {};
+  /** drain-hole mode: a click on a part places (or removes) a hole there */
+  private holeMode = false;
+  /** the point clicked and the face's outward normal, in the part's mesh coordinates */
+  onHolePicked: (id: number, p: [number, number, number], n: [number, number, number]) => void = () => {};
   /** a part was turned by dragging a ring: `deg` about the plate's axis, right-handed */
   onObjectRotated: (id: number, axis: 'x' | 'y' | 'z', deg: number) => void = () => {};
   private faceHi: { id: number; tris: Set<number>; mesh: THREE.Mesh } | null = null;
@@ -296,6 +302,26 @@ export class Viewer {
     this.cleanMode = on;
     this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
   }
+  setHoleMode(on: boolean) {
+    this.holeMode = on;
+    this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
+  }
+  /** A part's drain holes, drawn as see-through red rods (rebuilt when they change). */
+  private showHoles(m: THREE.Mesh, o: SceneObject) {
+    const key = this.lifted && o.holes?.length ? o.holes.map((h) => `${h.p.join(',')}|${h.d}|${h.len}`).join(';') + `|${o.rot.join(',')}` : '';
+    const old = m.getObjectByName('holes') as THREE.Mesh | undefined;
+    if (old && old.userData.key === key) return;
+    if (old) { m.remove(old); old.geometry.dispose(); (old.material as THREE.Material).dispose(); }
+    if (!key) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(shapesTris(holeRods(o), 24), 3));
+    const hi = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xe0453a, transparent: true, opacity: 0.6, depthTest: false, side: THREE.DoubleSide }));
+    hi.name = 'holes';
+    hi.renderOrder = 5;
+    hi.userData.key = key;
+    hi.raycast = () => {}; // clicks go through to the part
+    m.add(hi);
+  }
   /** The side marked to keep clean, drawn over the part in teal (rebuilt when the marks or the mesh change). */
   private showClean(m: THREE.Mesh, o: SceneObject) {
     const key = o.clean?.length ? `${o.clean.length}|${o.clean[0]}|${o.clean[o.clean.length - 1]}` : '';
@@ -356,7 +382,7 @@ export class Viewer {
     this.down = { x: e.clientX, y: e.clientY };
     if (this.faceMode) return; // a click picks a face; a drag still turns the view
     if (this.rotStart(e)) return;
-    if (this.cleanMode) return; // a click marks a side; a drag still turns the view
+    if (this.cleanMode || this.holeMode) return; // a click marks a side or places a hole; a drag still turns the view
     const id = this.pickObject(e);
     const p = id !== null ? this.bedPoint(e) : null;
     if (id === null || !p) return;
@@ -387,6 +413,15 @@ export class Viewer {
       if (!click || this.busy) return;
       const hit = this.pickHit(e);
       if (hit && hit.faceIndex != null) { this.selectedId = hit.object.userData.id as number; this.onCleanPicked(this.selectedId, hit.faceIndex); }
+      return;
+    }
+    if (this.holeMode && !d) {
+      if (!click || this.busy) return;
+      const hit = this.pickHit(e);
+      if (!hit || !hit.face) return;
+      const p = hit.object.worldToLocal(hit.point.clone()), n = hit.face.normal;
+      this.selectedId = hit.object.userData.id as number;
+      this.onHolePicked(this.selectedId, [p.x, p.y, p.z], [n.x, n.y, n.z]);
       return;
     }
     if (this.faceMode) {
@@ -676,6 +711,7 @@ export class Viewer {
       }
       m.position.set(o.x, o.y, this.lifted ? (o.lift ?? 0) : 0);
       this.showClean(m, o);
+      this.showHoles(m, o);
     }
     this.tintObjects();
     this.refresh();
@@ -1244,7 +1280,7 @@ export class Viewer {
       this.showRing(ring);
       if (ring !== null) { this.renderer.domElement.style.cursor = 'grab'; this.onHover(null); return; }
     }
-    if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.cleanMode ? 'crosshair' : this.pickObject(e) !== null ? 'grab' : '';
+    if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.cleanMode || this.holeMode ? 'crosshair' : this.pickObject(e) !== null ? 'grab' : '';
     if (!this.surface || !this.surfaceInfo || !this.result || this.busy) { this.onHover(null); return; }
     const ray = this.ray(e);
     const r = this.result, info = this.surfaceInfo;
