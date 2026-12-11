@@ -457,18 +457,22 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
   // overhangs: the unsupported pixels of each overhanging piece; faces too flat to build alone are gathered from
   // every overhang (seen from below) and covered together, so neighbouring pieces of one face share their supports
   const slope = spanSet(), slopeK: number[] = [], slopeFor: Fix['for'][] = [], win = slopeWindow(g);
+  // each layer's overhanging and too-flat pixels, worked out once for all the pieces on it
+  const overOf = new Map<number, ReturnType<typeof overhangSpans>>(), flatOf = new Map<number, ReturnType<typeof slopeSpans>>();
+  const over = (k: number) => { let u = overOf.get(k); if (!u) overOf.set(k, (u = overhangSpans(layer(k), labels(k), layer(k - 1), reachMm / g.pitch, g.nx, g.pitch))); return u; };
+  const flat = (k: number) => { let v = flatOf.get(k); if (!v) flatOf.set(k, (v = slopeSpans(layer(k), labels(k), layer(k - 1), layer(k - win), slopeReach(g), g.nx, g.pitch))); return v; };
   for (const ov of run.issues.overhangs) {
     if (ov.minor) continue;
     const f: Fix['for'] = { kind: 'overhang', at: ov.at, layer: ov.start };
     for (let o = 0; o < ov.members.length; o += 2) {
       const k = ov.members[o], c = ov.members[o + 1];
       if (k === 0) continue;
-      const u = overhangSpans(layer(k), labels(k), layer(k - 1), reachMm / g.pitch, g.nx, g.pitch), sp = spanSet();
+      const u = over(k), sp = spanSet();
       for (let q = 0; q < u.row.length; q++) if (u.comp[q] === c) { sp.row.push(u.row[q]); sp.x0.push(u.x0[q]); sp.x1.push(u.x1[q]); }
       supports.push(...supportsFor(sp, g, reachMm, k, TIP_D, f, layer(k - 1)));
       // the face too flat to build alone, less what the reach already leaves hanging
       if (k < win) continue;
-      const v = slopeSpans(layer(k), labels(k), layer(k - 1), layer(k - win), slopeReach(g), g.nx, g.pitch), vs = spanSet();
+      const v = flat(k), vs = spanSet();
       for (let q = 0; q < v.row.length; q++) if (v.comp[q] === c) { vs.row.push(v.row[q]); vs.x0.push(v.x0[q]); vs.x1.push(v.x1[q]); }
       if (!vs.row.length) continue;
       const rest = runsOp(spanRuns(vs, g.ny), spanRuns(sp, g.ny), 'sub');
