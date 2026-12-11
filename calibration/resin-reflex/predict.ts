@@ -105,7 +105,7 @@ if (want('B_cups') && files.includes('B_cups')) {
   console.log(`Cups (plate B), on the raft: the plate's pull layer by layer from the force curve. Over each cup's tube`);
   console.log(`it is the pedestals still printing (read over the gap after it) + the tube's ring + its suction. WarpSim's`);
   console.log(`cups alone, with its suction of ${CUP_PRESSURE} MPa on an unvented bore and the film at ${fmt(sig, 4)} MPa:`);
-  console.log('| cup | tube: layers | pull over the tube | gap after: layers | pull over the gap | ring | suction, at 0.05 MPa | cup found |');
+  console.log('| cup | tube: layers | pull over the tube | gap after: layers | pull over the gap | ring | suction | cup found |');
   console.log('|---|---|---|---|---|---|---|---|');
   CUP_ORDER.forEach(([bi, vented], j) => {
     const b = CUP_BORE[bi], zt = CUP_Z0 + CUP_STEP * j, ro = b / 2 + CUP_WALL;

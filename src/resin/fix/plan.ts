@@ -27,7 +27,7 @@ import { complement, labelRuns, layerParts, overhangSpans, runsOp, slopeReach, s
 import type { ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import type { At } from '../issues';
-import { AT_RISK, PLATE_GRIP } from '../peel';
+import { AT_RISK, PLATE_GRIP, greenHolds } from '../peel';
 import { bleedDepth } from '../cure';
 import { solidAt, packQueries, type ColumnHits } from './columns';
 import type { Shape, Vec3 } from './shapes';
@@ -496,8 +496,8 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
   const S = s.material.strengthGreen, aTip = Math.PI * (WEAK_TIP_D / 2) ** 2;
   for (const w of weakToFix(run)) {
     const f: Fix['for'] = { kind: 'weak', at: w.at, layer: w.peak };
-    const need = w.force / (S * TARGET_RATIO) - w.neckArea * Math.max(1, w.count);
-    const n = Math.max(1, Math.min(MAX_WEAK_TIPS, Math.ceil(need / aTip)));
+    const need = w.force / TARGET_RATIO - greenHolds(w.neckArea, S) * Math.max(1, w.count);
+    const n = Math.max(1, Math.min(MAX_WEAK_TIPS, Math.ceil(need / greenHolds(aTip, S))));
     const ks = weakLayers(w, g);
     // the piece being pulled: from the layer above its neck (the component nearest the neck) up, linked layer to layer
     const kn = ks[0];

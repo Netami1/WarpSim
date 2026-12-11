@@ -45,11 +45,12 @@ describe('fill rule', () => {
 });
 
 describe('overhang reach', () => {
-  it('is under a millimetre for a 50 µm layer on FEP, and longer on a gentler release', () => {
+  it('is 2 mm on the Reflex\'s heated tank at 50 µm (plate B\'s ledges), less on FEP, more on a gentler release', () => {
     const s = defaultResinSettings();
     const fep = overhangReach({ ...s, release: 'fep' }), tilt = overhangReach({ ...s, release: 'tilt' });
-    expect(fep).toBeGreaterThan(0.1); // 0.2 mm with the green strength measured in calibration run 1
-    expect(fep).toBeLessThan(1.2);
+    expect(overhangReach({ ...s, release: 'heated' })).toBeCloseTo(2, 1);
+    expect(fep).toBeGreaterThan(0.5);
+    expect(fep).toBeLessThan(2);
     expect(tilt).toBeGreaterThan(fep);
     expect(overhangReach({ ...s, release: 'fep', layerHeight: 0.1 })).toBeCloseTo(2 * fep, 6);
   });

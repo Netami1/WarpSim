@@ -126,7 +126,29 @@ Cups, from the force curve: the peel peak over each tube's layers and over the g
 
 | Run | 1N 12 mm (121–150 / 151–160) | 1V (161–190 / 191–200) | 2N 16 mm (201–230 / 231–240) | 2V (241–270 / 271–280) | 3N 20 mm (281–310 / 311–320) | 3V (321–350 / 351–360) | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | | | | | | | predicted 19.4/13.3, 12.2/11.8, 20.1/9.4, 7.6/7.1, 19.9/3.5, 0.7/0 at 0.05 MPa of suction |
+| 1 | 7.2 / 5.9 (mean 5.1 / 4.7) | 6.3 / 5.9 (4.9 / 5.1) | 5.4 / 5.9 (4.4 / 4.7) | 4.5 / 4.1 (3.7 / 3.2) | 2.7 / 1.8 (1.6 / 0.8) | 1.8 / - (0.2) | predicted 19.4/13.3, 12.2/11.8, 20.1/9.4, 7.6/7.1, 19.9/3.5, 0.7/0 at 0.05 MPa of suction. Read off the whole-print force curve (Blueprint's job review, one screenshot): highest peak over each stretch, means in brackets. No unvented cup pulled more than its vented twin. The cups were thrown away before their slots could be checked (their raft shattered coming off), so the slots are taken as open. |
+
+**Plate B run 1, the force curve and the fit (2026-12-11).** Blueprint's job review, the whole print (350 layers,
+1 h 38 min) in one screenshot, read off its pixels: the highest peel peak of each lift, set against WarpSim's
+area of each layer of `plate_B.stl`.
+- Raft layers (1–20, 10,065 mm²): 35–51 N, where run 1 read 45–48 N on 5,215 mm². Twice the raft, no more pull:
+  big bottom layers don't pull in step with their area (perhaps the printer slows its lift).
+- Layers 73–350 (the cups' pedestals and tubes, the ledge wall; 1,740 down to 80 mm²): pull = 0.0039 MPa ×
+  area, offset −0.2 N, scatter 1.1 N. These are layers on layers: the same area was solid in the layer before.
+- Layers 61–66, the pads' first layers (699 mm² over 28 single tips): 6.9 N above the layers either side,
+  0.0099 MPa, like run 1's flat curl plates on their first layers (0.009). New area pulls about twice as hard:
+  `HELD_PEEL` 0.43 of the film's 0.009 MPa on area that was solid in the layer before.
+- Layers 21–45, just after the raft and its exposure transition: 15–25 N falling to 9 N, two to three times
+  WarpSim's. Not modelled (no piece is at risk there on these plates).
+- Cups: unvented minus vented, over the tubes' layers, −0.4, −0.3 and −0.1 N for the 12, 16 and 20 mm bores
+  (each ± 0.2–0.3): no suction to see. `CUP_PRESSURE` 0.001 MPa (the bound), from 0.05.
+- Tip ladder, with the pads' pull at 0.009 MPa on their first layer: the strength falls with the tip's size,
+  as 1/√d fits (from about d^−0.1 to d^−0.7 would). `strengthGreen` 0.47 MPa at a 0.5 mm contact (0.44–0.49 puts
+  all 28 pads on the right side of 1 on the sliced contacts), sections outside 0.3–0.8 mm taken as the nearest
+  end. Run 1's flat plates then read 1.80 (they tore), run 1b's tilted ones 0.31 (they held), the Turbolaser
+  (printed fine) 0.47 with no weak spots (30 before).
+- Ledges: the overhang reach is set to 2.03 mm (the 2 mm ledge clears); no further ledge tests. The sag check
+  is gone.
 
 | Run | Ledge 0.2 | 0.3 | 0.45 | 0.6 | 0.8 | 1 | 1.5 | 2 mm | Notes |
 |---|---|---|---|---|---|---|---|---|---|

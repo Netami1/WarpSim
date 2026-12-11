@@ -31,7 +31,7 @@ export interface ResinMaterial {
   /** Young's modulus green (as printed) and post-cured, MPa */
   eGreen: number;
   eCured: number;
-  /** tensile strength green, MPa: what a support tip's or thin neck's cured section holds while printing */
+  /** tensile strength green at a 0.5 mm section, MPa: what a support tip's or thin neck's cured section holds while printing (smaller sections hold more per mm², see greenHolds) */
   strengthGreen: number;
   /**
    * bending strength of a fresh layer's own body, MPa: what an overhanging strip holds (see overhangReach). Not a

@@ -90,6 +90,11 @@ worst) and run 1's flat ones fail (107%).
 
 **Since 2026-12-10 the overhang reach uses a fresh layer's own bending strength (25 MPa, an estimate), not the tip
 contacts' 0.7 MPa, and is 0.87 mm, set by how far the strip sags; faces count as overhangs below 35° (was 40°).**
+
+**Since plate B (2026-12-11, `runs.md`): new area pulls 0.009 MPa and area that was solid in the layer before 43% of
+that; the green strength is 0.47 MPa at a 0.5 mm tip contact, more per mm² on thinner ones (∝ 1/√d over 0.3–0.8
+mm); cup suction 0.001 MPa; overhang reach 2.03 mm. The tables below are as drawn, before these; plate B's tip ladder
+now comes out right on all 28 pads.**
 Both from Blueprint's supports on the Turbolaser, taken to be enough: at 0.27 mm and 40° WarpSim flagged 18
 overhangs on it and auto-fix added 254 supports for them; now 3 overhangs and 11 supports. The ledge wall
 measures the reach: WarpSim now says the ledges print clean to about 0.87 mm (0.8 mm yes, 1 mm no).
