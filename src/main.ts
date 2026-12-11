@@ -321,7 +321,7 @@ function renderViewControls() {
   const snaps = r?.snapshots ?? [];
   host.innerHTML = `${overlayButton('view-controls', 'view controls')}
     <label class="vc-keep">View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : r || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
-    ${st.mode === 'resin' && st.resinRun && isLayerView() ? `<label>Layer <input id="vc-layer" type="range" min="1" max="${shownRun()!.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
+    ${st.mode === 'resin' && st.resinRun && (isLayerView() || viewer.mode === 'paint') ? `<label title="${viewer.mode === 'paint' ? 'Cuts the part away above this layer, to see the issues inside' : 'The layer shown'}">Layer <input id="vc-layer" type="range" min="1" max="${shownRun()!.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
     ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label title="Show the part see-through, with each issue as a coloured solid inside it"><input id="vc-see" type="checkbox" ${viewer.seeThrough ? 'checked' : ''}> See-through</label>` : ''}
     ${r && (isWarpMode(viewer.mode) || ['bed', 'strain'].includes(viewer.mode)) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && isWarpMode(viewer.mode) ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
@@ -700,8 +700,10 @@ const paintIds = new WeakMap<MeshData, number>();
 let paintSeq = 0;
 /** The Issues-on-the-part view: run r's issues painted on the part, weak spots as dots (they lie inside). */
 function showResinPaint(r: ResinRun) {
-  const mesh = st.mesh!;
+  const mesh = st.mesh!, g = r.grid, k0 = Math.max(0, Math.min(g.nLayers - 1, st.resinLayer));
   viewer.setLayerOverlay(null);
+  // the slider cuts the part away above its layer (the top layer: the whole part)
+  viewer.setClipZ(k0 >= g.nLayers - 1 ? null : g.z0 + (k0 + 1) * g.layerHeight);
   const k = `${paintIds.get(mesh) ?? (paintIds.set(mesh, ++paintSeq), paintSeq)}|${+st.allIssues}`;
   const marks = issueList(r, st.allIssues).flatMap((i) => (i.kind === 'weak' ? [{ at: i.neckAt, color: ISSUE_COLORS.weak }] : []));
   viewer.setMarkers(marks, Math.max(0.4, Math.max(r.grid.nx, r.grid.ny) * r.grid.pitch / 120));

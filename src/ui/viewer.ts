@@ -201,6 +201,7 @@ export class Viewer {
   private issueGroup = new THREE.Group();
   /** resin 'paint' view: the part's triangles near an issue, coloured by its class, laid just over the part */
   private paintMesh: THREE.Mesh | null = null;
+  private paintSrc: { mesh: MeshData; cls: Uint8Array } | null = null;
   private issueGeo = new THREE.CylinderGeometry(1, 1, 1, 24, 1).rotateX(Math.PI / 2);
   /** In the Layers view, the part is drawn see-through so the issue solids inside it show. */
   seeThrough = true;
@@ -781,7 +782,7 @@ export class Viewer {
     this.applyOverlayClip();
   }
   private applyOverlayClip() {
-    for (const mesh of [...this.objMeshes.values(), ...(this.fixGroup.children as THREE.Mesh[]), ...(this.issueGroup.children as THREE.Mesh[])]) {
+    for (const mesh of [...this.objMeshes.values(), ...(this.fixGroup.children as THREE.Mesh[]), ...(this.issueGroup.children as THREE.Mesh[]), ...(this.paintMesh ? [this.paintMesh] : [])]) {
       const m = mesh.material as THREE.MeshStandardMaterial;
       m.clippingPlanes = this.overlayOn ? [this.overlayClip] : null;
       m.needsUpdate = true;
@@ -834,6 +835,8 @@ export class Viewer {
  * drawn just over the part in `colors[cls]` (RGB 0–255), the way a slicer shades overhangs. Null removes it.
  */
   setPaint(mesh: MeshData | null, cls: Uint8Array | null, colors: Record<number, readonly number[]> = {}) {
+    if (mesh && cls && this.paintSrc?.mesh === mesh && this.paintSrc.cls === cls) { this.refresh(); return; } // drawn already
+    this.paintSrc = mesh && cls ? { mesh, cls } : null;
     if (this.paintMesh) {
       this.resultGroup.remove(this.paintMesh);
       this.paintMesh.geometry.dispose();
@@ -873,7 +876,15 @@ export class Viewer {
         this.resultGroup.add(m);
       }
     }
+    this.applyOverlayClip();
     this.refresh();
+  }
+  /** Cuts the part (and the paint, fixes and issue solids) away above height z, without a layer image; null: whole. */
+  setClipZ(z: number | null) {
+    if (this.overlay) return; // the layer image sets its own cut
+    this.overlayOn = z !== null;
+    if (z !== null) this.overlayClip.constant = z;
+    this.applyOverlayClip();
   }
 
 /** Small dots at plate positions (e.g. resin issues), drawn through the part; an empty list removes them. */
