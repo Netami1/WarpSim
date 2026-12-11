@@ -6,7 +6,7 @@ import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { brimMesh } from './brim';
 import { buildWarpMesh, denseNodalField, fieldAt, gridPlaces, nodalFromVoxels, sampleDense, warpAt, type GridPlace, type WarpMesh } from './meshwarp';
 
-export type ViewMode = 'model' | 'onbed' | 'after' | 'cured' | 'temp' | 'strain' | 'bed' | 'fill' | 'layer' | 'peel' | 'paint';
+export type ViewMode = 'model' | 'onbed' | 'after' | 'cured' | 'temp' | 'strain' | 'bed' | 'fill' | 'layer' | 'peel';
 /** the views drawn as the part's warped shape */
 export const isWarpMode = (m: ViewMode) => m === 'onbed' || m === 'after' || m === 'cured';
 
@@ -197,11 +197,11 @@ export class Viewer {
   /** auto-fix: what is added (green) and cut away (red, see-through) */
   private fixGroup = new THREE.Group();
   private markerGeo = new THREE.SphereGeometry(1, 16, 12);
-  /** resin 'paint' view: the part's triangles near an issue, coloured by its class, laid just over the part */
+  /** resin Issues view: the part's triangles near an issue, coloured by its class, laid just over the part */
   private paintMesh: THREE.Mesh | null = null;
   private paintSrc: { mesh: MeshData; cls: Uint8Array } | null = null;
   /** In the Layers view, the part is drawn see-through so the issues painted inside it show. */
-  seeThrough = true;
+  seeThrough = false;
   private stencilGeo: THREE.BufferGeometry | null = null;
   private cap: { h: number; layer: number; vals: Float32Array } | null = null;
   /** the simulated mesh, for telling whether a point of the cut is inside the part */
@@ -809,7 +809,7 @@ export class Viewer {
 
 
 /**
- * Paints the part (plate mm, as the results) in the 'paint' view: each triangle whose class `cls[t]` is non-zero is
+ * Paints the part (plate mm, as the results) in the Issues ('layer') view: each triangle whose class `cls[t]` is non-zero is
  * drawn just over the part in `colors[cls]` (RGB 0–255), the way a slicer shades overhangs. Null removes it.
  */
   setPaint(mesh: MeshData | null, cls: Uint8Array | null, colors: Record<number, readonly number[]> = {}) {
@@ -912,11 +912,11 @@ export class Viewer {
     }
     this.clearCap();
     const r = this.result;
-    const overlay = this.mode === 'layer' || this.mode === 'peel', painted = this.mode === 'paint';
-    const ghost = !!r && this.mode !== 'model' && !overlay && !painted;
-    this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || painted || (this.showModel && ghost));
-    this.fixGroup.visible = !this.busy && (this.mode === 'model' || overlay || painted);
-    if (this.paintMesh) this.paintMesh.visible = painted || this.mode === 'layer';
+    const overlay = this.mode === 'layer' || this.mode === 'peel';
+    const ghost = !!r && this.mode !== 'model' && !overlay;
+    this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || (this.showModel && ghost));
+    this.fixGroup.visible = !this.busy && (this.mode === 'model' || overlay);
+    if (this.paintMesh) this.paintMesh.visible = this.mode === 'layer';
     this.applyOverlayClip();
     // the Layers view, see-through: the part (and auto-fix's supports, and the layer's image) faded, so the issues
     // painted inside show
@@ -934,7 +934,7 @@ export class Viewer {
       m.depthWrite = !see;
     }
     if (this.overlay) (this.overlay.material as THREE.MeshBasicMaterial).opacity = see ? 0.55 : 1;
-    if (!r || this.mode === 'model' || overlay || painted || !this.simMesh) { if (!overlay && !painted) this.onLegend(null); return; }
+    if (!r || this.mode === 'model' || overlay || !this.simMesh) { if (!overlay) this.onLegend(null); return; }
     if (isWarpMode(this.mode)) this.buildWarpSurface(r);
     else this.buildFieldSurface(r);
   }
