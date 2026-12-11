@@ -314,9 +314,14 @@ part or cut away at any layer.
   trap; a thin raft under a body whose feet grip the plate too weakly; and, where a cup can't be
   drilled, the cup filled in solid (*Auto-fix fills cups it cannot vent* turns that off). Minor issues
   are left alone. (`src/resin/fix/`.)
-- **Export** saves the plate as it is now: turned, raised, with Auto-fix's supports and holes, each of
-  which can be left out. A model is saved as one STL or as a 3MF with each part and its supports as
-  their own objects. A sliced file is saved in its own format, with the fixes drawn into its layer
+- **Hollow** (per part) leaves walls as thick as you set: the cavity is found on a voxel grid, then its
+  surface is moved to exactly that distance from the part's surface (`src/resin/hollow.ts`). A sealed
+  hollow shows as a resin trap. **Drain holes** are placed by clicking the part: each is drilled
+  straight in through the wall, 1 to 5 mm across, and every check and the export include them
+  (`src/resin/partcut.ts`).
+- **Export** saves the plate as it is now: turned, raised, hollowed, with your drain holes and
+  Auto-fix's supports and holes, each of which can be left out. A model is saved as one STL or as a
+  3MF with each part and its supports as their own objects. A sliced file is saved in its own format, with the fixes drawn into its layer
   images.
 
 ### Resin calibration status
@@ -354,7 +359,8 @@ Printed something after checking it in resin mode? Please
   published values.
 - Auto-fix's supports are WarpSim's own: straight columns with ball tips. Look them over in your
   slicer, or support the part there and check the result here.
-- WarpSim doesn't hollow parts or add drain holes to a hollowed part you haven't already made.
+- Hollowing and drain holes are for models only, not sliced files, and there is no infill or lattice
+  inside a hollow.
 - A sliced file's 3D view is rebuilt from its layers on a coarse voxel grid. The checks themselves read
   the file's own layer images.
 - Curl is fitted on thin plates and walls only. A thick or large part's curl is less certain.
