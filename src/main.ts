@@ -670,6 +670,7 @@ async function simulateResin() {
     viewer.seeThrough = true;
     showResinLayer();
     if (s.curl) startCurl(mesh, s);
+    await waitPaint(resinAbort.signal);
   } catch (e) {
     if ((e as Error).name !== 'AbortError') alert(`Resin simulation failed: ${(e as Error).message}`);
   } finally {
@@ -687,7 +688,9 @@ const PAINTED = new Set(['island', 'overhang', 'cup', 'trap', 'gap', 'weak']);
  * again), then kept.
  */
 const paintOf = new WeakMap<ResinRun, Map<string, Painted>>();
-let painting: { key: string; run: ResinRun; sig: { cancelled: boolean } } | null = null;
+let painting: { key: string; run: ResinRun; sig: { cancelled: boolean }; done: Promise<void> } | null = null;
+/** while Simulate or auto-fix waits for the painting: its progress bar */
+let paintHook: ((f: number) => void) | null = null;
 const paintIds = new WeakMap<MeshData, number>();
 let paintSeq = 0;
 /**
@@ -697,15 +700,14 @@ let paintSeq = 0;
 function drawPaint(r: ResinRun, progress: (f: number) => void) {
   const mesh = st.mesh!;
   const k = `${paintIds.get(mesh) ?? (paintIds.set(mesh, ++paintSeq), paintSeq)}|${+st.allIssues}`;
-  const done = paintOf.get(r)?.get(k);
-  if (done) { viewer.setPaint(mesh, done.tri, PAINT_COLORS, done.voids); return true; }
+  const have = paintOf.get(r)?.get(k);
+  if (have) { viewer.setPaint(mesh, have.tri, PAINT_COLORS, have.voids); return true; }
   viewer.setPaint(null, null);
   if (painting?.key === k && painting.run === r) return false;
   if (painting) painting.sig.cancelled = true;
   const sig = { cancelled: false };
-  painting = { key: k, run: r, sig };
   progress(0);
-  paintMesh(mesh, r, layerSource(r), st.allIssues, progress, sig)
+  const done: Promise<void> = paintMesh(mesh, r, layerSource(r), st.allIssues, (f) => { progress(f); paintHook?.(f); }, sig)
     .then((cls) => {
       if (sig.cancelled) return;
       painting = null;
@@ -715,7 +717,22 @@ function drawPaint(r: ResinRun, progress: (f: number) => void) {
       if (viewer.mode === 'layer' && shownRun() === r && st.mesh === mesh) showResinLayer();
     })
     .catch((e) => { painting = null; console.error(e); });
+  painting = { key: k, run: r, sig, done };
   return false;
+}
+/**
+ * Waits for the painting under way (if any), its progress on the progress bar, so the results show once their
+ * issues are drawn. Cancel stops it (the view is then drawn unpainted, and paints when next shown).
+ */
+async function waitPaint(signal: AbortSignal) {
+  const p = painting;
+  if (!p) return;
+  const stop = () => { p.sig.cancelled = true; if (painting === p) painting = null; };
+  signal.addEventListener('abort', stop);
+  hideProgress(); // a fresh bar: the last step's ended full
+  showProgress('Drawing the issues on the part', 0);
+  paintHook = (f) => showProgress('Drawing the issues on the part', f);
+  try { await p.done; } finally { paintHook = null; signal.removeEventListener('abort', stop); }
 }
 /** The Issues view's legend: the painted classes, the cut face's colours while the part is cut, and auto-fix's. */
 function issuesLegend(cut: boolean) {
@@ -846,6 +863,7 @@ async function runAutoFix() {
     // the fixed print, with what is left painted on it
     viewer.mode = 'layer'; st.resinLayer = r.after.grid.nLayers - 1;
     showResinLayer();
+    await waitPaint(resinAbort.signal);
   } catch (e) {
     if ((e as Error).name !== 'AbortError') alert(`Auto-fix failed: ${(e as Error).message}`);
   } finally {
