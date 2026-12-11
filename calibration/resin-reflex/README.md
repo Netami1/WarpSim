@@ -72,7 +72,7 @@ piece checked on its own at the Reflex's 29.7 µm pixel, with the Reflex RS prof
 day the plates were drawn: cure depth 0.125 mm, Z-bleed 0.204 mm, overhang reach 0.72 mm, peel stress 0.0188 MPa,
 green strength 25 MPa, suction 0.05 MPa.
 
-**Since run 1, WarpSim uses the measured peel stress (0.009 MPa on the pulsing tank) and green strength (0.7 MPa
+**Since run 1, WarpSim uses the measured peel stress (0.009 MPa on the Reflex's heated tank) and green strength (0.7 MPa
 at tip contacts), and its overhang reach is 0.27 mm.** With those, plate A's tilted curl plates hold (37% at
 worst) and run 1's flat ones fail (107%).
 

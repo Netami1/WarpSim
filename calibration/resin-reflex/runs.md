@@ -20,7 +20,8 @@ redrawn with the curl plates tilted 45°: its reprint at 1.9 s is run 1b (the wa
 still count).
 
 **Run 1, the printer's own record (Blueprint's job review, 320 layers, 1 h 13 min).** Resin tank: HeyGears'
-Pulsing Release Resin Tank (WarpSim had the Reflex as FEP film). Resin heating on; at the start the job
+Pulsing Release Resin Tank (WarpSim had the Reflex as FEP film). The printer has no pulsing release module, only
+the heated resin tank, so everything measured here is the heated tank's. Resin heating on; at the start the job
 logged ambient 19.03 °C and resin 18.55 °C (the printer's screen showed 23.8 °C as printing began). The
 Reflex has a load cell, and its force curve settles the run:
 - Peel force on the raft layers (1–16, 10 s / 8 s exposure): peaks 45–48 N over 5,215 mm² of raft (layers 1–20),
@@ -33,7 +34,7 @@ Reflex has a load cell, and its force curve settles the run:
   contacts (9.05 mm²) tore them at about 0.8 MPa, against WarpSim's 25 MPa green strength. The tips (one
   layer of contact, at the normal 1.9 s exposure) hold some 30 times less than WarpSim assumes; the bulk
   green resin may not.
-- WarpSim now uses both: the HeyGears pulsing tank as its own release type (base 0.0081 MPa, 0.009 at these
+- WarpSim now uses both: the HeyGears heated tank as its own release type (base 0.0081 MPa, 0.009 at these
   settings) and green strength 0.7 MPa (at most 0.77, since they broke). Run 1's flat plates then read 107%,
   the tilted reprint 37%.
 

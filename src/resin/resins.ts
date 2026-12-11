@@ -14,7 +14,7 @@ const GREEN_RUN1 = 0.7;
 /**
  * A fresh layer's own bending strength, for how far it may hang unsupported: the datasheet-style estimate for green
  * standard resin, which run 1's tip contacts say nothing about. At this strength the reach is set by how far the
- * strip sags (stiffness), about 0.87 mm on 50 µm layers on the pulsing tank, rather than by breaking; that agrees
+ * strip sags (stiffness), about 0.87 mm on 50 µm layers on the Reflex's heated tank, rather than by breaking; that agrees
  * with Blueprint's supports on the Turbolaser, which leave no one-layer ledge WarpSim then finds past the reach.
  * Plate B's ledges (0.5–4 mm) measure it.
  */
@@ -56,8 +56,9 @@ export const RELEASE: Record<ReleaseKind, { label: string; peelStress: number }>
   nfep: { label: 'nFEP film', peelStress: 0.013 },
   acf: { label: 'ACF film', peelStress: 0.012 },
   // measured: the Reflex RS load cell read 0.009 MPa on every kind of layer of calibration run 1 (90 mm/min,
-  // resin about 23.8 °C); this base gives that through peelStress()'s speed and temperature scaling
-  pulse: { label: 'Pulsing release tank (HeyGears)', peelStress: 0.0081 },
+  // resin about 23.8 °C), on its heated resin tank (no pulsing release module, though the job record names a
+  // pulsing tank); this base gives that through peelStress()'s speed and temperature scaling
+  heated: { label: 'HeyGears heated tank (measured)', peelStress: 0.0081 },
   tilt: { label: 'Tilting vat', peelStress: 0.008 },
   flex: { label: 'Flexible film (peel)', peelStress: 0.006 },
 };
