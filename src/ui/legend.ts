@@ -33,6 +33,7 @@ export function drawLegend(el: HTMLElement, l: LegendSpec | null) {
       <div class="ticks"><span>${l.min!.toFixed(digits)}</span><span>${((l.min! + l.max!) / 2).toFixed(digits)}</span><span>${l.max!.toFixed(digits)}</span></div>
       ${l.note ? `<div class="note">${l.note}</div>` : ''}`;
   } else {
-    el.innerHTML = `<div class="title"><span>${l.title}</span>${overlayButton('legend', 'legend')}</div>` + l.items!.map((i) => `<div class="row"><span class="swatch" style="background:${i.color}"></span>${i.label}</div>`).join('');
+    el.innerHTML = `<div class="title"><span>${l.title}</span>${overlayButton('legend', 'legend')}</div>` + l.items!.map((i) => `<div class="row"><span class="swatch" style="background:${i.color}"></span>${i.label}</div>`).join('')
+      + (l.note ? `<div class="note">${l.note}</div>` : '');
   }
 }

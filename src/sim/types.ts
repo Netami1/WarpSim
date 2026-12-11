@@ -2,6 +2,7 @@
 // Units: mm, s, °C, MPa (N/mm²), W.
 
 import type { OrientResult } from '../io/orient';
+import type { MeshScore, OrientScale, SliceScore } from '../resin/orient';
 
 export type PlateType = 'textured_pei' | 'smooth_pei' | 'cool' | 'engineering' | 'supertack';
 export type FanDirection = 'left' | 'right' | 'both' | 'undefine';
@@ -273,6 +274,9 @@ export interface SimResult {
   removal?: RemovalPoint[];
   /** a quick run's bed solve, from which the same run with another glue or brim is scored without solving again (WarpSession.rescore) */
   quickBed?: QuickBed;
+  /** resin mode's curl: dispOnBed is on the plate, dispAfter after removal, and this after post-cure */
+  dispPost?: Float32Array;
+  resin?: boolean;
 }
 
 /**
@@ -361,7 +365,9 @@ export type WorkerRequest =
   | { id: number; type: 'rescore'; mesh: MeshData; settings: SimSettings; from: QuickBed }
   /** a quick-mode run with a removal sweep at these bed temperatures */
   | { id: number; type: 'sweep'; mesh: MeshData; settings: SimSettings; temps: number[] }
-  | { id: number; type: 'orient'; mesh: MeshData };
+  | { id: number; type: 'orient'; mesh: MeshData }
+  /** resin orientation (src/resin/orient.ts): the candidates, their mesh scores, or their sliced scores */
+  | { id: number; type: 'resin-orient'; mesh: MeshData; step: 'candidates' | 'mesh' | 'slice'; downs?: [number, number, number][]; plate?: [number, number]; clean?: number[] };
 
 export type WorkerResponse =
   | { id: number; type: 'progress'; stage: string; fraction: number }
@@ -369,4 +375,5 @@ export type WorkerResponse =
   | { id: number; type: 'evaluate'; metrics: Metrics; quickBed?: QuickBed }
   | { id: number; type: 'sweep'; points?: RemovalPoint[] }
   | { id: number; type: 'orient'; result: OrientResult }
+  | { id: number; type: 'resin-orient'; downs?: [number, number, number][]; scale?: OrientScale; mesh?: MeshScore[]; slice?: SliceScore[] }
   | { id: number; type: 'error'; message: string };

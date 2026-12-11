@@ -139,10 +139,19 @@ export function voxelize(m: MeshData, dx: number, dz: number): VoxelModel {
   }
 
   // keep only voxels face-connected to something touching the bed (floating islands would print on supports)
+  return voxelModel(solid, grid, warnings, true);
+}
+
+/**
+ * The voxel model of a filled grid (`solid`, indexed i + nx·(j + ny·k)). With `bedOnly`, voxels not
+ * face-connected to the bottom slab are dropped with a warning.
+ */
+export function voxelModel(solid: Uint8Array, grid: GridInfo, warnings: string[], bedOnly: boolean): VoxelModel {
+  const { nx, ny, nz } = grid;
   const total = nx * ny * nz;
-  const keep = new Uint8Array(total);
+  const keep = bedOnly ? new Uint8Array(total) : solid;
   const stack: number[] = [];
-  for (let g = 0; g < nx * ny; g++) if (solid[g]) { keep[g] = 1; stack.push(g); }
+  if (bedOnly) for (let g = 0; g < nx * ny; g++) if (solid[g]) { keep[g] = 1; stack.push(g); }
   const nxy = nx * ny;
   while (stack.length) {
     const g = stack.pop()!;

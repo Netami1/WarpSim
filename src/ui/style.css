@@ -64,7 +64,7 @@ input[type='range'] { padding: 0; }
 .brand .tag a:hover { color: var(--text-primary); }
 .actions { display: flex; gap: 8px; align-items: center; }
 /* Simulate, then Optimize: the next step is the filled button (updateRunButtons in main.ts) */
-.actions button { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
+.actions button { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; white-space: nowrap; }
 .actions .ico { width: 14px; height: 14px; fill: currentColor; }
 .actions .run-opt:not(.primary) { color: var(--accent); border-color: var(--accent); }
 .actions .run-opt.primary .ico { animation: opt-glint 2.4s ease-in-out infinite; }
@@ -148,9 +148,8 @@ details.section:not([open]) > summary::after { content: '▸'; }
 .orient-title { font-size: 13px; }
 .orient-row { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
 .orient-row.tight { gap: 4px; }
-.orient-grp { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
-.orient-axis { color: var(--text-secondary); min-width: 10px; }
-button.sm { padding: 3px 7px; font-size: 12px; }
+.exp-row { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.exp-row input { margin: 0; }
 button.active { border-color: var(--accent); color: var(--accent); }
 
 .viewport { position: relative; background: var(--viewport-bg); min-height: 0; overflow: hidden; }
@@ -179,6 +178,9 @@ button.active { border-color: var(--accent); color: var(--accent); }
 .opt-banner .link { padding: 4px 6px; }
 .opt-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 8px; }
 .opt-head.better { border-color: var(--accent); }
+.mode-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-left: 12px; }
+.mode-toggle button { border: 0; border-radius: 0; padding: 4px 10px; background: transparent; color: var(--text-secondary); }
+.mode-toggle button.active { background: var(--accent); color: #fff; }
 .legend {
   position: absolute; right: 10px; bottom: 10px; background: color-mix(in srgb, var(--surface-1) 92%, transparent);
   border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-width: 200px;
@@ -240,6 +242,12 @@ button.active { border-color: var(--accent); color: var(--accent); }
 table.data { border-collapse: collapse; font-size: 12px; }
 table.data th, table.data td { padding: 3px 10px 3px 0; text-align: left; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
 table.data th { color: var(--text-secondary); font-weight: 500; }
+table.fix-table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+table.fix-table th, table.fix-table td { padding: 4px 12px 4px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+table.fix-table th { color: var(--text-secondary); font-weight: 500; white-space: nowrap; }
+table.fix-table td.nw { white-space: nowrap; }
+table.fix-table td.why { min-width: 16em; line-height: 1.4; }
+table.fix-table .status-dot { vertical-align: 0; margin-right: 2px; }
 .warnings { margin: 0; padding-left: 18px; }
 .warnings li { margin: 2px 0; }
 .opt-table td.changed { font-weight: 650; }
@@ -268,3 +276,16 @@ table.data th { color: var(--text-secondary); font-weight: 500; }
   .legend { min-width: 0; }
   .legend .dev-bar { height: 80px; }
 }
+.rot-label { position: absolute; z-index: 5; pointer-events: none; padding: 2px 7px; border-radius: 4px; background: rgba(14, 17, 22, 0.85); color: #fff; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fix-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 4px 0 8px; }
+.fix-filter-row .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.fix-filter-row .seg button { border: 0; border-radius: 0; padding: 3px 10px; background: transparent; color: var(--text-secondary); font-size: 12.5px; }
+.fix-filter-row .seg button.active { background: var(--accent); color: #fff; }
+.fix-filter-row select { margin-left: 4px; }
+table.fix-table th.sortable { cursor: pointer; user-select: none; }
+table.fix-table th.sortable:hover { color: var(--text-primary); }
+.tile.fix-tile { min-width: 176px; }
+.tile .fix-k { white-space: nowrap; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fix-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.fix-switch button { border: 0; border-radius: 0; padding: 0 7px; font-size: 11px; line-height: 18px; background: transparent; color: var(--text-secondary); }
+.fix-switch button.on { background: var(--accent); color: #fff; }

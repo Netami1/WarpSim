@@ -22,6 +22,10 @@ export interface SceneObject {
   base: MeshData;
   /** how the part is turned from `base` */
   rot: Mat3;
+  /** resin mode: how far the part is raised off the plate on its supports, mm (0 or absent: on the plate) */
+  lift?: number;
+  /** resin mode: triangles of `mesh` (the same in every turn of it) on the side to keep free of support marks */
+  clean?: number[];
 }
 
 export interface PlateLayout { n: number; w: number; d: number }
@@ -85,7 +89,7 @@ export function keepOnPlate(o: SceneObject, plate: number, L: PlateLayout) {
 }
 
 /** The parts on one plate as one mesh, in that plate's own coordinates (what gets simulated). */
-export function plateMesh(objs: SceneObject[], plate: number, L: PlateLayout): MeshData | null {
+export function plateMesh(objs: SceneObject[], plate: number, L: PlateLayout, lifted = false): MeshData | null {
   const on = objs.filter((o) => placement(o, L).plate === plate);
   if (!on.length) return null;
   const [ox, oy] = plateOrigin(plate, L);
@@ -96,8 +100,8 @@ export function plateMesh(objs: SceneObject[], plate: number, L: PlateLayout): M
   const parts = new Uint32Array(on.length);
   on.forEach((o, k) => {
     parts[k] = pi / 3;
-    const base = pv / 3, p = o.mesh.positions, dx = o.x - ox, dy = o.y - oy;
-    for (let i = 0; i < p.length; i += 3) { pos[pv++] = p[i] + dx; pos[pv++] = p[i + 1] + dy; pos[pv++] = p[i + 2]; }
+    const base = pv / 3, p = o.mesh.positions, dx = o.x - ox, dy = o.y - oy, dz = lifted ? (o.lift ?? 0) : 0;
+    for (let i = 0; i < p.length; i += 3) { pos[pv++] = p[i] + dx; pos[pv++] = p[i + 1] + dy; pos[pv++] = p[i + 2] + dz; }
     for (const k of o.mesh.indices) idx[pi++] = k + base;
   });
   return { positions: pos, indices: idx, parts };

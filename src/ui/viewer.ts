@@ -6,7 +6,20 @@ import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { brimMesh } from './brim';
 import { buildWarpMesh, denseNodalField, fieldAt, gridPlaces, nodalFromVoxels, sampleDense, warpAt, type GridPlace, type WarpMesh } from './meshwarp';
 
-export type ViewMode = 'model' | 'onbed' | 'after' | 'temp' | 'strain' | 'bed' | 'fill';
+export type ViewMode = 'model' | 'onbed' | 'after' | 'cured' | 'temp' | 'strain' | 'bed' | 'fill' | 'layer' | 'peel';
+/** the views drawn as the part's warped shape */
+export const isWarpMode = (m: ViewMode) => m === 'onbed' || m === 'after' || m === 'cured';
+
+/** An image lying flat at height `z` over the selected plate (e.g. a slice), the parts cut away above it. */
+export interface LayerOverlay {
+  rgba: Uint8Array;
+  w: number;
+  h: number;
+  /** plate mm of the image's lowest-x, lowest-y corner, and its size */
+  origin: [number, number];
+  size: [number, number];
+  z: number;
+}
 
 // Sequential single-hue ramps (light -> dark). Blue for warp magnitude, orange for temperature.
 const BLUE = ['#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e'];
@@ -159,6 +172,16 @@ export class Viewer {
   selectedId: number | null = null;
   /** lay on face: the next click on a part picks the face to put down */
   private faceMode = false;
+  /** rotate mode: rings round the selected part, dragged to turn it about the plate's X, Y or Z */
+  private rotOn = false;
+  private gizmo: { id: number; group: THREE.Group; rings: THREE.Mesh[]; c: THREE.Vector3; Rs: number[]; key: string } | null = null;
+  private rotDrag: { axis: 0 | 1 | 2; id: number; a0: number; last: number; turned: number; deg: number; base: THREE.Vector3; c: THREE.Vector3; flat: boolean; y0: number } | null = null;
+  private rotLabel: HTMLDivElement;
+  /** keep-clean mode: a click on a part marks (or unmarks) the side round the triangle clicked */
+  private cleanMode = false;
+  onCleanPicked: (id: number, tri: number) => void = () => {};
+  /** a part was turned by dragging a ring: `deg` about the plate's axis, right-handed */
+  onObjectRotated: (id: number, axis: 'x' | 'y' | 'z', deg: number) => void = () => {};
   private faceHi: { id: number; tris: Set<number>; mesh: THREE.Mesh } | null = null;
   private surface: THREE.Mesh | null = null;
   private surfaceInfo: { triVoxel: Int32Array; vertVal: Float32Array; label: string; unit: string; digits: number } | null = null;
@@ -167,6 +190,22 @@ export class Viewer {
   /** temperature part-way through the print: the cut (keeps z <= constant), its cap and the simulated mesh the stencil counts */
   private clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
   private capGroup = new THREE.Group();
+  private overlay: THREE.Mesh | null = null;
+  private overlayClip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+  private overlayOn = false;
+  private markerGroup = new THREE.Group();
+  /** auto-fix: what is added (green) and cut away (red, see-through) */
+  private fixGroup = new THREE.Group();
+  private markerGeo = new THREE.SphereGeometry(1, 16, 12);
+  /** resin Issues view: the part's triangles near an issue, coloured by its class, laid just over the part */
+  private paintMesh: THREE.Mesh | null = null;
+  private paintSrc: { mesh: MeshData; cls: Uint8Array } | null = null;
+  /** resin Issues view: the issues' shapes as solids (a cup's empty space, a weak spot's tip, …) */
+  private voidGroup = new THREE.Group();
+  /** In the Layers view, the part is drawn see-through so the issues painted inside it show. */
+  seeThrough = false;
+  /** how opaque the part is when see-through (0–1); auto-fix's supports and the cut face a little more */
+  seeOpacity = 0.4;
   private stencilGeo: THREE.BufferGeometry | null = null;
   private cap: { h: number; layer: number; vals: Float32Array } | null = null;
   /** the simulated mesh, for telling whether a point of the cut is inside the part */
@@ -222,7 +261,11 @@ export class Viewer {
     const cv = this.renderer.domElement;
     // capture phase: runs before OrbitControls, so grabbing a part does not also orbit
     cv.addEventListener('pointerdown', (e) => this.pointerDown(e), { capture: true });
-    cv.addEventListener('pointermove', (e) => { if (this.drag) this.dragMove(e); else this.hover(e); });
+    cv.addEventListener('pointermove', (e) => { if (this.rotDrag) this.rotMove(e); else if (this.drag) this.dragMove(e); else this.hover(e); });
+    this.rotLabel = document.createElement('div');
+    this.rotLabel.className = 'rot-label';
+    this.rotLabel.hidden = true;
+    el.append(this.rotLabel);
     cv.addEventListener('pointerup', (e) => this.pointerUp(e));
     cv.addEventListener('pointerleave', () => { this.onHover(null); if (this.faceMode) this.clearFaceHi(); });
   }
@@ -248,6 +291,32 @@ export class Viewer {
     this.faceMode = on;
     this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
     if (!on) this.clearFaceHi();
+  }
+  setCleanMode(on: boolean) {
+    this.cleanMode = on;
+    this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
+  }
+  /** The side marked to keep clean, drawn over the part in teal (rebuilt when the marks or the mesh change). */
+  private showClean(m: THREE.Mesh, o: SceneObject) {
+    const key = o.clean?.length ? `${o.clean.length}|${o.clean[0]}|${o.clean[o.clean.length - 1]}` : '';
+    const old = m.getObjectByName('clean') as THREE.Mesh | undefined;
+    if (old && old.userData.key === key) return;
+    if (old) { m.remove(old); old.geometry.dispose(); (old.material as THREE.Material).dispose(); }
+    if (!key) return;
+    const P = o.mesh.positions, I = o.mesh.indices, pos = new Float32Array(9 * o.clean!.length);
+    let k = 0;
+    for (const t of o.clean!) {
+      const a = 3 * I[3 * t], b = 3 * I[3 * t + 1], c = 3 * I[3 * t + 2];
+      const n = new THREE.Vector3(P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]).cross(new THREE.Vector3(P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2])).normalize().multiplyScalar(0.04);
+      for (const v of [a, b, c]) { pos[k++] = P[v] + n.x; pos[k++] = P[v + 1] + n.y; pos[k++] = P[v + 2] + n.z; }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const hi = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x2ec4b6, transparent: true, opacity: 0.55, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    hi.name = 'clean';
+    hi.userData.key = key;
+    hi.raycast = () => {}; // clicks go through to the part
+    m.add(hi);
   }
   private clearFaceHi() {
     const h = this.faceHi;
@@ -286,6 +355,8 @@ export class Viewer {
     if (e.button !== 0) return;
     this.down = { x: e.clientX, y: e.clientY };
     if (this.faceMode) return; // a click picks a face; a drag still turns the view
+    if (this.rotStart(e)) return;
+    if (this.cleanMode) return; // a click marks a side; a drag still turns the view
     const id = this.pickObject(e);
     const p = id !== null ? this.bedPoint(e) : null;
     if (id === null || !p) return;
@@ -301,15 +372,23 @@ export class Viewer {
     const d = this.drag!, p = this.bedPoint(e);
     if (!p) return;
     const m = this.objMeshes.get(d.id)!;
-    m.position.set(p.x + d.off.x, p.y + d.off.y, 0);
+    m.position.set(p.x + d.off.x, p.y + d.off.y, m.position.z);
     d.moved = true;
+    if (this.gizmo?.id === d.id) this.clearGizmo();
     const o = this.objects.find((x) => x.id === d.id);
     if (o) { o.x = m.position.x; o.y = m.position.y; this.tintObjects(); }
   }
   private pointerUp(e: PointerEvent) {
+    if (this.rotDrag) { this.rotEnd(); this.down = null; return; }
     const d = this.drag;
     const click = this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 5;
     this.down = null;
+    if (this.cleanMode && !d) {
+      if (!click || this.busy) return;
+      const hit = this.pickHit(e);
+      if (hit && hit.faceIndex != null) { this.selectedId = hit.object.userData.id as number; this.onCleanPicked(this.selectedId, hit.faceIndex); }
+      return;
+    }
     if (this.faceMode) {
       if (!click || this.busy) return;
       const hit = this.pickHit(e);
@@ -431,11 +510,154 @@ export class Viewer {
   select(id: number | null) {
     this.selectedId = id;
     this.tintObjects();
+    this.updateGizmo();
+  }
+
+  // ------------------------------------------------------------------ rotate rings
+
+  /** Shows or hides the rotate rings round the selected part. */
+  setRotateMode(on: boolean) {
+    this.rotOn = on;
+    this.updateGizmo();
+  }
+  private clearGizmo() {
+    if (!this.gizmo) return;
+    this.scene.remove(this.gizmo.group);
+    this.gizmo.group.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
+    this.gizmo = null;
+  }
+  /** (Re)draws the rings round the selected part, sized to it, when rotate mode is on and the model is shown. */
+  private updateGizmo() {
+    if (this.rotDrag) return;
+    const id = this.selectedId ?? (this.objects.length === 1 ? this.objects[0].id : null);
+    const m = id !== null ? this.objMeshes.get(id) : undefined;
+    if (!this.rotOn || !m || this.busy || this.mode !== 'model') { this.clearGizmo(); return; }
+    m.geometry.computeBoundingBox();
+    const b = m.geometry.boundingBox!.clone().translate(m.position), c = b.getCenter(new THREE.Vector3()), S = b.getSize(new THREE.Vector3());
+    // each ring just clears the part's box in its own plane
+    const Rs = [0, 1, 2].map((a) => 0.5 * Math.hypot(S.getComponent((a + 1) % 3), S.getComponent((a + 2) % 3)) + Math.max(2, 0.06 * S.length()));
+    // none so small next to the others that it is hard to grab (a long thin part)
+    const Rmax = Math.max(...Rs);
+    for (let a = 0; a < 3; a++) Rs[a] = Math.max(Rs[a], 0.4 * Rmax);
+    const key = `${id}|${c.toArray().map((v) => v.toFixed(3)).join(',')}|${Rs.map((r) => r.toFixed(3)).join(',')}`;
+    if (this.gizmo?.key === key) return;
+    this.clearGizmo();
+    const group = new THREE.Group(), rings: THREE.Mesh[] = [];
+    const colors = [0xe5484d, 0x46a758, 0x3e8ed0];
+    for (let a = 0; a < 3; a++) {
+      const R = Rs[a];
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(R, Math.max(0.25, R * 0.008), 8, 128),
+        new THREE.MeshBasicMaterial({ color: colors[a], transparent: true, opacity: 0.75, depthTest: false, depthWrite: false }));
+      // a torus lies in its XY plane (axis Z): X's ring stands in YZ, Y's in XZ
+      if (a === 0) ring.rotation.y = Math.PI / 2;
+      if (a === 1) ring.rotation.x = Math.PI / 2;
+      ring.renderOrder = 10;
+      group.add(ring);
+      rings.push(ring);
+    }
+    group.position.copy(c);
+    this.scene.add(group);
+    this.gizmo = { id: id!, group, rings, c, Rs, key };
+  }
+  /** The ring within a few screen pixels of the pointer (the nearest), picked on screen so any zoom grabs as easily. */
+  private ringAt(e: PointerEvent): 0 | 1 | 2 | null {
+    const G = this.gizmo;
+    if (!G || this.busy || this.mode !== 'model') return null;
+    const rect = this.renderer.domElement.getBoundingClientRect(), px = e.clientX - rect.left, py = e.clientY - rect.top;
+    const scr = (p: THREE.Vector3) => { p.project(this.camera); return [(p.x + 1) * 0.5 * rect.width, (1 - p.y) * 0.5 * rect.height, p.z] as const; };
+    let best: 0 | 1 | 2 | null = null, bd = 9;
+    for (let a = 0; a < 3; a++) {
+      const u = (a + 1) % 3, v = (a + 2) % 3, N = 96;
+      let prev: readonly [number, number, number] | null = null;
+      for (let i = 0; i <= N; i++) {
+        const t = (2 * Math.PI * i) / N, p = G.c.clone();
+        p.setComponent(u, p.getComponent(u) + G.Rs[a] * Math.cos(t));
+        p.setComponent(v, p.getComponent(v) + G.Rs[a] * Math.sin(t));
+        const q = scr(p);
+        if (prev && q[2] < 1 && prev[2] < 1) {
+          // distance from the pointer to the segment prev–q
+          const dx = q[0] - prev[0], dy = q[1] - prev[1], L2 = dx * dx + dy * dy;
+          const f = L2 ? Math.max(0, Math.min(1, ((px - prev[0]) * dx + (py - prev[1]) * dy) / L2)) : 0;
+          const d = Math.hypot(px - (prev[0] + f * dx), py - (prev[1] + f * dy));
+          if (d < bd) { bd = d; best = a as 0 | 1 | 2; }
+        }
+        prev = q;
+      }
+    }
+    return best;
+  }
+  private showRing(axis: number | null) {
+    this.gizmo?.rings.forEach((r, a) => { (r.material as THREE.MeshBasicMaterial).opacity = axis === null ? 0.75 : a === axis ? 1 : 0.3; r.scale.setScalar(1); });
+  }
+  /** The pointer's angle round the ring of `axis` (radians), or null when the ring is seen edge-on. */
+  private ringAngle(e: PointerEvent, axis: number, c: THREE.Vector3): number | null {
+    const n = new THREE.Vector3().setComponent(axis, 1), r = this.ray(e).ray;
+    if (Math.abs(r.direction.dot(n)) < 0.12) return null;
+    const p = r.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n, c), new THREE.Vector3());
+    if (!p) return null;
+    p.sub(c);
+    // (u, v) with u × v = the axis, so the angle grows the right-handed way
+    const u = (axis + 1) % 3, v = (axis + 2) % 3;
+    return Math.atan2(p.getComponent(v), p.getComponent(u));
+  }
+  private rotStart(e: PointerEvent): boolean {
+    const axis = this.ringAt(e);
+    if (axis === null || !this.gizmo) return false;
+    const m = this.objMeshes.get(this.gizmo.id);
+    if (!m) return false;
+    const a0 = this.ringAngle(e, axis, this.gizmo.c);
+    this.rotDrag = { axis, id: this.gizmo.id, a0: a0 ?? 0, last: a0 ?? 0, turned: 0, deg: 0, base: m.position.clone(), c: this.gizmo.c.clone(), flat: a0 === null, y0: e.clientY };
+    this.showRing(axis);
+    this.controls.enabled = false;
+    this.renderer.domElement.setPointerCapture(e.pointerId);
+    this.renderer.domElement.style.cursor = 'grabbing';
+    e.stopImmediatePropagation();
+    return true;
+  }
+  private rotMove(e: PointerEvent) {
+    const d = this.rotDrag!, m = this.objMeshes.get(d.id);
+    if (!m) return;
+    if (d.flat) d.turned = ((d.y0 - e.clientY) * 0.5 * Math.PI) / 180;
+    else {
+      const a = this.ringAngle(e, d.axis, d.c);
+      if (a === null) return;
+      let da = a - d.last;
+      if (da > Math.PI) da -= 2 * Math.PI; else if (da < -Math.PI) da += 2 * Math.PI;
+      d.turned += da; d.last = a;
+    }
+    // whole degrees; Shift snaps to 15°
+    const step = e.shiftKey ? 15 : 1;
+    d.deg = Math.round((d.turned * 180) / Math.PI / step) * step;
+    const n = new THREE.Vector3().setComponent(d.axis, 1), q = new THREE.Quaternion().setFromAxisAngle(n, (d.deg * Math.PI) / 180);
+    // turned about the ring's centre: position = c + q (base − c)
+    m.quaternion.copy(q);
+    m.position.copy(d.base).sub(d.c).applyQuaternion(q).add(d.c);
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.rotLabel.hidden = false;
+    this.rotLabel.textContent = `${'XYZ'[d.axis]} ${d.deg > 0 ? '+' : ''}${d.deg}°`;
+    this.rotLabel.style.left = `${e.clientX - rect.left + 16}px`;
+    this.rotLabel.style.top = `${e.clientY - rect.top + 12}px`;
+  }
+  private rotEnd() {
+    const d = this.rotDrag!;
+    this.rotDrag = null;
+    this.rotLabel.hidden = true;
+    this.controls.enabled = true;
+    this.renderer.domElement.style.cursor = '';
+    this.showRing(null);
+    const m = this.objMeshes.get(d.id);
+    if (m) { m.quaternion.identity(); m.position.copy(d.base); }
+    const deg = ((d.deg % 360) + 360) % 360;
+    if (deg) this.onObjectRotated(d.id, 'xyz'[d.axis] as 'x', d.deg);
+    else this.updateGizmo();
   }
 
   /** The parts, each its own mesh so it can be dragged. */
-  setObjects(objs: SceneObject[]) {
+  /** resin mode: parts drawn raised by their lift */
+  lifted = false;
+  setObjects(objs: SceneObject[], lifted = false) {
     this.objects = objs;
+    this.lifted = lifted;
     const keep = new Set(objs.map((o) => o.id));
     for (const [id, m] of this.objMeshes) if (!keep.has(id)) { this.objGroup.remove(m); this.disposeObj(m); this.objMeshes.delete(id); }
     for (const o of objs) {
@@ -452,7 +674,8 @@ export class Viewer {
         this.objGroup.add(m);
         this.objMeshes.set(o.id, m);
       }
-      m.position.set(o.x, o.y, 0);
+      m.position.set(o.x, o.y, this.lifted ? (o.lift ?? 0) : 0);
+      this.showClean(m, o);
     }
     this.tintObjects();
     this.refresh();
@@ -519,6 +742,7 @@ export class Viewer {
     this.objGroup.visible = !b;
     this.resultGroup.visible = !b;
     if (b) this.onHover(null);
+    this.updateGizmo();
   }
 
   frame(box: THREE.Box3) {
@@ -533,6 +757,148 @@ export class Viewer {
   }
 
   /** `mesh` is the mesh that was simulated (the plate's parts, in the grid's coordinates). */
+/** Shows (or, with null, removes) a layer image lying at its height; the parts are cut away above it. */
+  setLayerOverlay(o: LayerOverlay | null) {
+    if (this.overlay) {
+      this.resultGroup.remove(this.overlay);
+      this.overlay.geometry.dispose();
+      const m = this.overlay.material as THREE.MeshBasicMaterial;
+      m.map?.dispose(); m.dispose();
+      this.overlay = null;
+    }
+    this.overlayOn = !!o;
+    if (o) {
+      this.overlayClip.constant = o.z;
+      const tex = new THREE.DataTexture(o.rgba, o.w, o.h, THREE.RGBAFormat);
+      tex.magFilter = THREE.NearestFilter;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+      const quad = new THREE.Mesh(new THREE.PlaneGeometry(o.size[0], o.size[1]), mat);
+      quad.position.set(o.origin[0] + o.size[0] / 2, o.origin[1] + o.size[1] / 2, o.z + 0.01);
+      quad.renderOrder = 4;
+      this.overlay = quad;
+      this.resultGroup.add(quad);
+    }
+    this.applyOverlayClip();
+  }
+  private applyOverlayClip() {
+    for (const mesh of [...this.objMeshes.values(), ...(this.fixGroup.children as THREE.Mesh[]), ...(this.paintMesh ? [this.paintMesh] : []), ...(this.voidGroup.children as THREE.Mesh[])]) {
+      const m = mesh.material as THREE.MeshStandardMaterial;
+      m.clippingPlanes = this.overlayOn ? [this.overlayClip] : null;
+      m.needsUpdate = true;
+    }
+  }
+
+/**
+ * Auto-fix shapes as plain xyz triangles: additions drawn solid green, cuts see-through red (drawn through the
+ * part, so a hole inside a wall shows). Both are cut at the layer shown, like the part. Null removes them.
+ */
+  setFixes(add: Float32Array | null, cut: Float32Array | null) {
+    for (const m of this.fixGroup.children) { const mesh = m as THREE.Mesh; mesh.geometry.dispose(); (mesh.material as THREE.Material).dispose(); }
+    this.fixGroup.clear();
+    if (!this.fixGroup.parent) this.resultGroup.add(this.fixGroup);
+    const make = (P: Float32Array, mat: THREE.Material, order: number) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.renderOrder = order;
+      this.fixGroup.add(mesh);
+    };
+    if (add?.length) make(add, new THREE.MeshStandardMaterial({ color: 0x2fbf71, roughness: 0.6, metalness: 0.05, transparent: true, opacity: 1 }), 2);
+    if (cut?.length) make(cut, new THREE.MeshBasicMaterial({ color: 0xe0453a, transparent: true, opacity: 0.55, depthTest: false, side: THREE.DoubleSide }), 5);
+    this.applyOverlayClip();
+  }
+
+
+/**
+ * Paints the part (plate mm, as the results) in the Issues ('layer') view: each triangle whose class `cls[t]` is non-zero is
+ * drawn just over the part in `colors[cls]` (RGB 0–255), the way a slicer shades overhangs. Null removes it.
+ */
+  setPaint(mesh: MeshData | null, cls: Uint8Array | null, colors: Record<number, readonly number[]> = {}, solids: { mesh: MeshData; cls: number }[] = []) {
+    if (mesh && cls && this.paintSrc?.mesh === mesh && this.paintSrc.cls === cls) { this.refresh(); return; } // drawn already
+    this.paintSrc = mesh && cls ? { mesh, cls } : null;
+    for (const m of this.voidGroup.children as THREE.Mesh[]) { m.geometry.dispose(); (m.material as THREE.Material).dispose(); }
+    this.voidGroup.clear();
+    if (!this.voidGroup.parent) this.resultGroup.add(this.voidGroup);
+    if (mesh && cls)
+      for (const s of solids) {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(s.mesh.positions, 3));
+        g.setIndex(new THREE.BufferAttribute(s.mesh.indices, 1));
+        g.computeVertexNormals();
+        const c = colors[s.cls] ?? [255, 0, 255], col = new THREE.Color(c[0] / 255, c[1] / 255, c[2] / 255);
+        const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.25, roughness: 0.6, metalness: 0, side: THREE.DoubleSide,
+          // over the part where they share its surface (a weak tip, a cup's walls); under the painted triangles
+          polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+        m.raycast = () => {};
+        this.voidGroup.add(m);
+      }
+    if (this.paintMesh) {
+      this.resultGroup.remove(this.paintMesh);
+      this.paintMesh.geometry.dispose();
+      (this.paintMesh.material as THREE.Material).dispose();
+      this.paintMesh = null;
+    }
+    if (mesh && cls) {
+      const P = mesh.positions, I = mesh.indices;
+      let n = 0;
+      for (let t = 0; t < cls.length; t++) if (cls[t]) n++;
+      if (n) {
+        const pos = new Float32Array(9 * n), nrm = new Float32Array(9 * n), col = new Uint8Array(9 * n);
+        let o = 0;
+        for (let t = 0; t < cls.length; t++) {
+          if (!cls[t]) continue;
+          const a = 3 * I[3 * t], b = 3 * I[3 * t + 1], c = 3 * I[3 * t + 2];
+          const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+          let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+          const l = Math.hypot(nx, ny, nz) || 1;
+          nx /= l; ny /= l; nz /= l;
+          const rgb = colors[cls[t]] ?? [255, 0, 255];
+          for (const v of [a, b, c]) {
+            pos[o] = P[v] + 0.02 * nx; pos[o + 1] = P[v + 1] + 0.02 * ny; pos[o + 2] = P[v + 2] + 0.02 * nz;
+            nrm[o] = nx; nrm[o + 1] = ny; nrm[o + 2] = nz;
+            col[o] = rgb[0]; col[o + 1] = rgb[1]; col[o + 2] = rgb[2];
+            o += 3;
+          }
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+        g.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
+        const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.65, metalness: 0.05, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+        m.raycast = () => {};
+        m.renderOrder = 2;
+        this.paintMesh = m;
+        this.resultGroup.add(m);
+      }
+    }
+    this.applyOverlayClip();
+    this.refresh();
+  }
+  /** Cuts the part (and the paint and fixes) away above height z, without a layer image; null: whole. */
+  setClipZ(z: number | null) {
+    if (this.overlay) return; // the layer image sets its own cut
+    this.overlayOn = z !== null;
+    if (z !== null) this.overlayClip.constant = z;
+    this.applyOverlayClip();
+  }
+
+/** Small dots at plate positions (e.g. resin issues), drawn through the part; an empty list removes them. */
+  setMarkers(list: { at: [number, number, number]; color: string }[], radius = 0.8) {
+    for (const m of this.markerGroup.children) ((m as THREE.Mesh).material as THREE.Material).dispose();
+    this.markerGroup.clear();
+    if (!this.markerGroup.parent) this.resultGroup.add(this.markerGroup);
+    for (const { at, color } of list) {
+      const dot = new THREE.Mesh(this.markerGeo, new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.95 }));
+      dot.position.set(at[0], at[1], at[2]);
+      dot.scale.setScalar(radius);
+      dot.renderOrder = 6;
+      this.markerGroup.add(dot);
+    }
+  }
+
   setResult(r: SimResult | null, mesh: MeshData | null = null) {
     this.result = r;
     this.clearCap();
@@ -557,6 +923,7 @@ export class Viewer {
 
   refresh() {
     this.onHover(null); // what was under the pointer is redrawn
+    this.updateGizmo();
     if (this.surface) {
       this.resultGroup.remove(this.surface);
       if (this.surface.geometry !== this.fieldGeo?.geo) this.surface.geometry.dispose();
@@ -565,16 +932,35 @@ export class Viewer {
     }
     this.clearCap();
     const r = this.result;
-    const ghost = !!r && this.mode !== 'model';
-    this.objGroup.visible = !this.busy && (this.mode === 'model' || (this.showModel && ghost));
+    const overlay = this.mode === 'layer' || this.mode === 'peel';
+    const ghost = !!r && this.mode !== 'model' && !overlay;
+    this.objGroup.visible = !this.busy && (this.mode === 'model' || overlay || (this.showModel && ghost));
+    // not hidden while busy itself: it sits in resultGroup, which setBusy hides (and shows again without a refresh)
+    this.fixGroup.visible = this.mode === 'model' || overlay;
+    if (this.paintMesh) this.paintMesh.visible = this.mode === 'layer';
+    this.voidGroup.visible = this.mode === 'layer';
+    this.applyOverlayClip();
+    // the Layers view, see-through: the part (and auto-fix's supports, and the layer's image) faded, so the issues
+    // painted inside show
+    const see = this.seeThrough && this.mode === 'layer';
     for (const mesh of this.objMeshes.values()) {
       const m = mesh.material as THREE.MeshStandardMaterial;
-      m.opacity = ghost ? 0.18 : 1;
-      m.depthWrite = !ghost;
+      m.opacity = ghost ? 0.18 : see ? this.seeOpacity : 1;
+      // faded, drawn after the see-through plate (2) and its grid (3): it writes no depth, so they would cover it
+      mesh.renderOrder = ghost || see ? 3.5 : 0;
+      m.depthWrite = !ghost && !see;
       m.needsUpdate = true;
     }
-    if (!r || this.mode === 'model' || !this.simMesh) { this.onLegend(null); return; }
-    if (this.mode === 'onbed' || this.mode === 'after') this.buildWarpSurface(r);
+    for (const mesh of this.fixGroup.children as THREE.Mesh[]) {
+      const m = mesh.material as THREE.MeshStandardMaterial;
+      if (m.depthTest === false) continue; // the cuts are see-through already
+      m.opacity = see ? Math.min(1, this.seeOpacity + 0.15) : 1;
+      mesh.renderOrder = see ? 3.6 : 2;
+      m.depthWrite = !see;
+    }
+    if (this.overlay) (this.overlay.material as THREE.MeshBasicMaterial).opacity = see ? Math.min(1, this.seeOpacity + 0.3) : 1;
+    if (!r || this.mode === 'model' || overlay || !this.simMesh) { if (!overlay) this.onLegend(null); return; }
+    if (isWarpMode(this.mode)) this.buildWarpSurface(r);
     else this.buildFieldSurface(r);
   }
 
@@ -812,12 +1198,12 @@ export class Viewer {
    */
   private buildWarpSurface(r: SimResult) {
     const m = (this.warpMesh ??= buildWarpMesh(this.simMesh!, r, this.nodeMap!, this.voxMap!));
-    const onBed = this.mode === 'onbed';
-    const disp = onBed ? r.dispOnBed : removeRigid(r, r.dispAfter);
-    const label = onBed ? 'Warp on the bed' : 'Distortion after removal';
+    const onBed = this.mode === 'onbed', cured = this.mode === 'cured' && !!r.dispPost;
+    const disp = onBed ? r.dispOnBed : removeRigid(r, cured ? r.dispPost! : r.dispAfter);
+    const label = onBed ? (r.resin ? 'Curl on the plate' : 'Warp on the bed') : cured ? 'Distortion after post-cure' : 'Distortion after removal';
     const legend: LegendSpec = {
       title: `${label} (mm)`, kind: 'deviation', unit: 'mm', stepped: this.devStepped,
-      note: (onBed ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned · shape ×${this.exaggeration}`) + offBedNote(r),
+      note: (onBed && !r.resin ? `Against the part as placed · shape ×${this.exaggeration}` : `Against the original, best-fit aligned${r.resin && onBed ? ', overall shrink fitted out' : ''} · shape ×${this.exaggeration}`) + (r.resin ? ' · an estimate until calibrated' : offBedNote(r)),
     };
     const nv = m.pos.length / 3, ex = this.exaggeration;
     const pos = new Float32Array(3 * nv), val = new Float32Array(nv), col = new Float32Array(3 * nv);
@@ -853,7 +1239,12 @@ export class Viewer {
 
   private hover(e: PointerEvent) {
     if (this.faceMode) { if (!this.busy && this.mode === 'model' && e.buttons === 0) this.showFaceHi(e); return; }
-    if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.pickObject(e) !== null ? 'grab' : '';
+    if (this.gizmo && e.buttons === 0) {
+      const ring = this.ringAt(e);
+      this.showRing(ring);
+      if (ring !== null) { this.renderer.domElement.style.cursor = 'grab'; this.onHover(null); return; }
+    }
+    if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.cleanMode ? 'crosshair' : this.pickObject(e) !== null ? 'grab' : '';
     if (!this.surface || !this.surfaceInfo || !this.result || this.busy) { this.onHover(null); return; }
     const ray = this.ray(e);
     const r = this.result, info = this.surfaceInfo;
@@ -891,7 +1282,7 @@ export class Viewer {
     const lines: string[] = [];
     if (this.mode === 'bed') {
       lines.push(val < 0 ? 'Not on the bed' : val === 2 ? '<b>Lifted off the bed</b>' : `<b>Bond load ${(val * 100).toFixed(0)}%</b> of strength`);
-    } else if (this.mode === 'onbed' || this.mode === 'after') {
+    } else if (isWarpMode(this.mode)) {
       const where = Math.abs(val) < 0.5 * 10 ** -info.digits ? 'on the original surface' : val > 0 ? 'proud of the original surface' : 'sunk into the original surface';
       lines.push(`<b>${info.label}: ${val > 0 ? '+' : val < 0 ? '−' : ''}${Math.abs(val).toFixed(info.digits)} ${info.unit}</b> ${where}`);
     } else if (Number.isNaN(val)) {

@@ -17,8 +17,30 @@ import { renderLayerCharts, renderTornado } from './ui/charts';
 import { initSplitters, LAYOUT_KEY } from './ui/splitters';
 import { formSection, hideFieldTip, initFieldTips, type Field } from './ui/form';
 import { drawLegend } from './ui/legend';
-import { fmtTime, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 import { OVERLAY_KEY, overlayButton, wireOverlays } from './ui/overlay';
+import { defaultResinSettings } from './resin/settings';
+import type { ResinSettings } from './resin/types';
+import { resinSections } from './resin/ui';
+import { QSTRIDE } from './resin/fix/columns';
+import { columnsWith, layersWith, releaseResinWorkers, scanFileInWorkers, scanInWorkers, scanWith, type LayerInput } from './resin/run';
+import { autoFix, fixableCount, geomOf, recheck, type AutoFix, type FixEnv } from './resin/fix/autofix';
+import { fixLayer, fixedSource, moveGeom, shapesTris, type Shape } from './resin/fix/shapes';
+import { fixedPieces, saveFixed } from './resin/fix/export';
+import { meshSoup, piecesStl, threeMfBytes, type Piece } from './io/exportPlate';
+import { cleanRegion, DEFAULT_LIFT, pickResinOrient, shortlist, type MeshScore, type ResinOrientResult, type SliceScore } from './resin/orient';
+import { fixTabHtml, fixTileHtml, newFixView, type FixFilter, type FixView } from './resin/fixpanel';
+import { gapLayers } from './resin/cure';
+import { curlSimResult, type CurlResult } from './resin/curl';
+import type { CurlReply, CurlRequest } from './resin/curlworker';
+import { gridFor, runsOp, sliceOne, zRanges, type Grid, type LayerFacts, type Runs, type Tris } from './resin/layerscan';
+import { decodeLayer, isSlicedName, parseSliced, toGrid, unreadableReason, type FileLayers, type SlicedFile } from './resin/formats/sliced';
+import { allLayers, fileGrid, openSliced, type SlicedModel } from './resin/formats/load';
+import { RESIN_PRINTERS } from './resin/printers';
+import { FIX_LAYER_LEGEND, layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
+import { PAINT_COLORS, PAINT_LEGEND, paintMesh, type Painted } from './resin/paint';
+import { overhangReach } from './resin/issues';
+import { issueLayer, issueList, issueRows, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
+import { fmtTime, isWarpMode, Viewer, type LegendSpec, type ViewMode } from './ui/viewer';
 
 // ------------------------------------------------------------------ state
 
@@ -69,10 +91,43 @@ interface State {
   localMsg: string;
   /** the note about the browser's "upload" prompt is showing, before the folder picker opens */
   pickExplain: boolean;
+  /** which kind of printer WarpSim simulates: FDM, or bottom-up resin (MSLA / DLP / SLA) */
+  mode: 'fdm' | 'resin';
+  resin: ResinSettings;
+  resinRun: ResinRun | null;
+  /** curl of the last resin run, and how far along it is while it runs (null: not running) */
+  resinCurl: { result: CurlResult; sim: SimResult } | null;
+  resinCurlF: number | null;
+  /** the layer the resin Layer view shows */
+  resinLayer: number;
+  /**
+   * a sliced file that was opened: its part (objId), and where that part's mesh had its centre and bottom in the
+   * file's coordinates (toObject moves it from there). Its own layers are checked while it is alone on its plate.
+   */
+  sliced: { model: SlicedModel; objId: number; centre: [number, number]; minZ: number } | null;
+  /** the last resin run's layers when they came from a sliced file: the grid they were decoded onto (file mm) */
+  resinFile: { grid: Grid; src: FileLayers; cache: Map<string, Runs> } | null;
+  resinTab: 'summary' | 'issues' | 'fixes';
+  /** the last resin run's layer facts, and how far its layers sit from where they were made (a sliced file's own mm) */
+  resinFacts: LayerFacts[] | null;
+  resinOff: [number, number, number];
+  /** auto-fix of the last resin run: shown after fixing or before; `dirty` once fixes are switched on or off */
+  fix: { r: AutoFix; input: LayerInput; g0: Grid } | null;
+  fixShow: 'after' | 'before';
+  fixDirty: boolean;
+  /** the Fixes tab's filter and sort */
+  fixView: FixView;
+  /** resin: list and draw minor issues too (raft holes, small cups, fringes, tips) */
+  allIssues: boolean;
 }
 
 const defPrinter = PRESETS.printers.find((p) => p.id === 'X1 Carbon') ?? PRESETS.printers[0];
 const SEL_KEY = 'warpsim.selection';
+const MODE_KEY = 'warpsim.mode';
+/** resin Issues view: how opaque the part is when see-through, percent */
+const SEE_KEY = 'warpsim.seeOpacity';
+const SEE_DEFAULT = 40;
+const savedMode = (() => { try { return localStorage.getItem(MODE_KEY) === 'resin' ? 'resin' : 'fdm'; } catch { return 'fdm'; } })();
 type Selection = Pick<State, 'printerId' | 'filamentName' | 'processName' | 'plate'> & { plateMax?: number };
 const savedSel = (() => { try { return JSON.parse(localStorage.getItem(SEL_KEY) ?? 'null') as Selection | null; } catch { return null; } })();
 const st: State = {
@@ -88,6 +143,8 @@ const st: State = {
   tab: 'summary',
   busy: false,
   slicer: '', server: null, local: null, localHandle: null, localMsg: '', pickExplain: false,
+  mode: savedMode, resin: defaultResinSettings(), resinRun: null, resinCurl: null, resinCurlF: null, resinLayer: 0, sliced: null, resinFile: null, resinTab: 'summary',
+  resinFacts: null, resinOff: [0, 0, 0], fix: null, fixShow: 'after', fixDirty: false, fixView: newFixView(), allIssues: false,
 };
 /** the chamber heater setting from before the enclosure was switched off or the door opened (see setEnclosed, setDoorOpen) */
 let chamberBeforeOpen: number | null = null;
@@ -96,7 +153,7 @@ let chamberBeforeOpen: number | null = null;
  * changed since: running it again would give the same answer. `applied` is the optimizer's suggestion once
  * applied, so Optimize rests on it too. (Up here: settings are built, and the buttons asked, before the rest loads.)
  */
-const lastRun = { sim: '', sens: '', opt: '', applied: '' };
+const lastRun = { sim: '', sens: '', opt: '', applied: '', resin: '' };
 const meshIds = new WeakMap<object, number>();
 let meshSeq = 0, runButtonsReady = false;
 /** set once the viewer exists: settings change before it does, at start-up */
@@ -142,7 +199,8 @@ function rebuildSettings() {
 }
 function markStale() {
   if (viewerReady) showSettingsInView();
-  st.stale = !!st.result;
+  if (st.fix) { dropFix(); if (viewerReady) showResinLayer(); }
+  st.stale = st.mode === 'resin' ? !!st.resinRun : !!st.result;
   st.sens = st.sens ? st.sens : null;
   renderMetrics();
   updateRunButtons();
@@ -151,10 +209,18 @@ function markStale() {
 // ------------------------------------------------------------------ viewer
 
 const viewer = new Viewer($('viewport'));
+viewer.seeOpacity = (() => {
+  try { const v = Number(localStorage.getItem(SEE_KEY)); return v >= 10 && v <= 90 ? v / 100 : SEE_DEFAULT / 100; } catch { return SEE_DEFAULT / 100; }
+})();
 viewerReady = true;
 /** The aux fan arrow follows the printer's fan side and the speed set; at 0% it is hidden. */
 /** What the 3D view draws from the settings: the aux fan arrow and the brim. */
 function showSettingsInView() {
+  if (st.mode === 'resin') {
+    viewer.setAuxFan('none', 0);
+    viewer.setBrim({ ...st.settings, process: { ...st.settings.process, brimType: 'none' } });
+    return;
+  }
   showAuxFan();
   viewer.setBrim(st.settings);
 }
@@ -180,12 +246,33 @@ viewer.onFacePicked = (id, n) => {
   st.selId = id;
   turnPart(o, downRotation(n), 'Laid on the face you clicked.');
 };
+viewer.onCleanPicked = (id, tri) => {
+  const o = st.objects.find((q) => q.id === id);
+  if (!o || st.busy) return;
+  st.selId = id;
+  // a click on a marked side unmarks it; elsewhere it marks the side round the click
+  const region = cleanRegion(o.mesh, tri), have = new Set(o.clean ?? []);
+  if (have.has(tri)) for (const t of region) have.delete(t); else for (const t of region) have.add(t);
+  o.clean = [...have].sort((a, b) => a - b);
+  st.orientMsg = '';
+  viewer.setObjects(st.objects, st.mode === 'resin');
+  renderSidebar();
+};
+viewer.onObjectRotated = (id, axis, deg) => {
+  const o = st.objects.find((q) => q.id === id);
+  if (!o || st.busy) return;
+  st.selId = id;
+  turnPart(o, axisRotation(axis, deg), `Turned ${deg > 0 ? '+' : ''}${deg}° about ${axis.toUpperCase()}.`);
+};
 viewer.onObjectMoved = (id, x, y) => {
   const o = st.objects.find((q) => q.id === id);
   if (o) { o.x = x; o.y = y; }
   sceneChanged();
 };
-const layout = (): PlateLayout => ({ n: st.plates, w: st.settings.printer.bed[0], d: st.settings.printer.bed[1] });
+/** The build plates: the FDM printer's bed, or the resin printer's build area. */
+const layout = (): PlateLayout => st.mode === 'resin'
+  ? { n: st.plates, w: st.resin.printer.build[0], d: st.resin.printer.build[1] }
+  : { n: st.plates, w: st.settings.printer.bed[0], d: st.settings.printer.bed[1] };
 let shownLayout: PlateLayout | null = null;
 /** Draws the plates for the current printer; on a new bed size the parts keep their spot on their plate. */
 function updateBed() {
@@ -211,19 +298,41 @@ const VIEW_MODES: { id: ViewMode; label: string }[] = [
   { id: 'fill', label: 'Walls / infill' },
 ];
 
+const RESIN_VIEW_MODES: { id: ViewMode; label: string }[] = [
+  { id: 'model', label: 'Model' },
+  { id: 'layer', label: 'Issues' },
+  { id: 'peel', label: 'Peel load' },
+  { id: 'onbed', label: 'Curl on the plate' },
+  { id: 'after', label: 'Curl after removal' },
+  { id: 'cured', label: 'Curl after post-cure' },
+];
+/** The resin run the panel shows: the re-check after auto-fix, or the run itself. */
+function fixShown() { return !!st.fix && st.fixShow === 'after'; }
+function shownRun() { return fixShown() ? st.fix!.r.after : st.resinRun; }
+/** Whether resin view `m` has what it needs to draw. */
+const resinViewReady = (m: ViewMode) => m === 'model' || (isWarpMode(m) ? !!st.resinCurl : !!st.resinRun);
+const isLayerView = () => viewer.mode === 'layer' || viewer.mode === 'peel';
+/** The Layer slider's readout: which layer, its height and its cured area. */
+function resinLayerLabel() {
+  const r = shownRun()!, k = Math.min(st.resinLayer, r.grid.nLayers - 1), g = r.grid;
+  return `${k + 1} / ${g.nLayers} · ${(g.z0 + (k + 1) * g.layerHeight).toFixed(2)} mm · ${r.issues.perLayer.area[k].toFixed(0)} mm²`;
+}
+
 const plateCount = (i: number) => { const L = layout(); return st.objects.filter((o) => placement(o, L).plate === i).length; };
 
 function renderViewControls() {
-  const r = st.result;
+  const r = st.mode === 'resin' ? (st.resinCurl?.sim ?? null) : st.result;
   const host = $('view-controls');
   const snaps = r?.snapshots ?? [];
   host.innerHTML = `${overlayButton('view-controls', 'view controls')}
-    <label class="vc-keep">View <select id="vc-mode">${VIEW_MODES.map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!r && m.id !== 'model' ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
-    ${r && ['onbed', 'after', 'bed', 'strain'].includes(viewer.mode) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
-    ${r && (viewer.mode === 'onbed' || viewer.mode === 'after') ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
+    <label class="vc-keep">View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : r || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
+    ${st.mode === 'resin' && st.resinRun && isLayerView() ? `<label title="${viewer.mode === 'layer' ? 'Cuts the part away above this layer, its cut face coloured by issue; the top layer shows the whole part' : 'The layer shown'}">Layer <input id="vc-layer" type="range" min="1" max="${shownRun()!.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
+    ${st.mode === 'resin' && st.resinRun && viewer.mode === 'layer' ? `<label title="Show the part see-through, so the issues painted inside it show"><input id="vc-see" type="checkbox" ${viewer.seeThrough ? 'checked' : ''}> See-through</label>${viewer.seeThrough ? `<label title="How opaque the part is when see-through"><input id="vc-seeop" type="range" min="10" max="90" step="5" value="${Math.round(viewer.seeOpacity * 100)}" style="width:80px"> <span id="vc-seeopv">${Math.round(viewer.seeOpacity * 100)}%</span></label>` : ''}` : ''}
+    ${r && (isWarpMode(viewer.mode) || ['bed', 'strain'].includes(viewer.mode)) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
+    ${r && isWarpMode(viewer.mode) ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
     ${r && viewer.mode === 'temp' && snaps.length ? `<label>Print progress <input id="vc-t" type="range" min="0" max="${snaps.length - 1}" step="1" value="${viewer.snapshot}" style="width:180px"> <span id="vc-tv">${fmtTime(snaps[viewer.snapshot]?.t ?? 0)}</span></label>` : ''}
-    ${r && viewer.mode !== 'model' ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}
+    ${r && viewer.mode !== 'model' && !isLayerView() ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}
     ${st.objects.length ? `<label>Plate <select id="vc-plate">${Array.from({ length: st.plates }, (_, i) => `<option value="${i}" ${i === st.plateSel ? 'selected' : ''}>${i + 1}${plateCount(i) ? ` · ${plateCount(i)} part${plateCount(i) === 1 ? '' : 's'}` : ' · empty'}</option>`).join('')}</select></label>
     <button id="vc-addplate" class="link" title="Add an empty build plate">Add plate</button>` : ''}
     <button id="vc-below" class="link" title="Look at the underside through the plate">View from below</button>`;
@@ -239,7 +348,18 @@ function renderViewControls() {
     st.plateSel = st.plates - 1;
     updateBed(); sceneChanged(); viewer.frameSelected();
   };
-  $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; viewer.refresh(); renderViewControls(); };
+  $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; if (st.mode === 'resin') showResinLayer(); else viewer.refresh(); renderViewControls(); };
+  const see = document.getElementById('vc-see') as HTMLInputElement | null;
+  if (see) see.onchange = () => { viewer.seeThrough = see.checked; showResinLayer(); renderViewControls(); };
+  const seeOp = document.getElementById('vc-seeop') as HTMLInputElement | null;
+  if (seeOp) seeOp.oninput = () => {
+    viewer.seeOpacity = +seeOp.value / 100;
+    $('vc-seeopv').textContent = `${seeOp.value}%`;
+    try { localStorage.setItem(SEE_KEY, seeOp.value); } catch { /* private mode */ }
+    viewer.refresh();
+  };
+  const ly = document.getElementById('vc-layer') as HTMLInputElement | null;
+  if (ly) ly.oninput = () => { st.resinLayer = +ly.value - 1; $('vc-layerv').textContent = resinLayerLabel(); showResinLayerSoon(); };
   const ex = document.getElementById('vc-ex') as HTMLInputElement | null;
   if (ex) ex.oninput = () => { viewer.exaggeration = +ex.value; $('vc-exv').textContent = `×${ex.value}`; viewer.refresh(); };
   const tt = document.getElementById('vc-t') as HTMLInputElement | null;
@@ -413,6 +533,7 @@ const meshId = () => {
   return i;
 };
 const simKey = () => `${meshId()}|${JSON.stringify(st.settings)}`;
+const resinKey = () => `${meshId()}|${JSON.stringify({ ...st.resin, printer: st.resin.printer.id, material: st.resin.material.id, layerExposures: st.resin.layerExposures?.length ?? 0 })}`;
 /** Sensitivity and Optimize run at their own resolution, over the ticked settings. */
 const searchKey = () => `${meshId()}|${JSON.stringify(optSettings(st.settings))}|${[...st.paramsOn].sort().join()}`;
 
@@ -422,13 +543,27 @@ const searchKey = () => `${meshId()}|${JSON.stringify(optSettings(st.settings))}
  */
 function updateRunButtons() {
   if (!runButtonsReady) return;
-  const sim = $('btn-sim') as HTMLButtonElement, sens = $('btn-sens') as HTMLButtonElement, opt = $('btn-opt') as HTMLButtonElement;
+  const sim = $('btn-sim') as HTMLButtonElement, sens = $('btn-sens') as HTMLButtonElement, opt = $('btn-opt') as HTMLButtonElement, fix = $('btn-fix') as HTMLButtonElement;
+  fix.hidden = st.mode !== 'resin';
   const sk = searchKey();
   const simDone = !!st.result && lastRun.sim === simKey();
   const sensDone = !!st.sens && lastRun.sens === sk;
   const optApplied = lastRun.applied === sk;
   const optDone = (!!st.opt && lastRun.opt === sk) || optApplied;
   const off = st.busy || !st.mesh;
+  if (st.mode === 'resin') {
+    const done = !!st.resinRun && lastRun.resin === resinKey();
+    sim.disabled = off || done;
+    sim.classList.toggle('primary', !done); sim.classList.toggle('done', done);
+    sim.title = !st.mesh ? 'Load a model or pick a sample part first' : done ? 'Up to date: nothing has changed since the last simulation' : 'Slice the print into layers and check each one';
+    for (const b of [sens, opt]) { b.disabled = true; b.classList.remove('done', 'primary'); b.title = 'Not in resin mode yet'; }
+    const n = done && st.resinRun ? fixableCount(st.resinRun) : 0;
+    fix.disabled = off || !done || !n || !!st.fix;
+    fix.classList.toggle('primary', done && n > 0 && !st.fix); fix.classList.toggle('done', !!st.fix);
+    fix.title = !done ? 'Simulate first: auto-fix works on what the check finds' : st.fix ? 'Done: the Fixes tab has what was added and cut, and how each issue fared'
+      : n ? `Add supports under the islands and overhangs and drill vents into the cups and traps (${n} issue${n === 1 ? '' : 's'}), then check the print again` : 'Nothing to fix';
+    return;
+  }
   sim.disabled = off || simDone;
   sens.disabled = off || sensDone;
   opt.disabled = off || optDone;
@@ -451,9 +586,11 @@ function setBusy(b: boolean) {
 }
 /** Lets the browser paint (the overlay) before a long synchronous step. */
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
-$('btn-cancel').onclick = () => { cancel(); setBusy(false); };
+let resinAbort: AbortController | null = null;
+$('btn-cancel').onclick = () => { if (resinAbort) { resinAbort.abort(); resinAbort = null; } else cancel(); setBusy(false); };
 
 async function simulate() {
+  if (st.mode === 'resin') return simulateResin();
   if (!st.mesh || st.busy) return;
   setBusy(true);
   showProgress('Starting', 0);
@@ -487,6 +624,398 @@ async function simulate() {
   } catch (e) {
     if ((e as Error).message !== 'Cancelled') alert(`Simulation failed: ${(e as Error).message}`);
   } finally { poolStop(); setBusy(false); }
+}
+
+/** The plate mesh as slicer input, with per-triangle z ranges, kept per mesh for the Issues view. */
+const resinTris = new WeakMap<MeshData, { t: Tris; zr: ReturnType<typeof zRanges> }>();
+function trisOf(m: MeshData) {
+  let v = resinTris.get(m);
+  if (!v) { const t: Tris = { P: m.positions, I: m.indices }; resinTris.set(m, (v = { t, zr: zRanges(t) })); }
+  return v;
+}
+
+/** Resin: slices every layer at the analysis pixel on the worker pool and checks it, then shows the worst issue. */
+async function simulateResin() {
+  if (!st.mesh || st.busy) return;
+  const s = st.resin, mesh = st.mesh, key = resinKey();
+  stopCurl();
+  viewer.setResult(null);
+  const sl = slicedOnPlate();
+  // the printer's pixel, but no finer than 50 µm unless asked: finer finds nothing new for supports and costs time
+  const px = sl ? (sl.model.file.px + sl.model.file.py) / 2 : (s.printer.pixelUm[0] + s.printer.pixelUm[1]) / 2000;
+  const pitch = s.pitch > 0 ? s.pitch : Math.max(0.05, px), reach = overhangReach(s);
+  // a sliced file: its own layers, decoded onto a grid in the file's coordinates, shown where its part now is
+  const gFile = sl ? fileGrid(sl.model, pitch) : null;
+  const g: Grid = gFile && sl ? { ...gFile, origin: [gFile.origin[0] + sl.off[0], gFile.origin[1] + sl.off[1]], z0: gFile.z0 + sl.off[2] } : gridFor(trisOf(mesh).t, pitch, s.layerHeight);
+  setBusy(true);
+  showProgress('Checking each layer', 0);
+  resinAbort = new AbortController();
+  try {
+    const gaps = gapLayers(s, g.nLayers), prog = (f: number) => showProgress('Checking each layer', f);
+    const facts = gFile && sl
+      ? await scanFileInWorkers(sl.model.file, gFile, reach / pitch, gaps, prog, resinAbort.signal)
+      : await scanInWorkers(mesh, g, reach / pitch, gaps, prog, resinAbort.signal);
+    if (mesh !== st.mesh) return;
+    st.resinFile = gFile && sl ? { grid: gFile, src: allLayers(sl.model.file), cache: new Map() } : null;
+    st.resinRun = resinRun(facts, g, s, reach, gaps);
+    st.resinFacts = facts;
+    st.resinOff = sl ? sl.off : [0, 0, 0];
+    dropFix();
+    // the whole print, its issues seen through it
+    st.resinLayer = g.nLayers - 1;
+    lastRun.resin = key;
+    st.stale = false;
+    // the issues painted on the part, as a slicer shades overhangs, seen through it
+    viewer.mode = 'layer';
+    viewer.seeThrough = true;
+    showResinLayer();
+    if (s.curl) startCurl(mesh, s);
+    await waitPaint(resinAbort.signal);
+  } catch (e) {
+    if ((e as Error).name !== 'AbortError') alert(`Resin simulation failed: ${(e as Error).message}`);
+  } finally {
+    resinAbort = null;
+    setBusy(false);
+    renderViewControls(); renderMetrics(); renderTabs();
+  }
+}
+const SEE_NOTE = 'Seen through the part: the issues inside it show';
+/** Issues drawn on the part, painted or as solids of their shape; the others (jumps) are marked with dots. */
+const PAINTED = new Set(['island', 'overhang', 'cup', 'trap', 'gap', 'weak']);
+
+/**
+ * The painted part of each run, per mesh and per "minor issues too": worked out once (it slices the issue layers
+ * again), then kept.
+ */
+const paintOf = new WeakMap<ResinRun, Map<string, Painted>>();
+let painting: { key: string; run: ResinRun; sig: { cancelled: boolean }; done: Promise<void> } | null = null;
+/** while Simulate or auto-fix waits for the painting: its progress bar */
+let paintHook: ((f: number) => void) | null = null;
+const paintIds = new WeakMap<MeshData, number>();
+let paintSeq = 0;
+/**
+ * Run r's issues painted on the part, drawn in the view: at once when worked out already, else once they are
+ * (`progress` gets the fraction done meanwhile). Returns whether it was ready.
+ */
+function drawPaint(r: ResinRun, progress: (f: number) => void) {
+  const mesh = st.mesh!;
+  const k = `${paintIds.get(mesh) ?? (paintIds.set(mesh, ++paintSeq), paintSeq)}|${+st.allIssues}`;
+  const have = paintOf.get(r)?.get(k);
+  if (have) { viewer.setPaint(mesh, have.tri, PAINT_COLORS, have.voids); return true; }
+  viewer.setPaint(null, null);
+  if (painting?.key === k && painting.run === r) return false;
+  if (painting) painting.sig.cancelled = true;
+  const sig = { cancelled: false };
+  progress(0);
+  const done: Promise<void> = paintMesh(mesh, r, layerSource(r), st.allIssues, (f) => { progress(f); paintHook?.(f); }, sig)
+    .then((cls) => {
+      if (sig.cancelled) return;
+      painting = null;
+      let m = paintOf.get(r);
+      if (!m) paintOf.set(r, (m = new Map()));
+      m.set(k, cls);
+      if (viewer.mode === 'layer' && shownRun() === r && st.mesh === mesh) showResinLayer();
+    })
+    .catch((e) => { painting = null; console.error(e); });
+  painting = { key: k, run: r, sig, done };
+  return false;
+}
+/**
+ * Waits for the painting under way (if any), its progress on the progress bar, so the results show once their
+ * issues are drawn. Cancel stops it (the view is then drawn unpainted, and paints when next shown).
+ */
+async function waitPaint(signal: AbortSignal) {
+  const p = painting;
+  if (!p) return;
+  const stop = () => { p.sig.cancelled = true; if (painting === p) painting = null; };
+  signal.addEventListener('abort', stop);
+  hideProgress(); // a fresh bar: the last step's ended full
+  showProgress('Drawing the issues on the part', 0);
+  paintHook = (f) => showProgress('Drawing the issues on the part', f);
+  try { await p.done; } finally { paintHook = null; signal.removeEventListener('abort', stop); }
+}
+/** The Issues view's legend: the painted classes, the cut face's colours while the part is cut, and auto-fix's. */
+function issuesLegend(cut: boolean) {
+  const L = LAYER_LEGEND.items, P = PAINT_LEGEND.items;
+  return {
+    title: 'Issues', kind: 'status' as const,
+    items: [
+      ...(cut ? [{ color: L[0].color, label: 'Cut face: cured, held from below' }] : []),
+      L[2], L[1], L[3], L[4],
+      { color: P[4].color, label: 'Gap fills in: the short gap under a face, which cures shut' },
+      ...(cut ? [{ color: L[5].color, label: 'Gap fills in, on the cut face' }] : []),
+      { color: ISSUE_COLORS.weak, label: 'Weak spot: a support tip or neck the peel may break, round its narrowest section' },
+      ...(fixShown() ? FIX_LAYER_LEGEND.items.slice(-2) : []),
+    ],
+  };
+}
+
+/**
+ * Issues: the part with its issues painted on it, cut away above the layer chosen with the cut face coloured by
+ * issue (the top layer: the whole part, uncut). Peel load: each layer coloured by its peel load.
+ */
+function showResinLayer() {
+  const r = shownRun();
+  showFixShapes();
+  if (!r || !st.mesh || !isLayerView()) { viewer.setPaint(null, null); viewer.setLayerOverlay(null); viewer.setMarkers([]); viewer.refresh(); return; }
+  const peel = viewer.mode === 'peel';
+  const g = r.grid, k = Math.max(0, Math.min(g.nLayers - 1, st.resinLayer)), cut = peel || k < g.nLayers - 1;
+  let paintNote = '';
+  if (peel) viewer.setPaint(null, null);
+  else if (!drawPaint(r, (f) => { if (viewer.mode === 'layer') renderLegend({ ...issuesLegend(cut), note: `Painting the issues on the part… ${Math.round(100 * f)}%` }); })) paintNote = 'Painting the issues on the part…';
+  if (cut) {
+    let fixPx: { add: Runs | null; cut: Runs | null } | null = null;
+    if (fixShown()) {
+      const fl = fixLayer(geomOf(st.fix!.r.fixes), g, k), base = baseSource(g)(k);
+      fixPx = { add: fl.add, cut: fl.cut ? runsOp(fl.cut, base, 'and') : null };
+    }
+    const img = layerImage(layerSource(r), r, k, peel ? 'peel' : 'issues', fixPx, st.allIssues);
+    viewer.setLayerOverlay({ rgba: img.rgba, w: img.w, h: img.h, origin: g.origin, size: img.size, z: g.z0 + (k + 1) * g.layerHeight });
+  } else { viewer.setLayerOverlay(null); viewer.setClipZ(null); }
+  // Peel load: the narrowest sections of the weak spots on this layer; Issues: the jumps on it (the other issues are
+  // drawn as their shapes)
+  const marks = peel
+    ? r.loads.weak.filter((w) => issueSpans(w, k)).map((w) => ({ at: w.neckAt, color: ISSUE_COLORS.weak }))
+    : issueList(r, st.allIssues).flatMap((i) => (i.kind !== 'bond' && !PAINTED.has(i.kind) && issueSpans(i, k) ? [{ at: i.at, color: ISSUE_COLORS[i.kind] }] : []));
+  viewer.setMarkers(marks, Math.max(0.4, Math.max(g.nx, g.ny) * g.pitch / 120));
+  viewer.refresh();
+  if (peel) { renderLegend(PEEL_LEGEND); return; }
+  const lg = issuesLegend(cut), note = [viewer.seeThrough ? SEE_NOTE : '', paintNote].filter(Boolean).join(' · ');
+  renderLegend(note ? { ...lg, note } : lg);
+}
+/** The fix shapes in the view while the fixed print is shown. */
+function showFixShapes() {
+  if (!fixShown() || st.mode !== 'resin') { viewer.setFixes(null, null); return; }
+  const g = geomOf(st.fix!.r.fixes);
+  viewer.setFixes(shapesTris(g.add, 16), shapesTris(g.cut, 24));
+}
+/** The part's own layers on plate grid g: the sliced file's own image (a few kept), or the mesh sliced again. */
+function baseSource(g: Grid): (k: number) => Runs {
+  const fs = st.resinFile;
+  if (fs) {
+    // the file's layers are decoded in its own mm: g moved back by the offset (the fixed print's grid can be larger)
+    const o = st.resinOff, gf: Grid = { ...g, origin: [g.origin[0] - o[0], g.origin[1] - o[1]], z0: g.z0 - o[2] };
+    const gk = `${gf.origin.join(',')}|${gf.nx}|${gf.ny}`;
+    return (k) => {
+      const key = `${gk}|${k}`;
+      let R = fs.cache.get(key);
+      if (!R) {
+        R = toGrid(decodeLayer(fs.src, k), fs.src.map, gf);
+        fs.cache.set(key, R);
+        if (fs.cache.size > 64) fs.cache.delete(fs.cache.keys().next().value!);
+      }
+      return R;
+    };
+  }
+  const { t, zr } = trisOf(st.mesh!);
+  return (k) => sliceOne(t, zr, g, k);
+}
+/** Where the Issues view gets a layer of run r: the part's own, with the fixes drawn in for the fixed print. */
+function layerSource(r: ResinRun): (k: number) => Runs {
+  const base = baseSource(r.grid);
+  return st.fix && r === st.fix.r.after ? fixedSource(base, geomOf(st.fix.r.fixes), r.grid) : base;
+}
+/** The sliced file's part and how far it now sits from where the file put it, when its own layers apply. */
+function slicedOnPlate() {
+  const sl = st.sliced;
+  if (!sl || st.mode !== 'resin') return null;
+  const L = layout(), on = st.objects.filter((o) => placement(o, L).plate === st.plateSel);
+  const o = on.find((q) => q.id === sl.objId);
+  if (!o || on.length !== 1 || !isIdentity(o.rot)) return null;
+  const [ox, oy] = plateOrigin(st.plateSel, L);
+  return { model: sl.model, off: [o.x - ox - sl.centre[0], o.y - oy - sl.centre[1], -sl.minZ] as [number, number, number] };
+}
+/** Forgets the auto-fix (the model or settings changed, or the user discarded it). */
+function dropFix() {
+  if (!st.fix) return;
+  st.fix = null; st.fixDirty = false;
+  if (st.resinTab === 'fixes') st.resinTab = 'summary';
+  viewer.setFixes(null, null);
+}
+/** Auto-fix's layers: the pool, on the mesh or the sliced file (its layers are in the file's mm: grids and fixes move by the offset). */
+function fixEnv(input: LayerInput): FixEnv {
+  const s = st.resin, reach = overhangReach(s), o = st.resinOff, file = 'file' in input;
+  const g2 = (g: Grid): Grid => (file ? { ...g, origin: [g.origin[0] - o[0], g.origin[1] - o[1]], z0: g.z0 - o[2] } : g);
+  const f2 = (f: ReturnType<typeof geomOf>) => (file ? moveGeom(f, -o[0], -o[1], -o[2]) : f);
+  return {
+    s, reach,
+    scan: (g, fix, gaps, prog, only) => scanWith(input, g2(g), reach / g.pitch, gaps, f2(fix), prog, resinAbort?.signal, only),
+    layers: (g, fix, ks) => layersWith(input, g2(g), ks, f2(fix), resinAbort?.signal),
+    columns: (g, fix, q) => {
+      if (file) { q = q.slice(); for (let i = 0; i < q.length; i += QSTRIDE) { q[i] -= o[0]; q[i + 1] -= o[1]; } }
+      return columnsWith(input, g2(g), q, f2(fix), resinAbort?.signal);
+    },
+  };
+}
+/** Runs auto-fix on the last resin run and shows the fixed print. */
+async function runAutoFix() {
+  const run = st.resinRun, facts = st.resinFacts;
+  if (!run || !facts || st.busy || st.fix || !st.mesh) return;
+  const sl = slicedOnPlate();
+  const input: LayerInput = st.resinFile && sl ? { file: sl.model.file } : { mesh: st.mesh };
+  setBusy(true);
+  showProgress('Auto-fix', 0);
+  resinAbort = new AbortController();
+  try {
+    const r = await autoFix(fixEnv(input), run.grid, run, facts, (t, f) => showProgress(`Auto-fix · ${t}`, f));
+    if (run !== st.resinRun) return;
+    st.fix = { r, input, g0: run.grid }; st.fixShow = 'after'; st.fixDirty = false; st.resinTab = 'fixes'; st.fixView = newFixView();
+    // the fixed print, with what is left painted on it
+    viewer.mode = 'layer'; st.resinLayer = r.after.grid.nLayers - 1;
+    showResinLayer();
+    await waitPaint(resinAbort.signal);
+  } catch (e) {
+    if ((e as Error).name !== 'AbortError') alert(`Auto-fix failed: ${(e as Error).message}`);
+  } finally {
+    resinAbort = null;
+    setBusy(false);
+    renderViewControls(); renderMetrics(); renderTabs();
+  }
+}
+/** Checks the print again with only the fixes switched on. */
+async function recheckFixes() {
+  const fx = st.fix;
+  if (!fx || st.busy) return;
+  setBusy(true);
+  showProgress('Checking the fixed print', 0);
+  resinAbort = new AbortController();
+  try {
+    const r = await recheck(fixEnv(fx.input), fx.g0, fx.r, (f) => showProgress('Checking the fixed print', f));
+    if (st.fix !== fx) return;
+    fx.r = r; st.fixDirty = false; st.fixShow = 'after';
+    showResinLayer();
+  } catch (e) {
+    if ((e as Error).name !== 'AbortError') alert(`Check failed: ${(e as Error).message}`);
+  } finally {
+    resinAbort = null;
+    setBusy(false);
+    renderViewControls(); renderMetrics(); renderTabs();
+  }
+}
+// ------------------------------------------------------------------ Export
+
+/** The Export box: shown, the file type, and the changes switched off (all are on unless unticked). */
+let expOpen = false;
+let expFmt: 'stl' | '3mf' = 'stl';
+const expOff = new Set<string>();
+interface ExpItem { key: string; label: string; hint?: string; off?: string }
+type FixWhat = 'support' | 'raft' | 'holes' | 'fill';
+const fixGroup = (w: string): FixWhat => (w === 'support' ? 'support' : w === 'raft' ? 'raft' : w === 'fill' ? 'fill' : 'holes');
+
+/** What the plate shown has that the loaded file did not, each a change that can be left out of the export. */
+function exportItems(): ExpItem[] {
+  const L = layout(), on = st.objects.filter((o) => placement(o, L).plate === st.plateSel), sliced = !!(slicedOnPlate() && st.fix && 'file' in st.fix.input);
+  const items: ExpItem[] = [];
+  if (on.length > 1) for (const o of on) items.push({ key: `part:${o.id}`, label: esc(o.name) });
+  if (!sliced && on.some((o) => !isIdentity(o.rot))) items.push({ key: 'turn', label: on.length > 1 ? 'Parts turned from the file' : 'Turned from the file', hint: 'Untick to save as the file had it, sitting on the plate where it is now.' });
+  const lift = st.mode === 'resin' && !sliced ? Math.max(0, ...on.map((o) => o.lift ?? 0)) : 0;
+  if (lift > 0) items.push({ key: 'lift', label: `Raised ${+lift.toFixed(2)} mm off the plate` });
+  const fx = st.fix;
+  if (fx) {
+    // the fixes were made for the part as turned and raised: without those they would be in the wrong place
+    const moved = items.some((x) => (x.key === 'turn' || x.key === 'lift') && expOff.has(x.key));
+    const n = { support: 0, raft: 0, holes: 0, fill: 0 }, offInTab = fx.r.fixes.filter((f) => !f.on).length;
+    for (const f of fx.r.fixes) if (f.on) n[fixGroup(f.what)]++;
+    const why = moved ? 'made for the part as turned and raised' : undefined;
+    if (n.support) items.push({ key: 'support', label: `Supports from Auto-fix (${n.support.toLocaleString()})`, off: why });
+    if (n.raft) items.push({ key: 'raft', label: 'Raft from Auto-fix', off: why });
+    if (n.holes) items.push({ key: 'holes', label: `Vent and drain holes (${n.holes})`, off: why });
+    if (n.fill) items.push({ key: 'fill', label: `Suction cups filled in (${n.fill})`, off: why });
+    if (offInTab) items.push({ key: '', label: '', hint: `${offInTab} fix${offInTab === 1 ? ' is' : 'es are'} switched off in the Fixes tab and stay out.` });
+  }
+  return items;
+}
+const expOn = (it: ExpItem) => !it.off && !expOff.has(it.key);
+
+function exportHtml() {
+  const items = exportItems(), sliced = slicedOnPlate() && st.fix && 'file' in st.fix.input ? st.sliced!.model.file : null;
+  const rows = items.map((it) => it.key
+    ? `<label class="exp-row${it.off ? ' muted' : ''}" ${it.hint ? `title="${it.hint}"` : ''}><input type="checkbox" data-exp="${it.key}" ${expOn(it) ? 'checked' : ''} ${it.off ? 'disabled' : ''}> ${it.label}${it.off ? ` <span class="muted">(${it.off})</span>` : ''}</label>`
+    : `<div class="note">${it.hint}</div>`).join('');
+  return `<div class="orient">
+    <div class="orient-title"><b>Export</b> <span class="muted">${st.plates > 1 ? `plate ${st.plateSel + 1}, ` : ''}as it is now</span></div>
+    ${items.some((it) => it.key) ? `<div class="note">Everything below goes in; untick what to leave out.</div>${rows}` : `<div class="note">Nothing changed from the file: the part${st.objects.length > 1 ? 's' : ''} as loaded, placed on the plate.</div>${rows}`}
+    ${sliced ? `<div class="note">Saved as .${sliced.codec === 'goo' ? 'goo' : 'sl1'}, the sliced file's own format, with the fixes drawn into its layers.</div>`
+      : `<div class="orient-row tight"><label class="exp-row"><input type="radio" name="exp-fmt" value="stl" ${expFmt === 'stl' ? 'checked' : ''}> STL</label><label class="exp-row"><input type="radio" name="exp-fmt" value="3mf" ${expFmt === '3mf' ? 'checked' : ''}> 3MF</label></div>
+    <div class="note">${expFmt === 'stl' ? `One STL with every part${st.fix ? ' and support' : ''} in it.` : `A 3MF with each part${st.fix ? ", and each part's supports," : ''} as its own object, where it sits on the plate.`}</div>`}
+    <div class="file-row"><button id="exp-save" class="primary">Save…</button><button id="exp-close" class="link">Close</button></div>
+  </div>`;
+}
+function wireExport(host: HTMLElement) {
+  host.querySelectorAll<HTMLInputElement>('input[data-exp]').forEach((cb) => {
+    cb.onchange = () => { if (cb.checked) expOff.delete(cb.dataset.exp!); else expOff.add(cb.dataset.exp!); renderSidebar(); };
+  });
+  host.querySelectorAll<HTMLInputElement>('input[name="exp-fmt"]').forEach((r) => { r.onchange = () => { expFmt = r.value as 'stl' | '3mf'; renderSidebar(); }; });
+  const sv = host.querySelector<HTMLButtonElement>('#exp-save');
+  if (sv) sv.onclick = () => void exportPlate();
+  const cl = host.querySelector<HTMLButtonElement>('#exp-close');
+  if (cl) cl.onclick = () => { expOpen = false; renderSidebar(); };
+}
+/** Opens the Export box and brings it into view. */
+function openExport() {
+  expOpen = true;
+  renderSidebar();
+  document.getElementById('exp-save')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+/** Saves the plate shown, with the changes that are ticked: STL or 3MF, or a sliced file in its own format. */
+async function exportPlate() {
+  if (st.busy || !st.objects.length) return;
+  const items = exportItems(), isOn = (k: string) => { const it = items.find((x) => x.key === k); return !it || expOn(it); };
+  const L = layout(), [ox, oy] = plateOrigin(st.plateSel, L), fx = st.fix;
+  const on = st.objects.filter((o) => placement(o, L).plate === st.plateSel);
+  const fixes = fx ? fx.r.fixes.filter((f) => f.on && isOn(fixGroup(f.what))) : [];
+  const name = (st.modelName || 'part').replace(/\.[^.]+$/, '') || 'part', tag = fixes.length ? 'fixed' : 'warpsim';
+  setBusy(true);
+  showProgress('Saving', null, false);
+  try {
+    await nextFrame();
+    let out: { blob: Blob; name: string; note?: string };
+    const sl = slicedOnPlate();
+    if (sl && fx && 'file' in fx.input) {
+      const o = st.resinOff;
+      out = await saveFixed(fx.input, moveGeom(geomOf(fixes), -o[0], -o[1], -o[2]), st.modelName || 'part', (f) => showProgress('Saving', f, false));
+    } else {
+      const parts = on.filter((o) => isOn(`part:${o.id}`)).map((o) => {
+        const m = isOn('turn') ? o.mesh : toObject(o.base, o.id, o.name).mesh;
+        return { o, name: o.name, tris: meshSoup(m, o.x - ox, o.y - oy, st.mode === 'resin' && isOn('lift') ? (o.lift ?? 0) : 0), add: [] as Shape[] };
+      });
+      // each added fix goes with the part it was made for: the one nearest the issue it answers
+      const cut: Shape[] = [];
+      for (const f of fixes) {
+        if (f.op === 'cut') { cut.push(...f.shapes); continue; }
+        const [x, y] = f.for.at, d = (o: SceneObject) => Math.hypot(Math.max(0, Math.abs(x - (o.x - ox)) - o.half[0]), Math.max(0, Math.abs(y - (o.y - oy)) - o.half[1]));
+        const own = on.reduce((b, o) => (d(o) < d(b) ? o : b), on[0]);
+        parts.find((p) => p.o === own)?.add.push(...f.shapes);
+      }
+      if (!parts.length) { alert('Nothing to save: every part is unticked.'); return; }
+      const r = fixes.length ? await fixedPieces(parts, cut) : { pieces: parts.map((p): Piece => ({ name: p.name, tris: p.tris })) };
+      const bytes = expFmt === '3mf' ? threeMfBytes(r.pieces) : piecesStl(r.pieces);
+      out = { blob: new Blob([bytes as BlobPart], { type: expFmt === '3mf' ? 'model/3mf' : 'model/stl' }), name: `${name}-${tag}.${expFmt}`, note: r.note };
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(out.blob);
+    a.download = out.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    if (out.note) alert(out.note);
+  } catch (e) {
+    alert(`Could not save: ${(e as Error).message}`);
+  } finally { setBusy(false); }
+}
+/** Jumps the Issues view to height z. */
+function goToZ(z: number) {
+  const r = shownRun();
+  if (!r) return;
+  st.resinLayer = Math.max(0, Math.min(r.grid.nLayers - 1, Math.round((z - r.grid.z0) / r.grid.layerHeight - 0.5)));
+  if (!isLayerView()) viewer.mode = 'layer';
+  showResinLayer(); renderViewControls();
+}
+let layerFrame = 0;
+/** showResinLayer at most once a frame, for the slider. */
+function showResinLayerSoon() {
+  if (layerFrame) return;
+  layerFrame = requestAnimationFrame(() => { layerFrame = 0; showResinLayer(); });
 }
 
 function activeParams(): ParamSpec[] {
@@ -526,7 +1055,28 @@ async function runOptimize() {
     if ((e as Error).message !== 'Cancelled') alert(`Optimisation failed: ${(e as Error).message}`);
   } finally { poolStop(); setBusy(false); }
 }
+/** Switches between FDM and resin: the sidebar, results and views change; the loaded parts stay. */
+function setMode(m: State['mode']) {
+  if (st.busy || m === st.mode) return;
+  if (cleanOn) setClean(false);
+  st.mode = m;
+  try { localStorage.setItem(MODE_KEY, m); } catch { /* private mode */ }
+  showMode();
+  updateBed();
+  sceneChanged();
+}
+function showMode() {
+  for (const id of ['fdm', 'resin'] as const) {
+    const b = $(`mode-${id}`);
+    b.classList.toggle('active', st.mode === id);
+    b.setAttribute('aria-pressed', String(st.mode === id));
+  }
+}
+$('mode-fdm').onclick = () => setMode('fdm');
+$('mode-resin').onclick = () => setMode('resin');
+showMode();
 $('btn-sim').onclick = simulate;
+$('btn-fix').onclick = () => void runAutoFix();
 $('btn-sens').onclick = runSensitivity;
 $('btn-opt').onclick = runOptimize;
 runButtonsReady = true;
@@ -534,7 +1084,7 @@ runButtonsReady = true;
 // source, then reload. (The copy of the slicer's presets stays cached; it is data, not a setting.)
 $('btn-reset').onclick = () => {
   if (!confirm('Reset WarpSim? This removes the loaded model and results and puts every setting back to its default.')) return;
-  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); localStorage.removeItem(LAYOUT_KEY); localStorage.removeItem(OVERLAY_KEY); } catch { /* private mode */ }
+  try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); localStorage.removeItem(LAYOUT_KEY); localStorage.removeItem(MODE_KEY); localStorage.removeItem(OVERLAY_KEY); localStorage.removeItem(SEE_KEY); } catch { /* private mode */ }
   location.reload();
 };
 setBusy(false);
@@ -543,17 +1093,76 @@ setBusy(false);
 
 async function loadFile(file: File) {
   if (st.busy) return;
+  if (isSlicedName(file.name)) { void loadSlicedFile(file); return; }
+  const why = unreadableReason(file.name);
+  if (why) { alert(`Could not open ${file.name}: ${why}`); return; }
   showProgress(`Loading ${file.name}`, null, false);
   viewer.setBusy(true);
   try {
     await nextFrame();
     const lm = await loadModelFile(file);
+    forgetSliced();
     st.notes = [...lm.notes];
     if (lm.bambuConfig) applyBambuConfig(lm.bambuConfig, false);
     setScene(lm);
   } catch (e) {
     alert(`Could not load ${file.name}: ${(e as Error).message}`);
   } finally { viewer.setBusy(false); if (!st.busy) hideProgress(); }
+}
+/**
+ * Opens a sliced resin file: reads its header and every layer once on the worker pool, rebuilds the print as a
+ * mesh to show (and for curl), and takes the printer and exposure settings from the file. Switches to resin mode.
+ */
+async function loadSlicedFile(file: File) {
+  if (st.busy) return;
+  const label = `Reading ${file.name}`;
+  showProgress(label, null, false);
+  viewer.setBusy(true);
+  st.busy = true;
+  try {
+    // let the progress show (but go on in a background tab, where frames do not come)
+    await Promise.race([nextFrame(), new Promise((r) => setTimeout(r, 100))]);
+    const f = parseSliced(await file.arrayBuffer(), file.name);
+    const model = await openSliced(f, (x) => showProgress(label, x, false));
+    if (st.mode !== 'resin') { st.mode = 'resin'; try { localStorage.setItem(MODE_KEY, 'resin'); } catch { /* private mode */ } showMode(); }
+    applySlicedSettings(f);
+    // the preview mesh's centre and bottom in the file's coordinates: toObject moves the part from there
+    const p = model.mesh.positions, mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], p[i + c]); mx[c] = Math.max(mx[c], p[i + c]); }
+    st.sliced = { model, objId: nextObjectId, centre: [(mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2], minZ: mn[2] };
+    const cell = Math.max(model.cell[0], model.cell[1]);
+    st.notes = [
+      `${esc(f.format)}${f.software ? ` from ${esc(f.software)}` : ''}${f.printer ? ` for ${esc(f.printer)}` : ''}: ${f.nLayers.toLocaleString()} layers of ${f.layerHeight} mm on ${(f.px * 1000).toFixed(1)} × ${(f.py * 1000).toFixed(1)} µm pixels${f.resinProfile ? `, resin profile "${esc(f.resinProfile)}"` : ''}. Each layer is checked from the file's own image; the part shown is rebuilt from the layers at ${cell.toFixed(2)} mm.`,
+      ...f.notes.map(esc),
+      'The file does not say how strong the light is or which resin is in the vat: check Resin and Light at the vat.',
+    ];
+    st.busy = false;
+    setScene({ name: file.name, parts: [{ name: file.name, mesh: model.mesh }], plates: 1 });
+  } catch (e) {
+    alert(`Could not open ${file.name}: ${(e as Error).message}`);
+  } finally { st.busy = false; viewer.setBusy(false); hideProgress(); }
+}
+/** Another model replaces a sliced file: its notes and its per-layer exposures go with it (its printer stays). */
+function forgetSliced() {
+  if (!st.sliced) return;
+  st.sliced = null;
+  st.notes = [];
+  st.resin.layerExposures = null;
+}
+/** The printer and settings the sliced file was made with. */
+function applySlicedSettings(f: SlicedFile) {
+  const s = st.resin;
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const W = f.nx * f.px, n = norm(f.printer);
+  const known = n ? RESIN_PRINTERS.find((p) => (norm(p.name).includes(n) || n.includes(norm(p.name))) && Math.abs(p.build[0] - W) < 2) : undefined;
+  s.printer = known ?? {
+    id: 'file', name: `${f.printer || 'Printer'} (from the file)`, build: f.build, pixelUm: [f.px * 1000, f.py * 1000],
+    release: f.settings.release ?? s.release, liftDistance: f.settings.liftDistance ?? s.liftDistance, liftSpeed: f.settings.liftSpeed ?? s.liftSpeed,
+    source: 'Screen size and pixels from the sliced file. The file does not say how the vat lets go of a layer, so check Release',
+  };
+  s.release = s.printer.release;
+  Object.assign(s, f.settings);
+  s.layerExposures = f.exposures;
 }
 /** A sample part: most are built on the spot, a real model (3DBenchy) is fetched first. */
 function loadSample(smp: (typeof SAMPLES)[number]) {
@@ -569,6 +1178,7 @@ function loadSample(smp: (typeof SAMPLES)[number]) {
 let nextObjectId = 1;
 /** One part, centred on the first plate (samples). */
 function setMesh(m: MeshData, name: string) {
+  forgetSliced();
   setScene({ name, parts: [{ name, mesh: m }], plates: 1 });
 }
 /** Replaces everything on the plates with a loaded file's parts. */
@@ -598,16 +1208,56 @@ function setScene(lm: Pick<LoadedModel, 'name' | 'parts' | 'plates' | 'layoutBed
   sceneChanged(true);
 }
 /** After parts moved or another plate was selected: rebuild what gets simulated; old results no longer apply. */
+let curlWorker: Worker | null = null;
+/** Stops a curl run and forgets its result. */
+function stopCurl() {
+  curlWorker?.terminate();
+  curlWorker = null;
+  st.resinCurl = null; st.resinCurlF = null;
+}
+/** Works out curl in its own worker after the layer checks; the card and views fill in when it is done. */
+function startCurl(mesh: MeshData, s: ResinSettings) {
+  stopCurl();
+  const w = new Worker(new URL('./resin/curlworker.ts', import.meta.url), { type: 'module' });
+  curlWorker = w;
+  st.resinCurlF = 0;
+  let shown = 0;
+  const done = () => { if (curlWorker === w) { w.terminate(); curlWorker = null; st.resinCurlF = null; } renderMetrics(); renderViewControls(); };
+  w.onmessage = (ev: MessageEvent<CurlReply>) => {
+    if (curlWorker !== w || mesh !== st.mesh) return;
+    const m = ev.data;
+    if (m.type === 'progress') { st.resinCurlF = m.f; if (m.f - shown >= 0.05) { shown = m.f; renderMetrics(); } return; }
+    if (m.type === 'done' && m.result) {
+      st.resinCurl = { result: m.result, sim: curlSimResult(m.result) };
+      viewer.setResult(st.resinCurl.sim, mesh);
+      showResinLayer();
+    } else if (m.type === 'error') console.warn('Curl failed:', m.message);
+    done();
+  };
+  w.onerror = (e) => { console.warn('Curl failed:', e.message); done(); };
+  const positions = mesh.positions.slice(), indices = mesh.indices.slice();
+  w.postMessage({ positions, indices, settings: s } satisfies CurlRequest, [positions.buffer, indices.buffer]);
+}
+
 function sceneChanged(reframe = false) {
+  stopCurl();
   if (!st.objects.some((o) => o.id === st.selId)) { st.selId = null; selectOnPlate(); }
   viewer.select(st.selId);
-  st.mesh = plateMesh(st.objects, st.plateSel, layout());
+  st.mesh = plateMesh(st.objects, st.plateSel, layout(), st.mode === 'resin');
+  // the resin workers keep the last mesh's triangles: a new mesh starts them afresh
+  releaseResinWorkers();
   st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
+  st.resinRun = null; st.resinFile = null; st.resinFacts = null;
+  dropFix();
+  viewer.setLayerOverlay(null);
+  viewer.setPaint(null, null);
+  if (painting) { painting.sig.cancelled = true; painting = null; }
+  viewer.setMarkers([]);
   updateRunButtons();
   renderOptBanner();
   viewer.mode = 'model';
   viewer.setResult(null);
-  viewer.setObjects(st.objects);
+  viewer.setObjects(st.objects, st.mode === 'resin');
   if (reframe) viewer.frameSelected();
   renderSidebar();
   renderViewControls();
@@ -635,9 +1285,17 @@ function setFaceMode(on: boolean) {
   if (on && viewer.mode !== 'model') { viewer.mode = 'model'; viewer.refresh(); renderViewControls(); }
   renderSidebar();
 }
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && st.faceMode) setFaceMode(false); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && st.faceMode) setFaceMode(false);
+  else if (e.key === 'Escape' && cleanOn) setClean(false);
+  else if (e.key === 'Escape' && rotateOn) setRotate(false);
+  // R toggles the rotate rings, as in slicers (not while typing)
+  const typing = e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+  if ((e.key === 'r' || e.key === 'R') && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && selectedPart()) setRotate(!rotateOn);
+});
 /** Turns a part by R (about the bed axes, from how it stands now); it drops onto the bed and stays on its plate. Old results no longer apply. */
 function turnPart(o: SceneObject, R: Mat3, msg = '') {
+  if (st.sliced?.objId === o.id) return;
   orientObject(o, mul3(R, o.rot), layout());
   st.orientMsg = msg;
   sceneChanged();
@@ -653,9 +1311,63 @@ function describeOrient(r: OrientResult, turned: boolean) {
   const how = `rests on ${mm2(b.contact)} mm², ${b.overhang < 1 ? 'next to no overhang to support' : `${mm2(b.overhang)} mm² of overhang to support`}, ${b.height.toFixed(1)} mm tall`;
   return `${turned ? 'Auto-oriented' : 'Already in the best orientation found'}: ${how}.${b.stable ? '' : ' No steady way to stand it was found.'}`;
 }
+const deg = (x: number) => `${Math.round(x)}°`;
+function describeResinOrient(r: ResinOrientResult, turned: boolean, lift: number, marked = false) {
+  const b = r.best, c = r.current, bits: string[] = [];
+  bits.push(b.flatDown < 1 ? 'no face lies flat against the film' : `${mm2(b.flatDown)} mm² still lies flat against the film`);
+  bits.push(b.support < 1 ? 'no face flatter than the resin builds on its own' : `${mm2(b.support)} mm² of downward face to support`);
+  if (b.peak !== undefined) bits.push(`largest layer ${mm2(b.peak)} mm²${turned && c.peak !== undefined ? ` (was ${mm2(c.peak)})` : ''}`);
+  if (b.cup) bits.push(`a ${mm2(b.cup)} mm² suction cup no turn avoids (Auto-fix vents it)`);
+  if (marked) bits.push(b.clean < 1 ? 'the side you marked faces away from the plate' : `${mm2(b.clean)} mm² of the side you marked still faces the plate`);
+  else if (b.detail >= 1 && b.detail < c.detail) bits.push(`less fine detail facing the plate (${mm2(b.detail)} mm², was ${mm2(c.detail)})`);
+  const raised = lift > 0 ? ` Raised ${lift} mm off the plate: press Simulate, then Auto-fix to add the supports.` : '';
+  return `${turned ? `Turned ${deg(b.tilt)} for resin` : 'Already in the best resin orientation found'}: ${bits.join(', ')}; ${b.height.toFixed(1)} mm tall.${raised}`;
+}
+/** Resin auto-orient: candidates and their mesh scores, then the best few sliced and checked, over the worker pool. */
+async function resinOrientParts(objs: SceneObject[]) {
+  setFaceMode(false);
+  st.busy = true;
+  showProgress('Auto-orienting for resin', 0, false);
+  const lift = liftDefault, build = st.resin.printer.build;
+  try {
+    let turnedN = 0, last: { r: ResinOrientResult; turned: boolean } | null = null;
+    for (let n = 0; n < objs.length; n++) {
+      const o = objs[n], mesh = o.mesh, prog = (f: number) => showProgress('Auto-orienting for resin', (n + f) / objs.length, false);
+      const c = await poolCall({ type: 'resin-orient', mesh, step: 'candidates' });
+      if (c.type !== 'resin-orient') continue;
+      const downs = c.downs!, per = Math.ceil(downs.length / POOL_SIZE);
+      prog(0.15);
+      const parts = await Promise.all(Array.from({ length: Math.ceil(downs.length / per) }, (_, q) =>
+        poolCall({ type: 'resin-orient', mesh, step: 'mesh', downs: downs.slice(q * per, (q + 1) * per), plate: [build[0], build[1]], clean: o.clean })));
+      const ms: MeshScore[] = parts.flatMap((p) => (p.type === 'resin-orient' ? p.mesh! : []));
+      prog(0.4);
+      const scale = { ...c.scale!, build, lift };
+      const list = shortlist(scale, ms);
+      let done = 0;
+      const sl = await Promise.all(list.map((i) => poolCall({ type: 'resin-orient', mesh, step: 'slice', downs: [ms[i].down] })
+        .then((m) => { prog(0.4 + (0.6 * ++done) / list.length); return m; })));
+      const sliced = new Map<number, SliceScore>();
+      list.forEach((i, q) => { const m = sl[q]; if (m.type === 'resin-orient') sliced.set(i, m.slice![0]); });
+      const r = pickResinOrient(scale, ms, sliced, 0);
+      const turned = !isIdentity(r.rot);
+      if (turned) { orientObject(o, mul3(r.rot, o.rot), layout()); turnedN++; }
+      o.lift = lift;
+      last = { r, turned };
+    }
+    st.orientMsg = objs.length === 1 && last ? describeResinOrient(last.r, last.turned, lift, !!objs[0].clean?.length) : `Auto-oriented the plate for resin: ${turnedN} of ${objs.length} parts turned, all raised ${lift} mm. Press Simulate, then Auto-fix to add the supports.`;
+  } catch (e) {
+    if ((e as Error).message !== 'Cancelled') alert(`Auto-orient failed: ${(e as Error).message}`);
+  } finally {
+    poolStop();
+    st.busy = false;
+    sceneChanged();
+  }
+}
 /** Auto-orient, in the worker (a big mesh takes a second or so). */
 async function autoOrientParts(objs: SceneObject[]) {
+  objs = objs.filter((o) => o.id !== st.sliced?.objId);
   if (st.busy || !objs.length) return;
+  if (st.mode === 'resin') return resinOrientParts(objs);
   setFaceMode(false);
   st.busy = true;
   showProgress('Auto-orienting', objs.length > 1 ? 0 : null, false);
@@ -678,46 +1390,80 @@ async function autoOrientParts(objs: SceneObject[]) {
     sceneChanged();
   }
 }
-let freeAngle = 45;
+/** the rotate rings are shown round the selected part */
+let rotateOn = false;
+/** resin: a click on a part marks the side to keep clean */
+let cleanOn = false;
+function setClean(on: boolean) {
+  cleanOn = on;
+  if (on && st.faceMode) setFaceMode(false);
+  if (on && viewer.mode !== 'model') { viewer.mode = 'model'; viewer.refresh(); renderViewControls(); }
+  viewer.setCleanMode(on);
+  renderSidebar();
+}
+/** Area of a part's triangles, mm². */
+function trisArea(o: SceneObject, tris: number[]) {
+  const P = o.mesh.positions, I = o.mesh.indices;
+  let a = 0;
+  for (const t of tris) {
+    const i = 3 * I[3 * t], j = 3 * I[3 * t + 1], k = 3 * I[3 * t + 2];
+    const u = [P[j] - P[i], P[j + 1] - P[i + 1], P[j + 2] - P[i + 2]], v = [P[k] - P[i], P[k + 1] - P[i + 1], P[k + 2] - P[i + 2]];
+    a += Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2;
+  }
+  return a;
+}
+function setRotate(on: boolean) {
+  rotateOn = on;
+  if (on && st.faceMode) setFaceMode(false);
+  if (on && viewer.mode !== 'model') { viewer.mode = 'model'; viewer.refresh(); renderViewControls(); }
+  viewer.setRotateMode(on);
+  renderSidebar();
+}
+/** resin mode: how far auto-orient raises parts off the plate, mm */
+let liftDefault = DEFAULT_LIFT;
 function orientHtml() {
   const o = selectedPart();
   if (!o) return '';
+  if (st.sliced?.objId === o.id) return '<div class="orient"><div class="orient-title"><b>Orient</b> <span class="muted">as sliced</span></div><div class="note">A sliced file is checked layer by layer exactly as it will print, so it cannot be turned here: turn it in your slicer and slice again, or open the supported model instead.</div></div>';
   const turned = !isIdentity(o.rot);
   const L = layout();
   const onPlate = st.objects.filter((q) => placement(q, L).plate === st.plateSel);
-  const axis = (a: string) => `<span class="orient-grp"><span class="orient-axis">${a.toUpperCase()}</span><button class="sm" data-turn="${a},-90" title="Turn −90° about ${a.toUpperCase()}">−90°</button><button class="sm" data-turn="${a},90" title="Turn +90° about ${a.toUpperCase()}">+90°</button></span>`;
   return `<div class="orient">
     <div class="orient-title"><b>Orient</b> <span class="muted">${st.objects.length > 1 ? esc(o.name) : ''}${turned ? '' : `${st.objects.length > 1 ? ' · ' : ''}as in the file`}</span></div>
-    <div class="orient-row">${axis('x')}${axis('y')}${axis('z')}</div>
-    <div class="orient-row tight"><span class="muted">Turn</span><input id="or-angle" type="number" step="any" value="${freeAngle}" style="width:64px"><span class="muted">° about</span>${['x', 'y', 'z'].map((a) => `<button class="sm" data-free="${a}">${a.toUpperCase()}</button>`).join('')}</div>
     <div class="file-row">
+      <button id="or-rotate" class="${rotateOn ? 'active' : ''}" title="Show rings round the part: drag one to turn the part about X (red), Y (green) or Z (blue). Shift snaps to 15°. Key R">Rotate</button>
       <button id="or-face" class="${st.faceMode ? 'active' : ''}" title="Click a face of the part in the view to put it down on the bed">${st.faceMode ? 'Click a face…' : 'Lay on face'}</button>
-      <button id="or-auto" title="Pick the orientation that prints best: a large flat bottom, little overhang to support, low and steady">Auto-orient</button>
+      <button id="or-auto" title="${st.mode === 'resin' ? `Turn the part for resin printing, raised ${liftDefault} mm off the plate on supports: no large face flat against the film, few faces and points to support, small layers that grow gradually, no suction cups or traps. Not for a model that already has its supports.` : 'Pick the orientation that prints best: a large flat bottom, little overhang to support, low and steady'}">Auto-orient</button>
       ${onPlate.length > 1 ? '<button id="or-auto-all" title="Auto-orient every part on this plate">Whole plate</button>' : ''}
       <button id="or-reset" class="link" ${turned ? '' : 'disabled'} title="Back to the file's orientation">Reset</button>
     </div>
+    ${rotateOn ? '<div class="note">Drag a ring to turn the part about X (red), Y (green) or Z (blue), in 1° steps; hold Shift for 15°. R or Esc hides the rings.</div>' : ''}
+    ${st.mode === 'resin' ? `<div class="orient-row tight"><span class="muted">Raise off the plate</span><input id="or-lift" type="number" min="0" max="50" step="0.5" value="${o.lift ?? 0}" style="width:64px"><span class="muted">mm</span></div>
+    <div class="orient-row tight"><button id="or-clean" class="${cleanOn ? 'active' : ''}" title="Click the part where it must stay free of support marks (a face, a detailed side); click a marked side to unmark it. Auto-orient turns it away from the plate.">${cleanOn ? 'Click the side…' : 'Keep clean'}</button>${o.clean?.length ? `<span class="muted">${mm2(trisArea(o, o.clean))} mm² marked</span><button id="or-clean-clear" class="link">Clear</button>` : '<span class="muted">nothing marked</span>'}</div>
+    ${cleanOn ? '<div class="note">Click the part where it must stay free of support marks: a face, or a side of a detailed area (marked in teal). Click a marked side to unmark it. Esc when done. Auto-orient keeps it away from the plate, so the supports go elsewhere; fine detail is kept away on its own.</div>' : ''}
+    <div class="note">Resin parts usually print raised on supports, ${DEFAULT_LIFT} mm or so: the first layers are over-exposed to grip the plate, so they spread and are hard to get off. 0 puts the part on the plate.${(o.lift ?? 0) > 0 ? ' A raised part needs supports: after Simulate, Auto-fix adds them.' : ''}</div>` : ''}
     ${st.faceMode ? '<div class="note">Click a flat face of a part in the view to put it face down on the bed. Esc cancels.</div>' : ''}
     ${st.orientMsg ? `<div class="note">${st.orientMsg}</div>` : ''}
   </div>`;
 }
 function wireOrient(host: HTMLElement) {
   const o = selectedPart();
-  if (!o) return;
-  host.querySelectorAll<HTMLButtonElement>('[data-turn]').forEach((b) => {
-    b.onclick = () => { if (st.busy) return; const [a, d] = b.dataset.turn!.split(','); turnPart(o, axisRotation(a as 'x', +d)); };
-  });
-  const ang = host.querySelector<HTMLInputElement>('#or-angle')!;
-  ang.onchange = () => { const v = parseFloat(ang.value); if (Number.isFinite(v)) freeAngle = v; else ang.value = String(freeAngle); };
-  host.querySelectorAll<HTMLButtonElement>('[data-free]').forEach((b) => {
-    b.onclick = () => {
-      if (st.busy) return;
-      const v = parseFloat(ang.value);
-      if (!Number.isFinite(v) || v === 0) return;
-      freeAngle = v;
-      turnPart(o, axisRotation(b.dataset.free as 'x', v));
-    };
-  });
+  if (!o || st.sliced?.objId === o.id) return;
   host.querySelector<HTMLButtonElement>('#or-face')!.onclick = () => { if (!st.busy) setFaceMode(!st.faceMode); };
+  host.querySelector<HTMLButtonElement>('#or-rotate')!.onclick = () => setRotate(!rotateOn);
+  const cb = host.querySelector<HTMLButtonElement>('#or-clean');
+  if (cb) cb.onclick = () => { if (!st.busy) setClean(!cleanOn); };
+  const cc = host.querySelector<HTMLButtonElement>('#or-clean-clear');
+  if (cc) cc.onclick = () => { if (st.busy) return; o.clean = []; st.orientMsg = ''; viewer.setObjects(st.objects, true); renderSidebar(); };
+  const lift = host.querySelector<HTMLInputElement>('#or-lift');
+  if (lift) lift.onchange = () => {
+    const v = parseFloat(lift.value);
+    if (st.busy || !Number.isFinite(v) || v < 0 || v > 50) { lift.value = String(o.lift ?? 0); return; }
+    o.lift = v;
+    if (v > 0) liftDefault = v;
+    st.orientMsg = '';
+    sceneChanged();
+  };
   host.querySelector<HTMLButtonElement>('#or-auto')!.onclick = () => autoOrientParts([o]);
   const all = host.querySelector<HTMLButtonElement>('#or-auto-all');
   if (all) all.onclick = () => { const L = layout(); autoOrientParts(st.objects.filter((q) => placement(q, L).plate === st.plateSel)); };
@@ -1052,17 +1798,21 @@ function renderSidebar() {
     { label: 'Sample part', kind: 'select', options: [{ value: '', label: 'Choose…' }, ...SAMPLES.map((x) => ({ value: x.id, label: x.label }))], get: () => '', set: (v: string) => { const smp = SAMPLES.find((x) => x.id === v); if (smp) loadSample(smp); } },
   ], true, `
     <div class="file-row">
-      <button id="btn-open">Open model…</button>
-      <button id="btn-import">Import Bambu settings…</button>
-      <input id="file-model" type="file" accept=".stl,.3mf,.obj,.ply" hidden>
+      <button id="btn-open">${st.mode === 'resin' ? 'Open model or slice…' : 'Open model…'}</button>
+      <button id="btn-export" ${st.objects.length ? '' : 'disabled'} title="Save the plate as it is now: turned, raised, with Auto-fix's supports and holes. Each change can be left out.">Export…</button>
+      <button id="btn-import"${st.mode === 'resin' ? ' hidden' : ''}>Import Bambu settings…</button>
+      <input id="file-model" type="file" accept="${st.mode === 'resin' ? '.stl,.3mf,.obj,.ply,.goo,.sl1,.sl1s' : '.stl,.3mf,.obj,.ply'}" hidden>
       <input id="file-cfg" type="file" accept=".json,.3mf,.config" hidden>
     </div>
-    ${st.modelName ? `<div class="note"><b>${st.modelName}</b>${modelSize()}</div>` : '<div class="note">STL, 3MF (Bambu projects bring their settings), OBJ or PLY, in millimetres.</div>'}
+    ${st.modelName ? `<div class="note"><b>${st.modelName}</b>${modelSize()}</div>` : `<div class="note">${st.mode === 'resin' ? 'STL, 3MF, OBJ or PLY in millimetres, with the supports in it; or a sliced file (.goo, .sl1, .sl1s), checked layer by layer as it will print.' : 'STL, 3MF (Bambu projects bring their settings), OBJ or PLY, in millimetres.'}</div>`}
     ${plateNotes()}
     ${st.notes.map((n) => `<div class="note">${n}</div>`).join('')}
-    ${orientHtml()}`);
+    ${orientHtml()}
+    ${expOpen && st.objects.length ? exportHtml() : ''}`);
   sb.appendChild(model);
   wireOrient(model);
+  wireExport(model);
+  ($('btn-export') as HTMLButtonElement).onclick = () => { if (expOpen) { expOpen = false; renderSidebar(); } else openExport(); };
   ($('btn-open') as HTMLButtonElement).onclick = () => $('file-model').click();
   ($('btn-import') as HTMLButtonElement).onclick = () => $('file-cfg').click();
   ($('file-model') as HTMLInputElement).onchange = (e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) loadFile(f); };
@@ -1074,6 +1824,11 @@ function renderSidebar() {
       if (lm?.bambuConfig) applyBambuConfig(lm.bambuConfig); else alert('No Bambu Studio settings found in that 3MF.');
     } else importConfigFile(f);
   };
+  if (st.mode === 'resin') {
+    for (const el of resinSections(st.resin, (rebuild) => { markStale(); if (rebuild) { updateBed(); renderSidebar(); } })) sb.appendChild(el);
+    sb.scrollTop = scroll;
+    return;
+  }
 
   // Printer & materials
   const fils = filamentsFor(st.printerId);
@@ -1260,6 +2015,9 @@ function plateHint() {
 function plateNotes() {
   if (!st.objects.length) return '';
   const L = layout();
+  const sliced = st.sliced && st.mode === 'resin' ? st.objects.find((o) => o.id === st.sliced!.objId) : undefined;
+  const slicedNote = sliced && placement(sliced, L).plate === st.plateSel && !slicedOnPlate()
+    ? '<div class="note">The sliced file shares this plate with other parts, so the plate is sliced from their meshes and the file\'s part from its rebuilt shape. Put it on a plate of its own to check its own layers.</div>' : '';
   const pl = st.objects.map((o) => ({ o, ...placement(o, L) }));
   const here = pl.filter((p) => p.plate === st.plateSel);
   const out: string[] = [];
@@ -1267,10 +2025,11 @@ function plateNotes() {
   if (st.plates > 1 || pl.length > 1) out.push(`<div class="note">Plate ${st.plateSel + 1}${st.plates > 1 ? ` of ${st.plates}` : ''}: ${parts(here.length)} simulated together.</div>`);
   if (!here.length) out.push('<div class="note warn">This plate is empty: drag parts onto it, or click another plate.</div>');
   const edge = here.filter((p) => !p.inside);
-  if (edge.length) out.push(`<div class="note warn">⚠ ${edge.map((p) => p.o.name).slice(0, 3).join(', ')}${edge.length > 3 ? '…' : ''} ${edge.length === 1 ? 'sticks' : 'stick'} out past the plate edge (shown in amber). Bambu Studio would not slice this plate.</div>`);
+  if (edge.length) out.push(`<div class="note warn">⚠ ${edge.map((p) => p.o.name).slice(0, 3).join(', ')}${edge.length > 3 ? '…' : ''} ${edge.length === 1 ? 'sticks' : 'stick'} out past the plate edge (shown in amber). ${st.mode === 'resin' ? 'It will not fit on the build plate.' : 'Bambu Studio would not slice this plate.'}</div>`);
   const off = pl.filter((p) => p.plate < 0).length;
   if (off) out.push(`<div class="note">${parts(off)} off the plates, not simulated.</div>`);
-  out.push(`<div class="note">Drag a part to move it${pl.length > 1 ? ' (and pick it to orient)' : ''}${st.plates > 1 ? '; click a plate to select it' : ''}.</div>`);
+  if (slicedNote) out.push(slicedNote);
+  out.push(`<div class="note">Drag a part to move it${pl.length > 1 ? ' (and pick it to orient)' : ''}; R shows rings to turn it${st.plates > 1 ? '; click a plate to select it' : ''}.</div>`);
   return out.join('');
 }
 function modelSize() {
@@ -1278,7 +2037,9 @@ function modelSize() {
   const p = st.mesh.positions;
   const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], p[i + c]); mx[c] = Math.max(mx[c], p[i + c]); }
-  return ` · ${(mx[0] - mn[0]).toFixed(1)} × ${(mx[1] - mn[1]).toFixed(1)} × ${(mx[2] - mn[2]).toFixed(1)} mm · ${(st.mesh.indices.length / 3).toLocaleString()} triangles`;
+  const size = ` · ${(mx[0] - mn[0]).toFixed(1)} × ${(mx[1] - mn[1]).toFixed(1)} × ${(mx[2] - mn[2]).toFixed(1)} mm`;
+  if (st.sliced && st.objects.some((o) => o.id === st.sliced!.objId)) return `${size} · sliced`;
+  return `${size} · ${(st.mesh.indices.length / 3).toLocaleString()} triangles`;
 }
 
 // ------------------------------------------------------------------ results
@@ -1319,6 +2080,16 @@ function partVerdicts(m: Metrics): { name: string; kind: LiftKind; peelRisk: num
 
 function renderMetrics() {
   const host = $('metrics');
+  if (st.mode === 'resin') {
+    const rr = shownRun();
+    host.innerHTML = rr ? (st.fix ? fixTileHtml(st.fix.r, fixShown(), st.fixDirty) : '') + resinMetricsHtml(rr, st.resin, st.stale, fmtTime, st.resinCurl?.result ?? st.resinCurlF)
+      : st.mesh ? '<p class="muted">Ready. Press <b>Simulate</b> to check each layer for islands, overhangs, suction cups and resin traps.</p>'
+        : '<p class="muted">Load a model (with its supports, if it has them), choose the printer and resin, then press <b>Simulate</b>.</p>';
+    host.querySelectorAll<HTMLButtonElement>('[data-fixshow]').forEach((b) => {
+      b.onclick = () => { st.fixShow = b.dataset.fixshow as 'after' | 'before'; showResinLayer(); renderViewControls(); renderMetrics(); renderTabs(); };
+    });
+    return;
+  }
   const r = st.result;
   if (!r) {
     host.innerHTML = st.mesh
@@ -1350,6 +2121,61 @@ function renderMetrics() {
 }
 
 function renderTabs() {
+  if (st.mode === 'resin') {
+    const rt: { id: State['resinTab']; label: string }[] = [{ id: 'summary', label: 'Summary' }, { id: 'issues', label: 'Issues' }, ...(st.fix ? [{ id: 'fixes' as const, label: 'Fixes' }] : [])];
+    if (st.resinTab === 'fixes' && !st.fix) st.resinTab = 'summary';
+    const th = $('tabs');
+    th.innerHTML = rt.map((t) => `<button data-tab="${t.id}" class="${st.resinTab === t.id ? 'active' : ''}">${t.label}</button>`).join('');
+    th.querySelectorAll('button').forEach((b) => { (b as HTMLButtonElement).onclick = () => { st.resinTab = b.dataset.tab as State['resinTab']; renderTabs(); }; });
+    const body = $('tab-body'), rr = shownRun();
+    if (!rr) {
+      body.innerHTML = `<p class="muted">WarpSim's resin mode checks a bottom-up resin print layer by layer, from the plate up as it grows: islands with nothing under them, overhangs reaching too far past the layer below, suction cups (cavities closed toward the plate and open to the film) and resin traps. Load the model with its supports to check them too.</p>`;
+      return;
+    }
+    if (st.resinTab === 'summary') { body.innerHTML = resinSummaryHtml(rr); return; }
+    if (st.resinTab === 'fixes' && st.fix) {
+      const fx = st.fix;
+      body.innerHTML = fixTabHtml(fx.r, st.fixDirty, st.fixView);
+      const v = st.fixView;
+      body.querySelectorAll<HTMLButtonElement>('[data-fixfilter]').forEach((b) => { b.onclick = () => { v.show = b.dataset.fixfilter as FixFilter; renderTabs(); }; });
+      const ks = body.querySelector<HTMLSelectElement>('select[data-fixkind]');
+      if (ks) ks.onchange = () => { v.kind = ks.value as FixView['kind']; renderTabs(); };
+      body.querySelectorAll<HTMLElement>('th[data-sort]').forEach((h) => { h.onclick = () => { const col = h.dataset.sort as FixView['sort']['col']; v.sort = { col, dir: v.sort.col === col ? (-v.sort.dir as 1 | -1) : col === 'size' ? -1 : 1 }; renderTabs(); }; });
+      body.querySelectorAll<HTMLElement>('th[data-fsort]').forEach((h) => { h.onclick = () => { const col = h.dataset.fsort as FixView['fsort']['col']; v.fsort = { col, dir: v.fsort.col === col ? (-v.fsort.dir as 1 | -1) : col === 'what' ? -1 : 1 }; renderTabs(); }; });
+      body.querySelectorAll<HTMLInputElement>('input[data-fixon]').forEach((cb) => {
+        if (cb.dataset.mixed) cb.indeterminate = true;
+        cb.onclick = (e) => {
+          e.stopPropagation();
+          const ids = new Set(cb.dataset.fixon!.split(',').map(Number));
+          for (const f of fx.r.fixes) if (ids.has(f.id)) f.on = cb.checked;
+          st.fixDirty = true; st.fixShow = 'after';
+          showResinLayer(); renderMetrics(); renderTabs();
+        };
+      });
+      body.querySelectorAll<HTMLElement>('tr[data-fixgroup]').forEach((tr) => {
+        tr.onclick = () => { const f = fx.r.fixes.find((q) => q.id === +tr.dataset.fixgroup!.split(',')[0]); if (f) goToZ(f.for.at[2]); };
+      });
+      body.querySelectorAll<HTMLElement>('tr[data-outcome]').forEach((tr) => { tr.onclick = () => goToZ(fx.r.outcomes[+tr.dataset.outcome!].at[2]); });
+      const rc = document.getElementById('fix-recheck');
+      if (rc) rc.onclick = () => void recheckFixes();
+      $('fix-save2').onclick = () => openExport();
+      $('fix-drop').onclick = () => { dropFix(); showResinLayer(); renderViewControls(); renderMetrics(); renderTabs(); updateRunButtons(); };
+      return;
+    }
+    const rows = issueRows(issueList(rr, st.allIssues)), hidden = issueList(rr, true).length - issueList(rr).length;
+    body.innerHTML = resinIssuesHtml(rr, rows, st.allIssues, hidden);
+    const all = document.getElementById('issues-all') as HTMLInputElement | null;
+    if (all) all.onchange = () => { st.allIssues = all.checked; showResinLayer(); renderTabs(); };
+    body.querySelectorAll<HTMLElement>('tr[data-issue]').forEach((tr) => {
+      tr.onclick = () => {
+        const i = rows[+tr.dataset.issue!].issue;
+        st.resinLayer = issueLayer(i);
+        viewer.mode = i.kind === 'weak' ? 'peel' : 'layer';
+        showResinLayer(); renderViewControls();
+      };
+    });
+    return;
+  }
   const tabs: { id: State['tab']; label: string }[] = [
     { id: 'summary', label: 'Summary' },
     { id: 'layers', label: 'Cooling per layer' },
