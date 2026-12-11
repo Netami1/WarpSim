@@ -287,11 +287,49 @@ export function zRanges(t: Tris) {
   return { zlo, zhi };
 }
 
-/** Slices one layer by testing every triangle: for showing a single layer. */
-export function sliceOne(t: Tris, z: { zlo: Float32Array; zhi: Float32Array }, g: Grid, k: number): Runs {
+type ZRanges = { zlo: Float32Array; zhi: Float32Array };
+/**
+ * The triangles by height, made once per z ranges: the z range split into even buckets, each listing (in index
+ * order) the triangles that reach into it. A plane, or a band of heights, only looks at the triangles of its buckets.
+ */
+interface ZIndex { zmin: number; dz: number; nb: number; start: Int32Array; tris: Int32Array }
+const zIndexes = new WeakMap<ZRanges, ZIndex>();
+function zIndexOf(z: ZRanges): ZIndex {
+  let ix = zIndexes.get(z);
+  if (ix) return ix;
+  const n = z.zlo.length;
+  let zmin = Infinity, zmax = -Infinity;
+  for (let i = 0; i < n; i++) { if (z.zlo[i] < zmin) zmin = z.zlo[i]; if (z.zhi[i] > zmax) zmax = z.zhi[i]; }
+  const nb = Math.max(1, Math.min(4096, Math.ceil(n / 256))), dz = zmax > zmin ? (zmax - zmin) / nb : 1;
+  const bucket = (v: number) => Math.min(nb - 1, Math.max(0, Math.floor((v - zmin) / dz)));
+  const start = new Int32Array(nb + 1);
+  for (let i = 0; i < n; i++) if (z.zlo[i] <= z.zhi[i]) for (let b = bucket(z.zlo[i]), b1 = bucket(z.zhi[i]); b <= b1; b++) start[b + 1]++;
+  for (let b = 0; b < nb; b++) start[b + 1] += start[b];
+  const tris = new Int32Array(start[nb]), at = start.slice(0, nb);
+  for (let i = 0; i < n; i++) if (z.zlo[i] <= z.zhi[i]) for (let b = bucket(z.zlo[i]), b1 = bucket(z.zhi[i]); b <= b1; b++) tris[at[b]++] = i;
+  zIndexes.set(z, (ix = { zmin, dz, nb, start, tris }));
+  return ix;
+}
+const zBucket = (ix: ZIndex, v: number) => Math.min(ix.nb - 1, Math.max(0, Math.floor((v - ix.zmin) / ix.dz)));
+
+/** The triangles (in index order) whose z range meets [lo, hi]: zhi ≥ lo and zlo ≤ hi. */
+export function trisInZ(z: ZRanges, lo: number, hi: number): Int32Array {
+  const ix = zIndexOf(z), b0 = zBucket(ix, lo), b1 = zBucket(ix, hi), out: number[] = [];
+  // each triangle once: from the first of the band's buckets it reaches into
+  for (let b = b0; b <= b1; b++)
+    for (let o = ix.start[b]; o < ix.start[b + 1]; o++) {
+      const t = ix.tris[o];
+      if (b > b0 && zBucket(ix, z.zlo[t]) < b) continue;
+      if (z.zhi[t] >= lo && z.zlo[t] <= hi) out.push(t);
+    }
+  return Int32Array.from(out).sort();
+}
+
+/** Slices one layer, testing only the triangles that reach its height: for showing a single layer. */
+export function sliceOne(t: Tris, z: ZRanges, g: Grid, k: number): Runs {
   const rows = new RowCross(g.ny);
-  const zz = layerZ(g, k);
-  for (let tri = 0; tri < z.zlo.length; tri++) if (z.zlo[tri] <= zz && z.zhi[tri] >= zz) crossRows(t, tri, zz, g, rows);
+  const zz = layerZ(g, k), ix = zIndexOf(z), b = zBucket(ix, zz);
+  for (let o = ix.start[b]; o < ix.start[b + 1]; o++) { const tri = ix.tris[o]; if (z.zlo[tri] <= zz && z.zhi[tri] >= zz) crossRows(t, tri, zz, g, rows); }
   return rowsToRuns(rows, g);
 }
 

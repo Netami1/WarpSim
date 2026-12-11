@@ -2,7 +2,7 @@
 // what its range needs (the triangles that reach into it, as plain xyz, or a sliced file's encoded layers),
 // makes the layers, and sends back the per-layer facts.
 import type { MeshData } from '../sim/types';
-import { firstSliced, layerZ, slopeWindow, zRanges, type Grid, type LayerFacts, type Runs } from './layerscan';
+import { firstSliced, layerZ, slopeWindow, trisInZ, zRanges, type Grid, type LayerFacts, type Runs } from './layerscan';
 import { fileLayers, type SlicedFile } from './formats/sliced';
 import { geomEmpty, geomFor, type FixGeom } from './fix/shapes';
 import { mergeHits, QSTRIDE, type ColumnHits } from './fix/columns';
@@ -12,16 +12,11 @@ const POOL = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
 
 /** The triangles crossing any slicing plane from layer `first` to k1−1, as 9 floats each. */
 function soupFor(mesh: MeshData, zr: { zlo: Float32Array; zhi: Float32Array }, g: Grid, first: number, k1: number) {
-  const lo = layerZ(g, first), hi = layerZ(g, k1 - 1);
-  const P = mesh.positions, I = mesh.indices, n = zr.zlo.length;
-  let count = 0;
-  for (let t = 0; t < n; t++) if (zr.zhi[t] >= lo && zr.zlo[t] <= hi) count++;
-  const soup = new Float32Array(9 * count);
+  const P = mesh.positions, I = mesh.indices, ts = trisInZ(zr, layerZ(g, first), layerZ(g, k1 - 1));
+  const soup = new Float32Array(9 * ts.length);
   let o = 0;
-  for (let t = 0; t < n; t++) {
-    if (!(zr.zhi[t] >= lo && zr.zlo[t] <= hi)) continue;
+  for (const t of ts)
     for (let c = 0; c < 3; c++) { const v = I[3 * t + c] * 3; soup[o++] = P[v]; soup[o++] = P[v + 1]; soup[o++] = P[v + 2]; }
-  }
   return soup;
 }
 
