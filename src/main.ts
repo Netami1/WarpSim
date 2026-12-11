@@ -839,7 +839,7 @@ function fixEnv(input: LayerInput): FixEnv {
   const f2 = (f: ReturnType<typeof geomOf>) => (file ? moveGeom(f, -o[0], -o[1], -o[2]) : f);
   return {
     s, reach,
-    scan: (g, fix, gaps, prog) => scanWith(input, g2(g), reach / g.pitch, gaps, f2(fix), prog, resinAbort?.signal),
+    scan: (g, fix, gaps, prog, only) => scanWith(input, g2(g), reach / g.pitch, gaps, f2(fix), prog, resinAbort?.signal, only),
     layers: (g, fix, ks) => layersWith(input, g2(g), ks, f2(fix), resinAbort?.signal),
     columns: (g, fix, q) => {
       if (file) { q = q.slice(); for (let i = 0; i < q.length; i += QSTRIDE) { q[i] -= o[0]; q[i + 1] -= o[1]; } }

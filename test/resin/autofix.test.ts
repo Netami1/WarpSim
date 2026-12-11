@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { gapLayers } from '../../src/resin/cure';
 import { overhangReach } from '../../src/resin/issues';
-import { gridFor, LayerSweep, runsOp, scanLayers, sliceOne, zRanges, type Grid, type Runs, type Tris } from '../../src/resin/layerscan';
+import { factBuffers, gridFor, LayerSweep, runsOp, scanLayers, sliceOne, zRanges, type Grid, type LayerFacts, type Runs, type Tris } from '../../src/resin/layerscan';
 import { findResinPrinter } from '../../src/resin/printers';
 import { resinRun } from '../../src/resin/result';
 import { defaultResinSettings } from '../../src/resin/settings';
-import { autoFix, geomOf, recheck, type FixEnv } from '../../src/resin/fix/autofix';
+import { autoFix, changedLayers, geomOf, gridWith, recheck, scanAgain, type FixEnv } from '../../src/resin/fix/autofix';
+import type { Fix } from '../../src/resin/fix/plan';
 import { packQueries } from '../../src/resin/fix/columns';
 import { probeColumns } from '../../src/resin/fix/columns';
 import { bendQueries, bentShapes, MIN_SUPPORT_L, pickBends, shortSupports, type SupportReq } from '../../src/resin/fix/plan';
@@ -22,7 +23,11 @@ function env(t: Tris): FixEnv {
   const sweep = (g: Grid, fix: FixGeom) => { const sw = new LayerSweep(t, g); return fixedSource((k) => sw.at(k), fix, g); };
   return {
     s, reach: overhangReach(s),
-    scan: async (g, fix, gaps) => scanLayers(sweep(g, fix), g, overhangReach(s) / g.pitch, 0, g.nLayers, gaps),
+    scan: async (g, fix, gaps, _p, only) => {
+      const out: LayerFacts[] = new Array(g.nLayers);
+      for (const [a, b] of only ?? [[0, g.nLayers]]) scanLayers(sweep(g, fix), g, overhangReach(s) / g.pitch, a, b, gaps).forEach((f, i) => { out[a + i] = f; });
+      return out;
+    },
     layers: async (g, fix, ks) => new Map([...ks].sort((a, b) => a - b).map((k) => [k, withFixes(sliceOne(t, zr, g, k), fix, g, k)])),
     columns: async (g, fix, q) => probeColumns(sweep(g, fix), g, 0, g.nLayers, q),
   };
@@ -283,3 +288,53 @@ describe('faces too flat to build alone', () => {
   });
 });
 
+
+describe('checking again after fixing', () => {
+  const same = (a: LayerFacts[], b: LayerFacts[]) => {
+    expect(a.length).toBe(b.length);
+    for (let k = 0; k < a.length; k++) {
+      expect([a[k].px, a[k].solid.n, a[k].hole.n], `layer ${k}`).toEqual([b[k].px, b[k].solid.n, b[k].hole.n]);
+      const A = factBuffers(a[k]), B = factBuffers(b[k]);
+      expect(A.length).toBe(B.length);
+      A.forEach((buf, i) => expect(new Uint8Array(buf), `layer ${k} buffer ${i}`).toEqual(new Uint8Array(B[i])));
+    }
+  };
+
+  it('makes again only the layers new fixes change, and finds what a whole scan finds', async () => {
+    // a tall tower, and two blocks floating at different heights beside it
+    const { r, e, g: g0 } = await fix([[0, 0, 0, 4, 4, 12], [10, 0, 2, 16, 6, 3], [20, 0, 4, 26, 6, 5]]);
+    const low = r.fixes.filter((f) => f.for.at[0] < 18), high = r.fixes.filter((f) => f.for.at[0] >= 18);
+    expect(low.length).toBeGreaterThan(0);
+    expect(high.length).toBeGreaterThan(0);
+    const g = gridWith(g0, r.fixes), gaps = gapLayers(e.s, g.nLayers);
+    const whole = await e.scan(g, geomOf(r.fixes), gaps, () => {});
+    // the first round's way (nothing fixed yet), and a later round's (the low block's supports there already)
+    for (const [had, added] of [[[], r.fixes], [low, high]]) {
+      const only = changedLayers(g, added, gaps);
+      expect(only.reduce((n, [a, b]) => n + b - a, 0)).toBeLessThan(g.nLayers * 0.6); // the tower's top is left alone
+      const before = await e.scan(g, geomOf(had), gaps, () => {});
+      same(await scanAgain(e, g, r.fixes, added, gaps, { g, facts: before }, () => {}), whole);
+    }
+  }, 120_000);
+
+  it('makes again the faces above a fix that look down at it (slope, gaps that fill in) too', async () => {
+    // a tower with a wide ledge out from it at 6 mm; slabs added under the ledge and beside it, and one cut into it
+    const m = boxes([[0, 0, 0, 4, 4, 12], [0, 0, 6, 14, 4, 7]]), t: Tris = { P: m.positions, I: m.indices }, e = env(t);
+    const g = gridFor(t, P, e.s.layerHeight), gaps = gapLayers(e.s, g.nLayers);
+    const slab = (x0: number, x1: number, z0: number, z1: number) => ({ t: 'slab' as const, pts: [x0, 0.5, x1, 0.5, x1, 3.5, x0, 3.5], z0, z1 });
+    let id = 0;
+    const fx = (op: 'add' | 'cut', ...shapes: ReturnType<typeof slab>[]): Fix =>
+      ({ id: ++id, op, what: 'support', shapes, for: { kind: 'overhang', at: [0, 0, 0], layer: 0 }, round: 1, on: true });
+    const all = [
+      fx('add', slab(6, 7, 4.98, 5.06)), // in the layer the ledge's face is judged against for its slope, 1 mm below it
+      fx('add', slab(9, 10, 5.76, 5.79)), // 0.2 mm under it: the gap fills in
+      fx('add', slab(12, 13, 2, 3)),
+      fx('cut', slab(10.5, 11.5, 6.6, 7.2)),
+    ];
+    for (let i = 0; i < all.length; i++) {
+      const added = [all[i]], had = all.filter((_, j) => j !== i);
+      const whole = await e.scan(g, geomOf(all), gaps, () => {}), before = await e.scan(g, geomOf(had), gaps, () => {});
+      same(await scanAgain(e, g, all, added, gaps, { g, facts: before }, () => {}), whole);
+    }
+  }, 120_000);
+});

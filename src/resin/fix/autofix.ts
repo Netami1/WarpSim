@@ -3,13 +3,13 @@
 // layers come from `FixEnv`, the worker pool in the app and the same code in one thread in the tests.
 import { gapLayers } from '../cure';
 import type { At } from '../issues';
-import type { Grid, LayerFacts, Runs } from '../layerscan';
+import { slopeWindow, type Grid, type LayerFacts, type Runs } from '../layerscan';
 import { AT_RISK } from '../peel';
 import { resinRun, type ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import { QSTRIDE, type ColumnHits } from './columns';
 import { bendQueries, buildFixes, columnQueries, layersNeeded, onPartSupports, pickBends, planRequests, shortSupports, type Bend, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
-import { shapesBox, type FixGeom } from './shapes';
+import { shapesBox, zSpan, type FixGeom } from './shapes';
 
 export const MAX_ROUNDS = 4;
 
@@ -17,7 +17,11 @@ export interface FixEnv {
   s: ResinSettings;
   /** overhang reach, mm */
   reach: number;
-  scan(g: Grid, fix: FixGeom, gaps: Uint8Array, onProgress: (f: number) => void): Promise<LayerFacts[]>;
+  /**
+   * The layer facts of every layer on g, with the fixes drawn in; with `only` (ranges [k0, k1)), just those
+   * layers' (the others may be left out of the array, or made too).
+   */
+  scan(g: Grid, fix: FixGeom, gaps: Uint8Array, onProgress: (f: number) => void, only?: [number, number][]): Promise<LayerFacts[]>;
   layers(g: Grid, fix: FixGeom, ks: Set<number>): Promise<Map<number, Runs>>;
   columns(g: Grid, fix: FixGeom, q: Float64Array): Promise<ColumnHits>;
 }
@@ -55,6 +59,47 @@ export function gridWith(g: Grid, fixes: Fix[]): Grid {
     ...g, origin: [g.origin[0] - left * p, g.origin[1] - down * p], nx: g.nx + left + right, ny: g.ny + down + up,
     z0: g.z0 - below * h, nLayers: g.nLayers + below,
   };
+}
+
+const sameGrid = (a: Grid, b: Grid) => a.pitch === b.pitch && a.nx === b.nx && a.ny === b.ny && a.origin[0] === b.origin[0] &&
+  a.origin[1] === b.origin[1] && a.z0 === b.z0 && a.layerHeight === b.layerHeight && a.nLayers === b.nLayers;
+
+/**
+ * The layers on g whose facts fixes `added` can change, as ranges [k0, k1): the layers their shapes reach into (and
+ * one more each way), and above those the layers whose facts look down into them (the layer below for links,
+ * the gaps that fill in, the slope window).
+ */
+export function changedLayers(g: Grid, added: Fix[], gaps: Uint8Array): [number, number][] {
+  let reach = Math.max(1, slopeWindow(g));
+  for (const m of gaps) reach = Math.max(reach, m + 1);
+  const spans: [number, number][] = [];
+  for (const f of added) {
+    if (!f.on) continue;
+    for (const s of f.shapes) {
+      const [a, b] = zSpan(s);
+      const k0 = Math.max(0, Math.floor((a - g.z0) / g.layerHeight - 0.5) - 1), k1 = Math.min(g.nLayers, Math.ceil((b - g.z0) / g.layerHeight - 0.5) + 2 + reach);
+      if (k0 < k1) spans.push([k0, k1]);
+    }
+  }
+  spans.sort((p, q) => p[0] - q[0]);
+  const out: [number, number][] = [];
+  for (const [a, b] of spans) { const last = out[out.length - 1]; if (last && a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]); }
+  return out;
+}
+
+/**
+ * The layer facts on g with `fixes`, made again only where fixes `added` change them when `prev` (the facts on
+ * the same grid with the other fixes) is given; the same facts a whole scan makes.
+ */
+export async function scanAgain(env: FixEnv, g: Grid, fixes: Fix[], added: Fix[], gaps: Uint8Array, prev: { g: Grid; facts: LayerFacts[] } | null,
+  onProgress: (f: number) => void): Promise<LayerFacts[]> {
+  const geom = geomOf(fixes);
+  if (!prev || !sameGrid(prev.g, g) || prev.facts.length !== g.nLayers) return env.scan(g, geom, gaps, onProgress);
+  const only = changedLayers(g, added, gaps);
+  if (only.length === 1 && only[0][0] === 0 && only[0][1] === g.nLayers) return env.scan(g, geom, gaps, onProgress);
+  const got = only.length ? await env.scan(g, geom, gaps, onProgress, only) : [], out = prev.facts.slice();
+  for (const [a, b] of only) for (let k = a; k < b; k++) out[k] = got[k];
+  return out;
 }
 
 /** Every issue of a run worth fixing, as (kind, place, size) for comparing runs. */
@@ -147,10 +192,12 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
     if (!built.fixes.length) break;
     fixes.push(...built.fixes);
     rounds = round;
+    const before = { g, facts };
     g = gridWith(g0, fixes);
     step('checking the print again', 0.4);
     const gaps = gapLayers(env.s, g.nLayers);
-    facts = await env.scan(g, geomOf(fixes), gaps, (f) => step('checking the print again', 0.4 + 0.6 * f));
+    // only the layers the new fixes change are checked again, while the grid stays the same
+    facts = await scanAgain(env, g, fixes, built.fixes, gaps, before, (f) => step('checking the print again', 0.4 + 0.6 * f));
     run = resinRun(facts, g, env.s, env.reach, gaps);
     if (!issueList(run).length) break;
   }
