@@ -120,7 +120,7 @@ Tip ladder: H = held, T = tore off, P = part of the pad left on the tip. Columns
 
 | Run | Date | Room / resin | 0.3 mm: 1–7 | 0.45 mm | 0.6 mm | 0.8 mm | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | | | | | | | |
+| 1 | 2026-12-11 | chamber 19.6 °C / resin heated by the printer to about 23 °C | | | | | Blueprint as run 1b: Z-compensation 0, suction-cup processing off. |
 
 Cups, from the force curve: the peel peak over each tube's layers and over the gap after it (N).
 
