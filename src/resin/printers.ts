@@ -3,8 +3,8 @@ import type { ResinPrinter } from './types';
 // Build area, height and pixel pitch from the makers' pages and reviews (see `source`). Lift defaults are
 // typical values, not each maker's own profile: the sliced file or the user's settings override them.
 export const RESIN_PRINTERS: ResinPrinter[] = [
-  { id: 'heygears-reflex-rs', name: 'HeyGears UltraCraft Reflex RS', build: [222, 122, 230], pixelUm: [29.7, 29.7], release: 'pulse', liftDistance: 6, liftSpeed: 90,
-    source: "Build volume and 29.7 µm pixels as given in reviews; HeyGears' Pulsing Release Resin Tank, as the printer's job record names it",
+  { id: 'heygears-reflex-rs', name: 'HeyGears UltraCraft Reflex RS', build: [222, 122, 230], pixelUm: [29.7, 29.7], release: 'fep', liftDistance: 6, liftSpeed: 90,
+    source: "Build volume and 29.7 µm pixels as given in reviews; FEP film by default (HeyGears' Pulsing Release Resin Tank, which calibration run 1 used, is under Release)",
     profile: { resin: 'sunlu-abs-like', irradiance: 1.7, layerHeight: 0.05, bottomLayers: 1, bottomExposure: 10, secondExposure: 8, transition: 1.2, exposure: 1.9, supportExtra: 0.8,
       note: 'Exposure as HeyGears Blueprint sets it for Sunlu ABS-Like resin: 17 W/m², first layer 10 s, second 8 s, 1.2 mm transition, 1.9 s, +0.8 s on supports.' } },
   { id: 'elegoo-saturn4-ultra-16k', name: 'Elegoo Saturn 4 Ultra 16K', build: [211.7, 118.4, 220], pixelUm: [14, 19], release: 'tilt', liftDistance: 6, liftSpeed: 90,
