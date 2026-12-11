@@ -162,25 +162,26 @@ export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: 
   const nSeg = segBottom.length;
   // what each segment stands on: the segments below its bottom piece (always their top pieces), and how much it touches each
   const tStart = new Int32Array(nSeg + 1), grounded = new Uint8Array(nSeg);
-  const tSeg: number[] = [], tW: number[] = [];
+  const tSegL: number[] = [], tWL: number[] = [];
   for (let sg = 0; sg < nSeg; sg++) {
-    tStart[sg] = tSeg.length;
+    tStart[sg] = tSegL.length;
     const bot = segBottom[sg], k = layerOf[bot];
     if (k === 0) { grounded[sg] = 1; continue; }
     const L = facts[k].solidLinks, c = bot - base[k];
     for (let o = 0; o < L.length; o += 3) if (L[o] === c) {
       const t = segOf[base[k - 1] + L[o + 1]];
       if (!grounded[t]) continue; // a branch that never reaches the plate holds nothing
-      tSeg.push(t); tW.push(Math.max(1, L[o + 2])); grounded[sg] = 1;
+      tSegL.push(t); tWL.push(Math.max(1, L[o + 2])); grounded[sg] = 1;
     }
     // and through gaps that fill in, the cured contact holding like the layers' own
     gapLinks(k, (cc, tg, w) => {
       const t = segOf[tg];
       if (cc !== c || !grounded[t]) return;
-      tSeg.push(t); tW.push(Math.max(1, w)); grounded[sg] = 1;
+      tSegL.push(t); tWL.push(Math.max(1, w)); grounded[sg] = 1;
     });
   }
-  tStart[nSeg] = tSeg.length;
+  tStart[nSeg] = tSegL.length;
+  const tSeg = Int32Array.from(tSegL), tW = Float64Array.from(tWL);
   // what each segment can hold down to the plate: its narrowest layer, or what it stands on (each branch
   // limited by its contact). Used to share a pull among branches; the check itself adds the shared pulls up.
   const capDown = new Float64Array(nSeg), tWsum = new Float64Array(nSeg);
@@ -197,7 +198,10 @@ export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: 
   const ratio: Float32Array[] = [], force = new Float64Array(n), worstRatio = new Float64Array(n);
   const load = new Float64Array(nSeg), segR = new Float64Array(nSeg), worstBelow = new Float64Array(nSeg);
   const feeder = new Int32Array(nSeg), feedLoad = new Float64Array(nSeg), queued = new Int32Array(nSeg).fill(-1);
-  const buckets: number[][] = Array.from({ length: n }, () => []);
+  // the segments reached in a lift, waiting at the layer of their top: a first-in, first-out list per layer
+  const bHead = new Int32Array(n).fill(-1), bTail = new Int32Array(n), bNext = new Int32Array(nSeg), visited = new Int32Array(nSeg);
+  const topLayer = new Int32Array(nSeg), standsOnPlate = new Uint8Array(nSeg), cap = new Float64Array(nSeg);
+  for (let sg = 0; sg < nSeg; sg++) { topLayer[sg] = layerOf[segTop[sg]]; standsOnPlate[sg] = layerOf[segBottom[sg]] === 0 ? 1 : 0; cap[sg] = S * minA[segTop[sg]]; }
   // per segment: its worst moment
   const hitR = new Float64Array(nSeg), hitK = new Int32Array(nSeg).fill(-1), hitLoad = new Float64Array(nSeg), hitNeck = new Int32Array(nSeg), hitFeed = new Int32Array(nSeg);
   const hitFirst = new Int32Array(nSeg).fill(-1), hitLast = new Int32Array(nSeg).fill(-1);
@@ -211,7 +215,13 @@ export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: 
     const ws = tWsum[from];
     for (let q = tStart[from]; q < tStart[from + 1]; q++) {
       const t = tSeg[q], part = (F * tW[q]) / ws;
-      if (queued[t] !== k) { queued[t] = k; load[t] = 0; feedLoad[t] = 0; buckets[layerOf[segTop[t]]].push(t); }
+      if (queued[t] !== k) {
+        queued[t] = k; load[t] = 0; feedLoad[t] = 0;
+        const L = topLayer[t];
+        bNext[t] = -1;
+        if (bHead[L] < 0) bHead[L] = t; else bNext[bTail[L]] = t;
+        bTail[L] = t;
+      }
       load[t] += part;
       if (part > feedLoad[t]) { feedLoad[t] = part; feeder[t] = from; }
     }
@@ -231,20 +241,20 @@ export function findLoads(facts: LayerFacts[], issues: ResinIssues, g: Grid, s: 
       if (k > 0) push(sg, F, k);
     }
     // down the layers: each segment reached passes its whole length, then splits onto what it stands on
-    const visited: number[] = [];
+    let nVisited = 0;
     for (let L = k - 1; L >= 0; L--) {
-      const list = buckets[L];
-      for (const sg of list) {
-        visited.push(sg);
-        const top = segTop[sg], r = load[sg] / (S * minA[top]);
+      for (let sg = bHead[L]; sg >= 0; sg = bNext[sg]) {
+        visited[nVisited++] = sg;
+        const r = load[sg] / cap[sg];
         segR[sg] = r;
-        note(sg, k, r, load[sg], minAt[top], feeder[sg]);
-        if (layerOf[segBottom[sg]] > 0) push(sg, load[sg], k);
+        const wst = worst as ResinLoads['worst'];
+        if (r >= AT_RISK || r > hitR[sg] || !wst || r > wst.ratio) note(sg, k, r, load[sg], minAt[segTop[sg]], feeder[sg]);
+        if (!standsOnPlate[sg]) push(sg, load[sg], k);
       }
-      list.length = 0;
+      bHead[L] = -1;
     }
     // each piece of this layer: the worst section its pull passes
-    for (let v = visited.length - 1; v >= 0; v--) {
+    for (let v = nVisited - 1; v >= 0; v--) {
       const sg = visited[v];
       let w = segR[sg];
       for (let q = tStart[sg]; q < tStart[sg + 1]; q++) if (queued[tSeg[q]] === k && worstBelow[tSeg[q]] > w) w = worstBelow[tSeg[q]];
