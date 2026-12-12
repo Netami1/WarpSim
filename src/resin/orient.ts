@@ -10,7 +10,7 @@
 //  - supports, which leave marks to sand, land on plain surfaces rather than fine detail, and never on the side
 //    the user marked to keep clean;
 //  - the faces the user marked to face the plate do: they point down, flatter than the resin builds alone, so
-//    they take the supports (their marks are welcome there).
+//    they take the supports (their marks are welcome there), but tilted off flat like any other face.
 // The checks are designed from those effects (as orientation guides from resin printer makers describe them), not
 // from any slicer's code. Scoring
 // happens in two steps: every candidate on the mesh alone, then the best few by slicing them at a coarse pitch
@@ -198,7 +198,10 @@ function bestSpin(XY: number[], W: number, D: number): { spin: number; size: [nu
 /** Support on fine detail counts up to this many times plain surface; on the side marked clean, CLEAN_WEIGHT times. */
 export const DETAIL_WEIGHT = 4;
 export const CLEAN_WEIGHT = 25;
-/** Support on a face marked to face the plate counts this much of plain surface: the marks are welcome there. */
+/**
+ * Support on a face marked to face the plate counts this much of plain surface: the marks are welcome there. Lying
+ * flat against the film still costs in full (flatW), so a marked face is turned down but tilted off flat.
+ */
 export const FACE_WEIGHT = 0.5;
 /**
  * How much a pose that turns the faces marked to face the plate away from it costs (times faceMiss): about as much
@@ -349,7 +352,9 @@ export function meshScores(m: MeshData, downs: V3[], plate: [number, number] = [
         downW += a * (W[t] - 1);
       }
       if (-nz > cosSelf) { const a = area[t] * -nz; support += a; supportW += a * W[t]; }
-      if (-nz > cosFlat) { flatDown += area[t]; flatW += area[t] * W[t]; }
+      // a face flat against the film costs in full even where supports are welcome: the layer there jumps from next
+      // to nothing to the whole face at once, and a sudden large layer is what pulls off the part
+      if (-nz > cosFlat) { flatDown += area[t]; flatW += area[t] * Math.max(1, W[t]); }
     }
     // local lowest points: groups of vertices joined by level edges, none with a lower neighbour
     for (let v = 0; v < nv; v++) { par[v] = v; lower[v] = 0; }

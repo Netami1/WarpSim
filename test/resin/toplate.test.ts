@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { meanNormal, resinOrient, SELF_SUPPORT_DEG } from '../../src/resin/orient';
+import { meanNormal, resinOrient, SELF_SUPPORT_DEG, sliceScore } from '../../src/resin/orient';
 import { autoOrient, axisRotation, rotateMesh } from '../../src/io/orient';
 import { orientObject, plateMarks, plateMesh, scaleObject, toObject } from '../../src/io/plates';
 import { gapLayers } from '../../src/resin/cure';
@@ -138,5 +138,20 @@ describe('cup filling', () => {
     for (let k = 0; k <= MAX_FILL_LAYERS; k++) members.push(k, 0);
     const r = cupFill(g, members, () => { throw new Error('layer read'); }, () => { throw new Error('layer read'); });
     expect('why' in r && r.why).toMatch(/too deep/);
+  });
+});
+
+describe('a marked bottom face', () => {
+  it('ends up facing the plate but tilted off flat: no layer jumps to the whole face at once', () => {
+    const m = boxes([[0, 0, 0, 30, 20, 10]]), bottom = [0, 1];
+    const r = resinOrient(m, undefined, 0, undefined, bottom);
+    const nz = nzAfter(m, r.rot, bottom);
+    expect(nz).toBeLessThan(-cosSelf); // toward the plate, on the supports
+    expect(nz).toBeGreaterThan(-Math.cos((10 * Math.PI) / 180)); // but at least 10° off flat
+    expect(r.best.flatDown).toBeLessThan(1);
+    // laid flat (as in the file), the first layer is the whole 600 mm² face; tilted, layers grow gradually
+    const flat = sliceScore(m, [0, 0, -1]);
+    expect(flat.jump).toBeGreaterThan(500);
+    expect(r.best.jump!).toBeLessThan(0.2 * flat.jump);
   });
 });
