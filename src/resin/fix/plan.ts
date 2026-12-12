@@ -23,7 +23,7 @@
 // tip tilted to reach the face, where a third probe finds a clear path for the tip; so does a support that would
 // stand on the part, where a tilted tip lets it stand on the plate (its foot then marks nothing). Every tip ends in a ball
 // half sunk into the face: the contact is a round neck of the tip's diameter, whichever way the tip comes in.
-import { complement, labelRuns, layerParts, overhangSpans, runsOp, slopeReach, slopeSpans, slopeWindow, type Grid, type LayerFacts, type Runs } from '../layerscan';
+import { complement, labelRuns, layerParts, overhangSpans, runsOp, SLOPE_DEG, slopeReach, slopeSpans, slopeWindow, type Grid, type LayerFacts, type Runs } from '../layerscan';
 import type { ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import type { At } from '../issues';
@@ -65,6 +65,8 @@ export const BEND_L_FAR = [4, 6];
 const BEND_DIRS = 12;
 /** Room kept between a tilted tip and the part, beyond the tip's own radius, mm. */
 const BEND_CLEAR = 0.1;
+/** How far a face that needs support can drop per mm sideways (its slope is at most SLOPE_DEG). */
+const FACE_DROP = Math.tan((SLOPE_DEG * Math.PI) / 180);
 /** Drilled holes: diameter (at most), smallest worth drilling, deepest drill, thickest wall drilled sideways, mm. */
 export const HOLE_D = 1.6;
 export const HOLE_MIN_D = 0.8;
@@ -662,9 +664,17 @@ const ballFits = (g: Grid, r: SupportReq, hits: ColumnHits, i: number) => (hits.
 /** The supports whose face is too close above the part (or plate) for one straight down. */
 export const shortSupports = (g: Grid, plan: { supports: SupportReq[] }, hits: ColumnHits) =>
   plan.supports.flatMap((r, i) => (gapUnder(g, r, hits.solidBelow[i]) < MIN_SUPPORT_L ? [i] : []));
+/**
+ * Landing this low counts as standing on the plate (mm): a raft the model came with (a pre-supported download, 1–2 mm
+ * thick), or another support's foot.
+ */
+export const BASE_Z = 2;
+/** Does a support landing at layer L (−1: the plate) stand on the plate, or on what lies flat on it? */
+export const atBase = (g: Grid, L: number) => L < 0 || g.z0 + (L + 1) * g.layerHeight <= BASE_Z + 1e-6;
+
 /** The supports that would stand on the part (with room for one straight down): worth tilting to the plate. */
 export const onPartSupports = (g: Grid, plan: { supports: SupportReq[] }, hits: ColumnHits) =>
-  plan.supports.flatMap((r, i) => (hits.solidBelow[i] >= 0 && gapUnder(g, r, hits.solidBelow[i]) >= MIN_SUPPORT_L ? [i] : []));
+  plan.supports.flatMap((r, i) => (!atBase(g, hits.solidBelow[i]) && gapUnder(g, r, hits.solidBelow[i]) >= MIN_SUPPORT_L ? [i] : []));
 
 /** A tilted tip: from joint j (on top of a shaft) up to contact c at the face, landing at layer L (−1: plate). */
 export interface Bend { j: Vec3; c: Vec3; L: number; deg: number; len: number }
@@ -675,7 +685,7 @@ interface BendCand { i: number; j: Vec3; c: Vec3; deg: number; len: number; q0: 
  * path in short stretches (each must be clear of the part, its radius plus BEND_CLEAR around it, over its own
  * layers), then the shaft straight down from the joint (where anything within the shaft's radius stops it).
  */
-export function bendQueries(g: Grid, plan: { supports: SupportReq[] }, short: number[], lengths = BEND_L) {
+export function bendQueries(g: Grid, plan: { supports: SupportReq[] }, short: number[], lengths = BEND_L, floor?: (i: number) => number) {
   const h = g.layerHeight, list: { x: number; y: number; r: number; k: number; kMin: number }[] = [], cands: BendCand[] = [];
   const layerOf = (z: number) => Math.floor((z - g.z0) / h);
   for (const i of short) {
@@ -693,7 +703,12 @@ export function bendQueries(g: Grid, plan: { supports: SupportReq[] }, short: nu
             const t0 = (len * m) / n, t1 = (len * (m + 1)) / n, tm = (t0 + t1) / 2;
             const rad = rt + ((rs - rt) * t1) / len + ((t1 - t0) * Math.sin(th)) / 2 + BEND_CLEAR;
             const zTop = c[2] - t0 * u[2], zBot = c[2] - t1 * u[2] - (m === n - 1 ? rs : 0);
-            list.push({ x: c[0] - tm * u[0], y: c[1] - tm * u[1], r: rad, k: Math.min(r.k, layerOf(zTop) + 1), kMin: Math.max(0, layerOf(zBot)) });
+            // with `floor` (the top of what lies straight under the contact, mm): near the contact the face itself is
+            // within reach. A face that needs support slopes at most SLOPE_DEG, so anything no lower than that slope
+            // allows, out to this stretch's far side, may be the face, and only what lies below it counts (further
+            // out the tip has dropped below the face, and all of it counts); but never what is under the contact
+            const face = floor ? Math.max(c[2] - FACE_DROP * (tm * Math.sin(th) + rad), floor(i) + rt + BEND_CLEAR) : Infinity;
+            list.push({ x: c[0] - tm * u[0], y: c[1] - tm * u[1], r: rad, k: Math.min(r.k, layerOf(zTop) + 1, layerOf(face) + 1), kMin: Math.max(0, layerOf(zBot)) });
           }
           list.push({ x: j[0], y: j[1], r: rs, k: layerOf(j[2] - rs), kMin: 0 });
           cands.push({ i, j, c, deg, len, q0, nq: list.length - q0 });
@@ -704,8 +719,9 @@ export function bendQueries(g: Grid, plan: { supports: SupportReq[] }, short: nu
 
 /**
  * The tilted tip chosen for each support (by index), from the probe of bendQueries: a clear path whose shaft
- * lands on the plate before one landing on the part (support marks stay off the part), then the least tilt, then
- * the shortest tip. Supports in `plateOnly` take a tilted tip only to reach the plate.
+ * lands on the plate (or on a raft on it, atBase) before one landing on the part (support marks stay off the
+ * part), then the least tilt, then the shortest tip. Supports in `plateOnly` take a tilted tip only to reach the
+ * plate.
  */
 export function pickBends(g: Grid, b: ReturnType<typeof bendQueries>, hits: ColumnHits, plateOnly: Set<number> = new Set()): Map<number, Bend> {
   const best = new Map<number, { s: number; bend: Bend }>();
@@ -713,9 +729,9 @@ export function pickBends(g: Grid, b: ReturnType<typeof bendQueries>, hits: Colu
     let clear = true;
     for (let q = cd.q0; q < cd.q0 + cd.nq - 1 && clear; q++) clear = hits.solidBelow[q] < 0;
     if (!clear) continue;
-    const L = hits.solidBelow[cd.q0 + cd.nq - 1];
-    if (L >= 0 && plateOnly.has(cd.i)) continue;
-    const s = (L >= 0 ? 1000 : 0) + cd.deg + cd.len;
+    const L = hits.solidBelow[cd.q0 + cd.nq - 1], base = atBase(g, L);
+    if (!base && plateOnly.has(cd.i)) continue;
+    const s = (base ? 0 : 1000) + cd.deg + cd.len;
     const o = best.get(cd.i);
     if (!o || s < o.s) best.set(cd.i, { s, bend: { j: cd.j, c: cd.c, L, deg: cd.deg, len: cd.len } });
   }

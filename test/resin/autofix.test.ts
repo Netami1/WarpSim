@@ -152,6 +152,38 @@ describe('tilted tips', () => {
     const onLedge = sup.filter((f) => f.shapes.some((s) => s.t === 'cone' && s.z0 > 3.5 && s.z0 < 4.5));
     for (const f of onLedge) { const c = f.shapes.find((s) => s.t === 'cone') as { x: number }; expect(c.x).toBeLessThan(5); }
   });
+  it('tilts supports under a sloping face past a ledge to the plate: the face\'s own slope is not in the way', async () => {
+    // a wall, a ledge at z 3–4 to x 6, and over it a roof whose underside slopes down 25° from z 9 at the wall to
+    // z 4.3 at x 12: the faces over the ledge need supports, and a tip tilted out (+x) stays under the slope
+    const m = boxes([[0, 0, 0, 2, 10, 10], [2, 0, 3, 6, 10, 4], [2, 0, 9, 12, 10, 10]]);
+    const P = m.positions, low = 9 - 10 * Math.tan((25 * Math.PI) / 180);
+    // the roof's bottom corners at x 12 (vertices 1 and 2 of its box) brought down
+    for (const v of [16 + 1, 16 + 2]) P[3 * v + 2] = low;
+    const { r } = await fix({ P, I: m.indices });
+    expect(r.after.issues.overhangs.filter((o) => !o.minor).length).toBe(0);
+    const sup = r.fixes.filter((f) => f.what === 'support');
+    // a support stands where its lowest shape starts: on the ledge (z 4) or the plate
+    const foot = (f: (typeof sup)[number]) => f.shapes.reduce((a, s) => (s.t === 'cone' && s.z0 < a.z0 ? s : a), { z0: Infinity, x: 0 } as { z0: number; x: number });
+    const onLedge = sup.filter((f) => Math.abs(foot(f).z0 - 4) < 0.5);
+    const tilted = sup.filter((f) => f.shapes.some((s) => s.t === 'rod'));
+    expect(tilted.length).toBeGreaterThan(0);
+    for (const f of tilted) expect(foot(f).z0).toBeLessThan(0.5);
+    // over the ledge, supports stand on it only close to the wall, where no tip tilted out clears the ledge
+    for (const f of onLedge) expect(foot(f).x).toBeLessThan(3.5);
+  });
+  it('lands a tilted tip on the raft a pre-supported model came with, not on the part', async () => {
+    // the model's own raft (1 mm, over the whole plate area), a wall on it, a ledge at z 4–5 to x 6 and a slab at z
+    // 9–10 to x 10: under the slab, past the ledge, the raft is the plate
+    const { r } = await fix([[-6, -6, 0, 22, 16, 1], [0, 0, 1, 2, 10, 10], [2, 0, 4, 6, 10, 5], [2, 0, 9, 10, 10, 10]], { raft: false });
+    expect(r.after.issues.overhangs.filter((o) => !o.minor).length).toBe(0);
+    const sup = r.fixes.filter((f) => f.what === 'support');
+    const tilted = sup.filter((f) => f.shapes.some((s) => s.t === 'rod'));
+    expect(tilted.length).toBeGreaterThan(0);
+    // the tilted ones stand on the raft (their shaft's bottom within it), none on the ledge
+    for (const f of tilted) expect(Math.min(...f.shapes.map((s) => (s.t === 'cone' ? s.z0 : Infinity)))).toBeLessThan(1.1);
+    const onLedge = sup.filter((f) => f.shapes.some((s) => s.t === 'cone' && s.z0 > 4.5 && s.z0 < 5.5));
+    for (const f of onLedge) { const c = f.shapes.find((s) => s.t === 'cone') as { x: number }; expect(c.x).toBeLessThan(3.5); }
+  });
   it('reaches past a wide ledge to the plate with a longer tilted tip, where a short one cannot', async () => {
     // a wall, a 6 mm ledge off it at z 3–4, and a slab at z 9–10 over it reaching to x 10: a short tilted tip
     // (at most ~1.8 mm sideways) clears the ledge's edge at x 8 only from x 6.2 on; a long one from about x 4

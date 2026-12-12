@@ -8,7 +8,7 @@ import { AT_RISK } from '../peel';
 import { resinRun, type ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import { QSTRIDE, type ColumnHits } from './columns';
-import { BEND_L_FAR, bendQueries, buildFixes, columnQueries, layersNeeded, onPartSupports, pickBends, planRequests, RAFT_H, shortSupports, supportRafts, type Bend, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
+import { atBase, BEND_L, BEND_L_FAR, bendQueries, buildFixes, columnQueries, layersNeeded, onPartSupports, pickBends, planRequests, RAFT_H, shortSupports, supportRafts, type Bend, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
 import { fixLayer, noGeom, shapesBox, slabOutline, zSpan, type FixGeom, type Shape } from './shapes';
 
 export const MAX_ROUNDS = 4;
@@ -211,15 +211,22 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
       const want = new Set([...short, ...onPart]), bq = { cands: allBends.cands.filter((c) => want.has(c.i)), q: allBends.q };
       if (bq.cands.length) bends = pickBends(g, bq, part(nMain, probed.solidBelow.length), new Set(onPart));
     }
-    // supports still standing on the part: longer tilted tips, reaching farther out past the part to the plate (a
-    // second pass through the layers, only for those)
-    const stuck = onPart.filter((i) => !bends?.has(i));
+    // supports still standing on the part, straight or on a short tilted tip, and short ones with no tip yet: a
+    // second pass through the layers, only for those, with longer tilted tips too, reaching farther out past the
+    // part, and the face's own slope near the contact not counted as in the way (what is under the contact, now
+    // known, still is). One that lands on the plate (or a raft on it) replaces a tip landing on the part
+    const offPlate = (i: number) => { const b = bends?.get(i); return !b || !atBase(g, b.L); };
+    const stuck = [...new Set([...onPart, ...short])].filter(offPlate);
     if (stuck.length) {
-      const far = bendQueries(g, plan, stuck, BEND_L_FAR);
+      const floor = (i: number) => (hits.solidBelow[i] < 0 ? 0 : g.z0 + (hits.solidBelow[i] + 1) * g.layerHeight);
+      const far = bendQueries(g, plan, stuck, [...BEND_L, ...BEND_L_FAR], floor);
       if (far.cands.length) {
         step('finding a way to the plate', 0.32);
-        const got = pickBends(g, far, await env.columns(g, probeGeom, far.q), new Set(stuck));
-        if (got.size) { bends ??= new Map(); for (const [i, b] of got) bends.set(i, b); }
+        const got = pickBends(g, far, await env.columns(g, probeGeom, far.q), new Set(onPart));
+        for (const [i, b] of got) {
+          const old = bends?.get(i);
+          if (!old || (atBase(g, b.L) && !atBase(g, old.L))) (bends ??= new Map()).set(i, b);
+        }
       }
     }
     const built = buildFixes(g, plan, hits, nextId(), round, env.s, bends);
