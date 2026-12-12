@@ -4,7 +4,7 @@ import { flatRegion } from '../io/orient';
 import { placement, plateOrigin, type PlateLayout, type SceneObject } from '../io/plates';
 import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { shapesTris } from '../resin/fix/shapes';
-import { holeRods } from '../resin/partcut';
+import { cavityMesh, holeRods } from '../resin/partcut';
 import { LAYER_COLORS } from '../resin/result';
 
 /** holes cut through a part (resin), as in the layer legend */
@@ -33,6 +33,8 @@ const ORANGE = ['#fde5d6', '#fbc4a3', '#f8a271', '#f47230', '#d45a1c', '#a84410'
 export const STATUS = { good: '#0aac23', warning: '#fbb315', critical: '#dc3c3d' };
 const NEUTRAL = '#b8bcc2';
 const PART = 0xa9b0ba, PART_OTHER = 0x7d838c, BRIM = 0x8c939c;
+/** a hollow's inside surface: darker than the part, so the walls between read through it */
+const CAVITY = 0x3e4754;
 
 /** A plate number lying on the plate's front-left corner, like Bambu Studio's. */
 function plateLabel(n: number, selected: boolean, ox: number, oy: number, size: number) {
@@ -310,7 +312,28 @@ export class Viewer {
     this.holeMode = on;
     this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
   }
-  /** A part's drain holes, drawn as see-through red rods (rebuilt when they change). */
+  /**
+   * A hollowed part's cavity, drawn inside it (rebuilt when it changes): hidden while the part is opaque, seen through
+   * it when see-through, so the walls' thickness shows.
+   */
+  private showCavity(m: THREE.Mesh, o: SceneObject) {
+    const cav = this.lifted ? cavityMesh(o) : null;
+    const old = m.getObjectByName('cavity') as THREE.Mesh | undefined;
+    if (old && old.userData.src === cav) return;
+    if (old) { m.remove(old); old.geometry.dispose(); (old.material as THREE.Material).dispose(); }
+    if (!cav) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(cav.positions, 3));
+    g.setIndex(new THREE.BufferAttribute(cav.indices, 1));
+    g.computeVertexNormals();
+    const c = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: CAVITY, roughness: 0.7, metalness: 0.05, side: THREE.DoubleSide }));
+    c.name = 'cavity';
+    c.userData.src = cav;
+    c.renderOrder = 3.4; // before the faded part (3.5), which writes no depth
+    c.raycast = () => {}; // clicks land on the part's own surface
+    m.add(c);
+  }
+  /** A part's drain holes, drawn as see-through rods (rebuilt when they change). */
   private showHoles(m: THREE.Mesh, o: SceneObject) {
     const key = this.lifted && o.holes?.length ? o.holes.map((h) => `${h.p.join(',')}|${h.d}|${h.len}`).join(';') + `|${o.rot.join(',')}` : '';
     const old = m.getObjectByName('holes') as THREE.Mesh | undefined;
@@ -715,6 +738,7 @@ export class Viewer {
       }
       m.position.set(o.x, o.y, this.lifted ? (o.lift ?? 0) : 0);
       this.showClean(m, o);
+      this.showCavity(m, o);
       this.showHoles(m, o);
     }
     this.tintObjects();
@@ -981,8 +1005,8 @@ export class Viewer {
     this.voidGroup.visible = this.mode === 'layer';
     this.applyOverlayClip();
     // the Layers view, see-through: the part (and auto-fix's supports, and the layer's image) faded, so the issues
-    // painted inside show
-    const see = this.seeThrough && this.mode === 'layer';
+    // painted inside show; in resin the Model view too (a hollow's walls show)
+    const see = this.seeThrough && (this.mode === 'layer' || (this.mode === 'model' && this.lifted));
     for (const mesh of this.objMeshes.values()) {
       const m = mesh.material as THREE.MeshStandardMaterial;
       m.opacity = ghost ? 0.18 : see ? this.seeOpacity : 1;
