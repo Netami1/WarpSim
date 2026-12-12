@@ -10,7 +10,7 @@ import { gapLayers } from '../src/resin/cure';
 import { autoFix, geomOf, type FixEnv } from '../src/resin/fix/autofix';
 import { probeColumns } from '../src/resin/fix/columns';
 import { fixedStl } from '../src/resin/fix/export';
-import { fixedSource, withFixes, type FixGeom } from '../src/resin/fix/shapes';
+import { fixedSource, withFixes, zSpan, type FixGeom } from '../src/resin/fix/shapes';
 import { overhangReach } from '../src/resin/issues';
 import { gridFor, LayerSweep, scanLayers, sliceOne, zRanges, type Grid, type LayerFacts, type Tris } from '../src/resin/layerscan';
 import { poseRotation, resinOrient } from '../src/resin/orient';
@@ -54,7 +54,12 @@ async function supported(i: number) {
   const before = resinRun(facts, g, s, reach, gaps);
   const r = await autoFix(env, g, before, facts);
   const geom = geomOf(r.fixes);
-  console.log(`pose ${i + 1}: before`, left(before), 'after', left(r.after), 'weak', r.after.loads.weak.length, 'supports', geom.add.length, 'cuts', geom.cut.length);
+  const sup = r.fixes.filter((f) => f.on && f.what === 'support'), onPlate = sup.filter((f) => f.shapes.some((x) => (x.t === 'cone' && x.z0 <= 0) || x.t === 'slab')).length;
+  if (process.env.WHERE) for (const f of sup) if (!f.shapes.some((x) => (x.t === 'cone' && x.z0 <= 0) || x.t === 'slab')) {
+    const zs = f.shapes.map((x) => zSpan(x)), lo = Math.min(...zs.map((z) => z[0])), hi = Math.max(...zs.map((z) => z[1])), c = f.shapes.find((x) => x.t === 'cone') as { x: number; y: number } | undefined;
+    console.log('  on part:', f.for.kind, 'xy', c ? `${c.x.toFixed(1)},${c.y.toFixed(1)}` : '?', 'z', lo.toFixed(2), '->', hi.toFixed(2), 'bent', f.shapes.some((x) => x.t === 'rod'));
+  }
+  console.log(`pose ${i + 1}: before`, left(before), 'after', left(r.after), 'weak', r.after.loads.weak.length, 'supports', sup.length, `(${onPlate} on the plate, ${sup.length - onPlate} on the part)`, 'cuts', geom.cut.length);
   return { m, geom, ok: clean(r.after) };
 }
 

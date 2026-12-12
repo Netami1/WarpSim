@@ -57,6 +57,11 @@ export const MIN_SUPPORT_L = 1.0;
  */
 export const BEND_DEG = [30, 45];
 export const BEND_L = [1.5, 2.5];
+/**
+ * Longer tilted tips, tried in a second probe for supports that would still stand on the part: they reach up to
+ * about 4 mm past the part's edge below, so the shaft stands on the plate instead (mm).
+ */
+export const BEND_L_FAR = [4, 6];
 const BEND_DIRS = 12;
 /** Room kept between a tilted tip and the part, beyond the tip's own radius, mm. */
 const BEND_CLEAR = 0.1;
@@ -69,8 +74,20 @@ export const MAX_SIDE_WALL = 6;
 export const TARGET_RATIO = 0.6;
 /** At most this many tips added for one weak spot in one round. */
 const MAX_WEAK_TIPS = 40;
-/** Raft: thickness, least margin around the feet, and widest margin worth adding, mm. */
-export const RAFT_H = 0.5;
+/**
+ * Rafts, shaped like Blueprint Studio's (measured from its supported export): 1 mm thick, reaching RAFT_EDGE past the
+ * supports' axes at the plate and growing 1 mm more to its top (a 45° edge, narrower at the plate, so a scraper gets
+ * under it), with round holes in the gaps between supports, 3 mm across at the plate and 5 mm at the top, which
+ * loosen its hold on the plate and let resin through. Thickness, edge, growth per mm of height (mm).
+ */
+export const RAFT_H = 1;
+export const RAFT_EDGE = 2;
+export const RAFT_GROW = 1;
+/** Raft holes: radius at the plate and at the top, least room to a support's axis, least spacing (mm). */
+const RAFT_HOLE_R0 = 1.5, RAFT_HOLE_R1 = 2.5, RAFT_HOLE_CLEAR = 3.3, RAFT_HOLE_GAP = 6;
+/** Supports' feet farther apart than this stand on rafts of their own (mm). */
+const RAFT_JOIN = 10;
+/** A raft under a part's own feet (the grip fix): least margin around them, and widest worth adding, mm. */
 const RAFT_MARGIN = 1;
 const RAFT_MAX_MARGIN = 15;
 
@@ -592,7 +609,10 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
     let m = RAFT_MARGIN;
     while (m <= RAFT_MAX_MARGIN && polyArea(grownHull(hull0, m)) < need) m += 0.5;
     if (m > RAFT_MAX_MARGIN) { skips.push({ for: f, why: `it would need a raft over ${mm2(need)} mm²: lift slower, or print it on the plate` }); continue; }
-    pads.push({ shape: { t: 'slab', pts: grownHull(hull0, m), z0: 0, z1: RAFT_H }, for: f });
+    // its holes kept clear of the feet (a sample of their outline points)
+    const feet: [number, number][] = [];
+    for (let i = 0; i < pts.length; i += 2 * Math.max(1, Math.floor(pts.length / 4000))) feet.push([pts[i], pts[i + 1]]);
+    pads.push({ shape: raftShape(grownHull(hull0, m), feet), for: f });
   }
   return { supports, holes, side, pads, fills, skips };
 }
@@ -655,13 +675,13 @@ interface BendCand { i: number; j: Vec3; c: Vec3; deg: number; len: number; q0: 
  * path in short stretches (each must be clear of the part, its radius plus BEND_CLEAR around it, over its own
  * layers), then the shaft straight down from the joint (where anything within the shaft's radius stops it).
  */
-export function bendQueries(g: Grid, plan: { supports: SupportReq[] }, short: number[]) {
+export function bendQueries(g: Grid, plan: { supports: SupportReq[] }, short: number[], lengths = BEND_L) {
   const h = g.layerHeight, list: { x: number; y: number; r: number; k: number; kMin: number }[] = [], cands: BendCand[] = [];
   const layerOf = (z: number) => Math.floor((z - g.z0) / h);
   for (const i of short) {
     const r = plan.supports[i], rt = r.d / 2, rs = Math.max(rt, SHAFT_D / 2), c: Vec3 = [r.x, r.y, g.z0 + r.k * h];
     for (const deg of BEND_DEG)
-      for (const len of BEND_L)
+      for (const len of lengths)
         for (let a = 0; a < BEND_DIRS; a++) {
           const th = (deg * Math.PI) / 180, ph = (2 * Math.PI * a) / BEND_DIRS;
           const u: Vec3 = [Math.sin(th) * Math.cos(ph), Math.sin(th) * Math.sin(ph), Math.cos(th)];
@@ -769,6 +789,72 @@ export function buildFixes(g: Grid, plan: ReturnType<typeof planRequests>, hits:
   for (const pd of plan.pads) fixes.push({ id: nextId++, op: 'add', what: 'raft', shapes: [pd.shape], for: pd.for, round, on: true });
   for (const fl of plan.fills) fixes.push({ id: nextId++, op: 'add', what: 'fill', shapes: fl.shapes, for: fl.for, round, on: true });
   return { fixes, skips };
+}
+
+/**
+ * A raft whose outline at the plate is the convex polygon `base`: flaring out to its top, with holes where they keep
+ * RAFT_HOLE_CLEAR from every point of `feet` and the edge, at least RAFT_HOLE_GAP apart, roomiest spots first.
+ */
+export function raftShape(base: number[], feet: [number, number][]): Shape {
+  const P = convexHull(base), n = P.length / 2, holes: [number, number, number, number][] = [];
+  // inside the outline by at least the hole's radius at the plate and a wall: distance to each edge, the outline anticlockwise
+  const inset = (x: number, y: number) => {
+    let d = Infinity;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, ex = P[2 * j] - P[2 * i], ey = P[2 * j + 1] - P[2 * i + 1], l = Math.hypot(ex, ey) || 1;
+      d = Math.min(d, ((x - P[2 * i]) * ey - (y - P[2 * i + 1]) * ex) / -l);
+    }
+    return d;
+  };
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < P.length; i += 2) { x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); y0 = Math.min(y0, P[i + 1]); y1 = Math.max(y1, P[i + 1]); }
+  const cand: [number, number, number][] = [], step = 0.5;
+  // feet bucketed, for the nearest-foot distance
+  const B = new Map<number, [number, number][]>(), bk = (x: number, y: number) => Math.floor(x / 4) * 100003 + Math.floor(y / 4);
+  for (const f of feet) { const k = bk(f[0], f[1]); (B.get(k) ?? B.set(k, []).get(k)!).push(f); }
+  const nearFoot = (x: number, y: number) => {
+    let d = Infinity;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const f of B.get(bk(x + 4 * a, y + 4 * b)) ?? []) d = Math.min(d, Math.hypot(f[0] - x, f[1] - y));
+    return d;
+  };
+  for (let y = y0; y <= y1; y += step) for (let x = x0; x <= x1; x += step) {
+    if (inset(x, y) < RAFT_HOLE_R0 + 0.8) continue;
+    const d = nearFoot(x, y);
+    if (d >= RAFT_HOLE_CLEAR) cand.push([x, y, Math.min(d, 8)]);
+  }
+  cand.sort((a, b) => b[2] - a[2]);
+  for (const [x, y] of cand) if (holes.every((h) => Math.hypot(h[0] - x, h[1] - y) >= RAFT_HOLE_GAP)) holes.push([x, y, RAFT_HOLE_R0, RAFT_HOLE_R1]);
+  return { t: 'slab', pts: P, z0: 0, z1: RAFT_H, grow: RAFT_GROW, holes };
+}
+
+/** Where a support stands on the plate: the centre of its foot, or null when it stands on the part. */
+export function footOf(f: Fix): [number, number] | null {
+  if (f.what !== 'support' || !f.on) return null;
+  for (const s of f.shapes) if (s.t === 'cone' && s.z0 <= 0 && s.r0 > s.r1) return [s.x, s.y];
+  return null;
+}
+
+/**
+ * Rafts under the supports standing on the plate: feet within RAFT_JOIN of each other share one, the convex outline
+ * of their feet grown by RAFT_EDGE at the plate.
+ */
+export function supportRafts(fixes: Fix[]): { shape: Shape; at: At }[] {
+  const feet = fixes.map(footOf).filter((p): p is [number, number] => !!p);
+  if (!feet.length) return [];
+  // single-linkage groups, through a grid of RAFT_JOIN cells
+  const par = feet.map((_, i) => i), find = (i: number): number => (par[i] === i ? i : (par[i] = find(par[i])));
+  const cell = new Map<string, number[]>(), ck = (x: number, y: number) => `${Math.floor(x / RAFT_JOIN)},${Math.floor(y / RAFT_JOIN)}`;
+  feet.forEach(([x, y], i) => (cell.get(ck(x, y)) ?? cell.set(ck(x, y), []).get(ck(x, y))!).push(i));
+  feet.forEach(([x, y], i) => {
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++)
+      for (const j of cell.get(ck(x + a * RAFT_JOIN, y + b * RAFT_JOIN)) ?? []) if (j < i && Math.hypot(feet[j][0] - x, feet[j][1] - y) <= RAFT_JOIN) par[find(i)] = find(j);
+  });
+  const groups = new Map<number, [number, number][]>();
+  feet.forEach((p, i) => (groups.get(find(i)) ?? groups.set(find(i), []).get(find(i))!).push(p));
+  return [...groups.values()].map((g) => {
+    const cx = g.reduce((a, p) => a + p[0], 0) / g.length, cy = g.reduce((a, p) => a + p[1], 0) / g.length;
+    return { shape: raftShape(grownHull(g.flat(), RAFT_EDGE), g), at: [cx, cy, 0] as At };
+  });
 }
 
 const mm2 = (a: number) => Math.round(a).toLocaleString('en-US');

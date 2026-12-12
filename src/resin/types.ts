@@ -86,4 +86,6 @@ export interface ResinSettings {
   curl: boolean;
   /** auto-fix fills in a suction cup it cannot vent (missing in settings saved before it: on) */
   fillCups?: boolean;
+  /** auto-fix stands the supports it puts on the plate on a raft (missing in settings saved before it: on) */
+  raft?: boolean;
 }

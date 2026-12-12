@@ -13,8 +13,12 @@ export interface Cone { t: 'cone'; x: number; y: number; z0: number; z1: number;
 export interface Rod { t: 'rod'; a: Vec3; b: Vec3; r: number; r1?: number }
 /** A sphere of radius r about c. */
 export interface Ball { t: 'ball'; c: Vec3; r: number }
-/** A flat slab: a simple polygon pts (x, y pairs, either way round; convex for a raft, any outline for a filled cup) from z0 to z1. */
-export interface Slab { t: 'slab'; pts: number[]; z0: number; z1: number }
+/**
+ * A flat slab: a simple polygon pts (x, y pairs, either way round; convex for a raft, any outline for a filled cup)
+ * from z0 to z1. A raft's convex outline can grow outward with height, `grow` mm per mm (1: a 45° edge, narrower at
+ * the plate, so a scraper gets under it), and have round holes through it, each [x, y, r at z0, r at z1].
+ */
+export interface Slab { t: 'slab'; pts: number[]; z0: number; z1: number; grow?: number; holes?: [number, number, number, number][] }
 export type Shape = Cone | Rod | Slab | Ball;
 
 /** The shapes switched on, split by what they do. */
@@ -26,7 +30,7 @@ export const geomEmpty = (f: FixGeom | null | undefined) => !f || (f.add.length 
 /** The shapes moved by (dx, dy, dz). */
 export function moveGeom(f: FixGeom, dx: number, dy: number, dz: number): FixGeom {
   const mv = (s: Shape): Shape => s.t === 'cone' ? { ...s, x: s.x + dx, y: s.y + dy, z0: s.z0 + dz, z1: s.z1 + dz }
-    : s.t === 'slab' ? { ...s, pts: s.pts.map((v, i) => v + (i % 2 ? dy : dx)), z0: s.z0 + dz, z1: s.z1 + dz }
+    : s.t === 'slab' ? { ...s, pts: s.pts.map((v, i) => v + (i % 2 ? dy : dx)), z0: s.z0 + dz, z1: s.z1 + dz, holes: s.holes?.map(([x, y, r0, r1]) => [x + dx, y + dy, r0, r1] as [number, number, number, number]) }
     : s.t === 'ball' ? { ...s, c: [s.c[0] + dx, s.c[1] + dy, s.c[2] + dz] }
     : { ...s, a: [s.a[0] + dx, s.a[1] + dy, s.a[2] + dz], b: [s.b[0] + dx, s.b[1] + dy, s.b[2] + dz] };
   return { add: f.add.map(mv), cut: f.cut.map(mv) };
@@ -121,7 +125,8 @@ function drawShape(s: Shape, z: number, F: Frame, out: Spans, atLeastOne: boolea
   if (s.t === 'slab') {
     if (z < s.z0 || z > s.z1) return;
     // even-odd crossings of the row's centre line (each edge counted on [lower y, upper y), so a vertex on the line counts once)
-    const P = s.pts, n = P.length / 2, xs: number[] = [];
+    const P = slabOutline(s, z), n = P.length / 2, xs: number[] = [];
+    const f = (z - s.z0) / Math.max(1e-9, s.z1 - s.z0), holes = s.holes?.map(([x, y, r0, r1]) => [x, y, r0 + (r1 - r0) * f]);
     let ylo = Infinity, yhi = -Infinity;
     for (let i = 1; i < P.length; i += 2) { ylo = Math.min(ylo, P[i]); yhi = Math.max(yhi, P[i]); }
     for (let j = jLo(ylo), j1 = jHi(yhi); j <= j1; j++) {
@@ -132,7 +137,16 @@ function drawShape(s: Shape, z: number, F: Frame, out: Spans, atLeastOne: boolea
         if ((ay <= y && y < by) || (by <= y && y < ay)) xs.push(ax + ((y - ay) * (bx - ax)) / (by - ay));
       }
       xs.sort((a, b) => a - b);
-      for (let q = 0; q + 1 < xs.length; q += 2) out.push(j, iLo(xs[q]), iHi(xs[q + 1]));
+      for (let q = 0; q + 1 < xs.length; q += 2) {
+        if (!holes?.length) { out.push(j, iLo(xs[q]), iHi(xs[q + 1])); continue; }
+        // the holes this row crosses, taken out of the span
+        let a = iLo(xs[q]);
+        const b = iHi(xs[q + 1]), cuts: [number, number][] = [];
+        for (const [hx, hy, r] of holes) { const w2 = r * r - (y - hy) ** 2; if (w2 > 0) { const w = Math.sqrt(w2); cuts.push([Math.ceil((hx - w - ox) / px - 0.5), Math.floor((hx + w - ox) / px - 0.5)]); } }
+        cuts.sort((u, v) => u[0] - v[0]);
+        for (const [c0, c1] of cuts) { if (c1 < a) continue; if (c0 > b) break; out.push(j, a, Math.min(b, c0 - 1)); a = Math.max(a, c1 + 1); }
+        out.push(j, a, b);
+      }
     }
     return;
   }
@@ -224,6 +238,7 @@ export function shapeTris(s: Shape, seg = 24): number[] {
       }
     return out;
   }
+  if (s.t === 'slab' && (s.grow || s.holes?.length)) return raftTris(s);
   if (s.t === 'slab') {
     // anticlockwise from above, the caps by ear clipping (any simple outline), the sides as quads
     let P = s.pts, n = P.length / 2, A = 0;
@@ -268,6 +283,70 @@ export function shapeTris(s: Shape, seg = 24): number[] {
   return out;
 }
 
+/** A polygon (x, y pairs) anticlockwise. */
+function ccw(P: number[]): number[] {
+  let A = 0;
+  const n = P.length / 2;
+  for (let i = 0; i < n; i++) { const j = (i + 1) % n; A += P[2 * i] * P[2 * j + 1] - P[2 * j] * P[2 * i + 1]; }
+  if (A >= 0) return P;
+  const Q: number[] = [];
+  for (let i = n - 1; i >= 0; i--) Q.push(P[2 * i], P[2 * i + 1]);
+  return Q;
+}
+/** A convex polygon (anticlockwise) moved out by d, each corner along its bisector: the same corners, so the sides join up. */
+export function offsetConvex(P: number[], d: number): number[] {
+  if (!d) return P;
+  const n = P.length / 2, out: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i + n - 1) % n, b = (i + 1) % n;
+    // outward normals of the edges into and out of corner i
+    const e1 = [P[2 * i] - P[2 * a], P[2 * i + 1] - P[2 * a + 1]], e2 = [P[2 * b] - P[2 * i], P[2 * b + 1] - P[2 * i + 1]];
+    const l1 = Math.hypot(e1[0], e1[1]) || 1, l2 = Math.hypot(e2[0], e2[1]) || 1;
+    const n1 = [e1[1] / l1, -e1[0] / l1], n2 = [e2[1] / l2, -e2[0] / l2], k = d / Math.max(0.2, 1 + n1[0] * n2[0] + n1[1] * n2[1]);
+    out.push(P[2 * i] + (n1[0] + n2[0]) * k, P[2 * i + 1] + (n1[1] + n2[1]) * k);
+  }
+  return out;
+}
+/** A slab's outline at height z: its own, or grown with height (a raft's flared edge). */
+export const slabOutline = (s: Slab, z: number) => (s.grow ? offsetConvex(ccw(s.pts), s.grow * Math.max(0, Math.min(z, s.z1) - s.z0)) : s.pts);
+
+/** A raft's closed triangles: the caps with their holes, the flared sides, and each hole's tapered wall. */
+function raftTris(s: Slab, seg = 16): number[] {
+  const out: number[] = [], tri = (a: number[], b: number[], c: number[]) => out.push(...a, ...b, ...c);
+  const P0 = ccw(s.pts), P1 = slabOutline({ ...s, pts: P0 }, s.z1), n = P0.length / 2, H = s.holes ?? [];
+  // hole rings clockwise (as holes in a cap), at the bottom and top radii
+  const ring = (h: [number, number, number, number], r: number) => Array.from({ length: seg }, (_, q) => {
+    const a = (-2 * Math.PI * q) / seg;
+    return [h[0] + r * Math.cos(a), h[1] + r * Math.sin(a)];
+  });
+  const lo = H.map((h) => ring(h, h[2])), hi = H.map((h) => ring(h, h[3]));
+  const cap = (P: number[], rings: number[][][], z: number, up: boolean) => {
+    const V = Array.from({ length: P.length / 2 }, (_, i) => new Vector2(P[2 * i], P[2 * i + 1]));
+    const HV = rings.map((r) => r.map(([x, y]) => new Vector2(x, y))), all = [...V, ...HV.flat()];
+    for (const t of ShapeUtils.triangulateShape(V, HV)) {
+      const [a, b0, c0] = t.map((i) => all[i]), cz = (b0.x - a.x) * (c0.y - a.y) - (b0.y - a.y) * (c0.x - a.x);
+      const [b, c] = (cz >= 0) === up ? [b0, c0] : [c0, b0];
+      tri([a.x, a.y, z], [b.x, b.y, z], [c.x, c.y, z]);
+    }
+  };
+  cap(P0, lo, s.z0, false);
+  cap(P1, hi, s.z1, true);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    tri([P0[2 * i], P0[2 * i + 1], s.z0], [P0[2 * j], P0[2 * j + 1], s.z0], [P1[2 * j], P1[2 * j + 1], s.z1]);
+    tri([P0[2 * i], P0[2 * i + 1], s.z0], [P1[2 * j], P1[2 * j + 1], s.z1], [P1[2 * i], P1[2 * i + 1], s.z1]);
+  }
+  // hole walls face the hole's axis: the rings run clockwise, so the same winding as the outer sides faces in
+  H.forEach((_, h) => {
+    for (let q = 0; q < seg; q++) {
+      const p = (q + 1) % seg, a = lo[h][q], b = lo[h][p], c = hi[h][p], d = hi[h][q];
+      tri([a[0], a[1], s.z0], [b[0], b[1], s.z0], [c[0], c[1], s.z1]);
+      tri([a[0], a[1], s.z0], [c[0], c[1], s.z1], [d[0], d[1], s.z1]);
+    }
+  });
+  return out;
+}
+
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const norm = (a: Vec3): Vec3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
@@ -290,7 +369,7 @@ export function shapesBox(list: Shape[]): [number, number, number, number, numbe
   };
   for (const s of list) {
     if (s.t === 'cone') { const r = Math.max(s.r0, s.r1); grow(s.x, s.y, s.z0, 0); grow(s.x, s.y, s.z1, 0); b[0] = Math.min(b[0], s.x - r); b[1] = Math.min(b[1], s.y - r); b[3] = Math.max(b[3], s.x + r); b[4] = Math.max(b[4], s.y + r); }
-    else if (s.t === 'slab') { for (let i = 0; i < s.pts.length; i += 2) { grow(s.pts[i], s.pts[i + 1], s.z0, 0); grow(s.pts[i], s.pts[i + 1], s.z1, 0); } }
+    else if (s.t === 'slab') { const T = slabOutline(s, s.z1); for (let i = 0; i < s.pts.length; i += 2) grow(s.pts[i], s.pts[i + 1], s.z0, 0); for (let i = 0; i < T.length; i += 2) grow(T[i], T[i + 1], s.z1, 0); }
     else if (s.t === 'ball') grow(...s.c, s.r);
     else { grow(...s.a, s.r); grow(...s.b, s.r1 ?? s.r); }
   }

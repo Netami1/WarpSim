@@ -27,6 +27,7 @@ export function defaultResinSettings(printer: ResinPrinter = DEFAULT_RESIN_PRINT
     pitch: 0,
     curl: true,
     fillCups: true,
+    raft: true,
   }, printer);
 }
 

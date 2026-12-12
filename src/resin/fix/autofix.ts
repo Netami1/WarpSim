@@ -3,13 +3,13 @@
 // layers come from `FixEnv`, the worker pool in the app and the same code in one thread in the tests.
 import { gapLayers } from '../cure';
 import type { At } from '../issues';
-import { slopeWindow, type Grid, type LayerFacts, type Runs } from '../layerscan';
+import { runsOp, slopeWindow, type Grid, type LayerFacts, type Runs } from '../layerscan';
 import { AT_RISK } from '../peel';
 import { resinRun, type ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import { QSTRIDE, type ColumnHits } from './columns';
-import { bendQueries, buildFixes, columnQueries, layersNeeded, onPartSupports, pickBends, planRequests, shortSupports, type Bend, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
-import { shapesBox, zSpan, type FixGeom } from './shapes';
+import { BEND_L_FAR, bendQueries, buildFixes, columnQueries, layersNeeded, onPartSupports, pickBends, planRequests, RAFT_H, shortSupports, supportRafts, type Bend, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
+import { fixLayer, noGeom, shapesBox, slabOutline, zSpan, type FixGeom, type Shape } from './shapes';
 
 export const MAX_ROUNDS = 4;
 
@@ -102,6 +102,24 @@ export async function scanAgain(env: FixEnv, g: Grid, fixes: Fix[], added: Fix[]
   return out;
 }
 
+/** Room kept between a raft's top and the part over it, mm: closer, the raft is left out (it would fuse to the part). */
+const RAFT_CLEAR = 0.5;
+
+/** The rafts that keep RAFT_CLEAR below the part: the part's own layers up to there, against each raft's top outline. */
+async function raftsClear(env: FixEnv, g: Grid, rafts: { shape: Shape; at: At }[]) {
+  const h = g.layerHeight, k1 = Math.min(g.nLayers - 1, Math.floor((RAFT_H + RAFT_CLEAR - g.z0) / h - 0.5));
+  if (k1 < 0 || !rafts.length) return rafts;
+  const ks = new Set<number>();
+  for (let k = Math.max(0, Math.ceil(-g.z0 / h - 0.5)); k <= k1; k++) ks.add(k);
+  const model = await env.layers(g, noGeom(), ks);
+  return rafts.filter((r) => {
+    if (r.shape.t !== 'slab') return true;
+    const top: Shape = { t: 'slab', pts: slabOutline(r.shape, r.shape.z1), z0: -1e3, z1: 1e3 }, add = { add: [top], cut: [] };
+    for (const [k, R] of model) { const t = fixLayer(add, g, k).add; if (t && runsOp(R, t, 'and').x0.length) return false; }
+    return true;
+  });
+}
+
 /** Every issue of a run worth fixing, as (kind, place, size) for comparing runs. */
 function issueList(r: ResinRun) {
   const out: { kind: FixFor; at: At; size: number; text: string }[] = [];
@@ -149,6 +167,9 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
   const fixes: Fix[] = [];
   let run = first, facts = firstFacts, g = g0, rounds = 0;
   const skipOf = new Map<string, Skip>();
+  // the rafts under the supports, made again each round for all the supports on the plate so far
+  const raftIds = new Set<number>();
+  const nextId = () => fixes.reduce((m, f) => Math.max(m, f.id), 0) + 1;
   const key = (f: Skip['for']) => `${f.kind}:${f.at.map((v) => v.toFixed(1)).join(',')}`;
   for (let round = 1; round <= MAX_ROUNDS; round++) {
     // rounds that tried the issue (a round adds many supports for one issue)
@@ -157,6 +178,9 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
     const step = (t: string, f: number) => onProgress(`Round ${round}: ${t}`, ((round - 1) + f) / MAX_ROUNDS);
     step('reading the layers to fix', 0);
     const geom = geomOf(fixes);
+    // supports are probed without the rafts: one that would land on a raft stands on the plate, and the raft is
+    // made again round it
+    const probeGeom = geomOf(fixes.filter((f) => f.what !== 'raft'));
     const layers = await env.layers(g, geom, layersNeeded(p));
     const plan = planRequests(p, layers);
     // issues already tried twice are left: a third identical answer would not do better
@@ -176,7 +200,7 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
     const main = columnQueries(plan.supports, plan.holes), allBends = bendQueries(g, plan, plan.supports.map((_, i) => i));
     const q = new Float64Array(main.length + allBends.q.length);
     q.set(main); q.set(allBends.q, main.length);
-    const probed = await env.columns(g, geom, q), nMain = main.length / QSTRIDE;
+    const probed = await env.columns(g, probeGeom, q), nMain = main.length / QSTRIDE;
     const part = (a: number, b: number): ColumnHits => ({ solidBelow: probed.solidBelow.subarray(a, b), emptyBelow: probed.emptyBelow.subarray(a, b), emptyAbove: probed.emptyAbove.subarray(a, b) });
     const hits = part(0, nMain);
     // faces too close above the part for a support straight down, and supports that would stand on the part:
@@ -187,17 +211,40 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
       const want = new Set([...short, ...onPart]), bq = { cands: allBends.cands.filter((c) => want.has(c.i)), q: allBends.q };
       if (bq.cands.length) bends = pickBends(g, bq, part(nMain, probed.solidBelow.length), new Set(onPart));
     }
-    const built = buildFixes(g, plan, hits, fixes.length + 1, round, env.s, bends);
+    // supports still standing on the part: longer tilted tips, reaching farther out past the part to the plate (a
+    // second pass through the layers, only for those)
+    const stuck = onPart.filter((i) => !bends?.has(i));
+    if (stuck.length) {
+      const far = bendQueries(g, plan, stuck, BEND_L_FAR);
+      if (far.cands.length) {
+        step('finding a way to the plate', 0.32);
+        const got = pickBends(g, far, await env.columns(g, probeGeom, far.q), new Set(stuck));
+        if (got.size) { bends ??= new Map(); for (const [i, b] of got) bends.set(i, b); }
+      }
+    }
+    const built = buildFixes(g, plan, hits, nextId(), round, env.s, bends);
     for (const s of built.skips) skipOf.set(key(s.for), s);
     if (!built.fixes.length) break;
     fixes.push(...built.fixes);
+    const added = [...built.fixes];
+    if (env.s.raft !== false) {
+      const old = fixes.filter((f) => raftIds.has(f.id));
+      const rafts = await raftsClear(env, gridWith(g0, fixes), supportRafts(fixes));
+      for (let i = fixes.length - 1; i >= 0; i--) if (raftIds.has(fixes[i].id)) fixes.splice(i, 1);
+      raftIds.clear();
+      for (const r of rafts) {
+        const f: Fix = { id: nextId(), op: 'add', what: 'raft', shapes: [r.shape], for: { kind: 'grip', at: r.at, layer: 0 }, round, on: true };
+        fixes.push(f); raftIds.add(f.id); added.push(f);
+      }
+      added.push(...old);
+    }
     rounds = round;
     const before = { g, facts };
     g = gridWith(g0, fixes);
     step('checking the print again', 0.4);
     const gaps = gapLayers(env.s, g.nLayers);
     // only the layers the new fixes change are checked again, while the grid stays the same
-    facts = await scanAgain(env, g, fixes, built.fixes, gaps, before, (f) => step('checking the print again', 0.4 + 0.6 * f));
+    facts = await scanAgain(env, g, fixes, added, gaps, before, (f) => step('checking the print again', 0.4 + 0.6 * f));
     run = resinRun(facts, g, env.s, env.reach, gaps);
     if (!issueList(run).length) break;
   }

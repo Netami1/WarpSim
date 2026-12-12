@@ -309,11 +309,14 @@ part or cut away at any layer.
   gradually and no cavity opens toward the film (`src/resin/orient.ts`). *Keep clean* marks a side of
   the part to keep free of support marks.
 - **Auto-fix** (after Simulate) adds what the check asks for and checks the print again with it, a few
-  rounds over: supports straight down to the plate or the part, each ending in a ball half sunk into
-  the face; a drain hole through a cup's floor or its thinnest wall, and a drain and a vent for a
-  trap; a thin raft under a body whose feet grip the plate too weakly; and, where a cup can't be
-  drilled, the cup filled in solid (*Auto-fix fills cups it cannot vent* turns that off). Minor issues
-  are left alone. (`src/resin/fix/`.)
+  rounds over: supports, each ending in a ball half sunk into the face, standing on the plate wherever
+  a straight or tilted tip can reach it, on the part only where nothing else can; a raft under the
+  supports on the plate, shaped like Blueprint Studio's (1 mm thick, its edge flaring out 45° from the
+  plate so a scraper gets under it, with tapered holes between the supports; *Auto-fix stands supports
+  on a raft* turns it off); a drain hole through a cup's floor or its thinnest wall, and a drain and a
+  vent for a trap; a raft like that under a body whose own feet grip the plate too weakly; and, where a
+  cup can't be drilled, the cup filled in solid (*Auto-fix fills cups it cannot vent* turns that off).
+  Minor issues are left alone. (`src/resin/fix/`.)
 - **Hollow** (per part) leaves walls as thick as you set: the cavity is found on a voxel grid, then its
   surface is moved to exactly that distance from the part's surface (`src/resin/hollow.ts`). A sealed
   hollow shows as a resin trap. **Drain holes** are placed by clicking the part: each is drilled
@@ -357,7 +360,7 @@ Printed something after checking it in resin mode? Please
 
 - One printer and one resin are measured. Everything else starts from the measured numbers or from
   published values.
-- Auto-fix's supports are WarpSim's own: straight columns with ball tips. Look them over in your
+- Auto-fix's supports are WarpSim's own: columns with ball tips, some tilted at the top. Look them over in your
   slicer, or support the part there and check the result here.
 - Hollowing and drain holes are for models only, not sliced files, and there is no infill or lattice
   inside a hollow.

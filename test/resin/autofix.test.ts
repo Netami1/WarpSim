@@ -9,7 +9,7 @@ import { autoFix, changedLayers, geomOf, gridWith, recheck, scanAgain, type FixE
 import type { Fix } from '../../src/resin/fix/plan';
 import { packQueries } from '../../src/resin/fix/columns';
 import { probeColumns } from '../../src/resin/fix/columns';
-import { bendQueries, bentShapes, MIN_SUPPORT_L, pickBends, shortSupports, type SupportReq } from '../../src/resin/fix/plan';
+import { bendQueries, bentShapes, footOf, MIN_SUPPORT_L, pickBends, RAFT_EDGE, RAFT_H, raftShape, shortSupports, type SupportReq } from '../../src/resin/fix/plan';
 import { fixedSource, fixLayer, shapeTris, withFixes, type FixGeom } from '../../src/resin/fix/shapes';
 import { boxes, cone } from './shapes';
 
@@ -18,8 +18,8 @@ const P = 0.1;
 const settings = () => ({ ...defaultResinSettings(findResinPrinter('heygears-reflex-rs')!), pitch: P });
 
 /** The fix loop in this thread, as the worker pool runs it in the app. */
-function env(t: Tris): FixEnv {
-  const s = settings(), zr = zRanges(t);
+function env(t: Tris, s = settings()): FixEnv {
+  const zr = zRanges(t);
   const sweep = (g: Grid, fix: FixGeom) => { const sw = new LayerSweep(t, g); return fixedSource((k) => sw.at(k), fix, g); };
   return {
     s, reach: overhangReach(s),
@@ -33,8 +33,8 @@ function env(t: Tris): FixEnv {
   };
 }
 
-async function fix(list: Box[] | Tris) {
-  const t: Tris = Array.isArray(list) ? (() => { const m = boxes(list); return { P: m.positions, I: m.indices }; })() : list, e = env(t);
+async function fix(list: Box[] | Tris, over: Partial<ReturnType<typeof settings>> = {}) {
+  const t: Tris = Array.isArray(list) ? (() => { const m = boxes(list); return { P: m.positions, I: m.indices }; })() : list, e = env(t, { ...settings(), ...over });
   const g = gridFor(t, P, e.s.layerHeight), gaps = gapLayers(e.s, g.nLayers);
   const facts = await e.scan(g, { add: [], cut: [] }, gaps, () => {});
   const before = resinRun(facts, g, e.s, e.reach, gaps);
@@ -152,6 +152,18 @@ describe('tilted tips', () => {
     const onLedge = sup.filter((f) => f.shapes.some((s) => s.t === 'cone' && s.z0 > 3.5 && s.z0 < 4.5));
     for (const f of onLedge) { const c = f.shapes.find((s) => s.t === 'cone') as { x: number }; expect(c.x).toBeLessThan(5); }
   });
+  it('reaches past a wide ledge to the plate with a longer tilted tip, where a short one cannot', async () => {
+    // a wall, a 6 mm ledge off it at z 3–4, and a slab at z 9–10 over it reaching to x 10: a short tilted tip
+    // (at most ~1.8 mm sideways) clears the ledge's edge at x 8 only from x 6.2 on; a long one from about x 4
+    const { r } = await fix([[0, 0, 0, 2, 10, 10], [2, 0, 3, 8, 10, 4], [2, 0, 9, 10, 10, 10]]);
+    expect(r.after.issues.overhangs.filter((o) => !o.minor).length).toBe(0);
+    const sup = r.fixes.filter((f) => f.what === 'support');
+    const far = sup.filter((f) => f.shapes.some((s) => s.t === 'rod' && Math.hypot(s.a[0] - s.b[0], s.a[1] - s.b[1], s.a[2] - s.b[2]) > 3));
+    expect(far.length).toBeGreaterThan(0);
+    for (const f of far) expect(Math.min(...f.shapes.map((s) => (s.t === 'cone' ? s.z0 : Infinity)))).toBe(0);
+    const onLedge = sup.filter((f) => f.shapes.some((s) => s.t === 'cone' && s.z0 > 3.5 && s.z0 < 4.5));
+    for (const f of onLedge) { const c = f.shapes.find((s) => s.t === 'cone') as { x: number }; expect(c.x).toBeLessThan(4.5); }
+  });
 });
 
 describe('auto-fix', () => {
@@ -255,6 +267,70 @@ describe('plate grip', () => {
     expect(raft[0].shapes[0].t).toBe('slab');
     expect(r.after.loads.grip[0].ratio).toBeLessThan(0.75);
     expect(r.outcomes.find((o) => o.kind === 'grip')?.state).toBe('fixed');
+  });
+});
+
+describe('rafts like Blueprint Studio\'s', () => {
+  /** Directed edges of a triangle soup, keyed by rounded vertices: each must come once each way in a closed mesh. */
+  const closed = (T: number[]) => {
+    const key = (o: number) => `${T[o].toFixed(4)},${T[o + 1].toFixed(4)},${T[o + 2].toFixed(4)}`, E = new Map<string, number>();
+    for (let t = 0; t < T.length; t += 9) for (let e = 0; e < 3; e++) { const a = key(t + 3 * e), b = key(t + 3 * ((e + 1) % 3)); E.set(`${a}>${b}`, (E.get(`${a}>${b}`) ?? 0) + 1); }
+    for (const [k, n] of E) { const [a, b] = k.split('>'); if (n !== 1 || E.get(`${b}>${a}`) !== 1) return false; }
+    return true;
+  };
+  const volume = (T: number[]) => { let v = 0; for (let t = 0; t < T.length; t += 9) v += (T[t] * (T[t + 4] * T[t + 8] - T[t + 5] * T[t + 7]) - T[t + 1] * (T[t + 3] * T[t + 8] - T[t + 5] * T[t + 6]) + T[t + 2] * (T[t + 3] * T[t + 7] - T[t + 4] * T[t + 6])) / 6; return v; };
+  it('flares out 45° from the plate, with tapered holes in the gaps, as one closed solid', () => {
+    // a 30 × 20 mm outline at the plate, feet along two edges: the middle is free for holes
+    const feet: [number, number][] = [];
+    for (let x = 2; x <= 28; x += 2.8) feet.push([x, 2], [x, 18]);
+    const r = raftShape([0, 0, 30, 0, 30, 20, 0, 20], feet);
+    if (r.t !== 'slab') throw new Error('not a slab');
+    expect(r.z1 - r.z0).toBe(RAFT_H);
+    expect(r.holes!.length).toBeGreaterThan(0);
+    for (const [x, y, r0, r1] of r.holes!) {
+      expect(r0).toBeCloseTo(1.5); expect(r1).toBeCloseTo(2.5);
+      for (const [fx, fy] of feet) expect(Math.hypot(fx - x, fy - y)).toBeGreaterThanOrEqual(3.3);
+    }
+    const T = shapeTris(r);
+    expect(closed(T)).toBe(true);
+    // a frustum of the outline (30 × 20 at the plate, 32 × 22 at the top), less the holes' cone frustums
+    // (the mesh's holes are 16-gons in their circles)
+    const outer = 600 + 50 + 4 / 3, hole = (Math.PI / 3) * (1.5 ** 2 + 1.5 * 2.5 + 2.5 ** 2) * (8 / Math.PI) * Math.sin(Math.PI / 8);
+    expect(volume(T)).toBeCloseTo(outer - r.holes!.length * hole, 0);
+    // in the layers: wider at the top than at the plate, the holes open through both
+    const g: Grid = { pitch: 0.1, nx: 400, ny: 300, origin: [-5, -5], z0: 0, layerHeight: 0.05, nLayers: 20 }, f: FixGeom = { add: [r], cut: [] };
+    const bottom = pixels(fixLayer(f, g, 0).add) * 0.01, top = pixels(fixLayer(f, g, 19).add) * 0.01;
+    expect(bottom).toBeCloseTo(600 - r.holes!.length * Math.PI * 1.525 ** 2, -1);
+    // the holes widen as fast as the outline grows, so the area hardly changes: the outline's width does
+    const width = (R: Runs | null) => { let a = Infinity, b = -Infinity; for (let q = 0; q < R!.x0.length; q++) { a = Math.min(a, R!.x0[q]); b = Math.max(b, R!.x1[q]); } return (b - a + 1) * 0.1; };
+    expect(width(fixLayer(f, g, 0).add)).toBeCloseTo(30.1, 0);
+    expect(width(fixLayer(f, g, 19).add)).toBeCloseTo(31.95, 0);
+    expect(top).toBeGreaterThan(bottom);
+  });
+  it('stands the supports on the plate on a raft, its holes clear of them, and the print checks clean', async () => {
+    // a floating 20 × 20 mm block 4 mm up
+    const { before, r } = await fix([[0, 0, 4, 20, 20, 6]]);
+    expect(count(before).islands).toBe(1);
+    const rafts = r.fixes.filter((f) => f.what === 'raft'), feet = r.fixes.map(footOf).filter((p) => p);
+    expect(rafts.length).toBe(1);
+    expect(feet.length).toBeGreaterThan(4);
+    const s = rafts[0].shapes[0];
+    if (s.t !== 'slab') throw new Error('not a slab');
+    // every foot inside the raft by about RAFT_EDGE; holes clear of every foot
+    const inside = (x: number, y: number) => { let ok = true; const P = s.pts, n = P.length / 2; for (let i = 0; i < n; i++) { const j = (i + 1) % n; if ((P[2 * j] - P[2 * i]) * (y - P[2 * i + 1]) - (P[2 * j + 1] - P[2 * i + 1]) * (x - P[2 * i]) < -1e-6) ok = false; } return ok; };
+    for (const [x, y] of feet as [number, number][]) { expect(inside(x, y)).toBe(true); expect(inside(x + RAFT_EDGE * 0.9, y) && inside(x - RAFT_EDGE * 0.9, y)).toBe(true); }
+    for (const [x, y] of s.holes ?? []) for (const [fx, fy] of feet as [number, number][]) expect(Math.hypot(fx - x, fy - y)).toBeGreaterThanOrEqual(3.3);
+    expect(count(r.after).islands).toBe(0);
+    expect(r.after.loads.grip.every((p) => p.ratio < 0.75)).toBe(true);
+  });
+  it('makes none when switched off, or when the part comes within 0.5 mm of its top', async () => {
+    const off = await fix([[0, 0, 4, 20, 20, 6]], { raft: false });
+    expect(off.r.fixes.some((f) => f.what === 'raft')).toBe(false);
+    expect(count(off.r.after).islands).toBe(0);
+    // raised 1.2 mm: a 1 mm raft would come within 0.2 mm of it
+    const low = await fix([[0, 0, 1.2, 20, 20, 3]]);
+    expect(low.r.fixes.some(footOf)).toBe(true);
+    expect(low.r.fixes.some((f) => f.what === 'raft')).toBe(false);
   });
 });
 
