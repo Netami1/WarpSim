@@ -28,8 +28,8 @@ npx vite-node calibration/compute/overnight.ts
 or one step at a time (`RES=fast npx vite-node calibration/compute/sensitivity.ts`, then `refit.ts`, ...).
 
 **Stopping and starting again is free.** Every job's answer is written to `results/cache.jsonl` the moment it
-finishes, keyed by the job and by the code it ran on (the commit, plus a hash of uncommitted changes under `src/`
-or `fit-core.ts`). Start a script again and what it had done comes back from the cache in seconds; only the jobs
+finishes, keyed by the job and by the code it ran on (the simulation's source under `src/` and `fit-core.ts`, plus
+any uncommitted change under `src/`; a commit that only touches these scripts keeps the cache). Start a script again and what it had done comes back from the cache in seconds; only the jobs
 that were running when it stopped are lost. The refit's search is seeded, so it replays the same points. A code
 change starts a fresh cache (old answers stay in the file but aren't used).
 

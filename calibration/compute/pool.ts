@@ -2,7 +2,7 @@
 // A pass is one set of overrides (calibration, material, process) scored on every scanned run (fit-core.ts). Each
 // run of each pass is one job, handed to a pool of worker processes (THREADS of them, default one per core). Each
 // answer is appended to results/cache.jsonl the moment it arrives, keyed by the job and by the code it ran on (the
-// git commit, and a hash of any uncommitted change under src/ or calibration/fit-core.ts), so a run that is stopped
+// simulation's source and fit-core.ts, and a hash of any uncommitted change under src/), so a run that is stopped
 // or a machine that is taken away (a spot VM) loses only the jobs in flight: start it again and it carries on.
 import { spawn, execSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -25,12 +25,16 @@ export const canon = (v: any): string =>
     : JSON.stringify(v);
 const sha = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 16);
 
-/** The code a result belongs to: the commit, plus a hash of uncommitted changes to what the simulation runs. */
+/**
+ * The code a result belongs to: what the simulation runs, not the commit, so a commit that only touches these
+ * scripts keeps the cache. The git tree of src/ and the content of fit-core.ts, plus a hash of uncommitted changes.
+ */
 export function codeVersion() {
   try {
-    const head = execSync('git rev-parse --short HEAD', { cwd: ROOT }).toString().trim();
-    const diff = execSync('git diff HEAD -- src calibration/fit-core.ts', { cwd: ROOT, maxBuffer: 1 << 28 }).toString();
-    return diff ? `${head}+${sha(diff).slice(0, 8)}` : head;
+    const tree = execSync('git rev-parse HEAD:src', { cwd: ROOT }).toString().trim().slice(0, 10);
+    const core = sha(readFileSync(join(ROOT, 'calibration/fit-core.ts'), 'utf8').replace(/\r\n/g, '\n')).slice(0, 8);
+    const diff = execSync('git diff HEAD -- src', { cwd: ROOT, maxBuffer: 1 << 28 }).toString();
+    return `src ${tree} core ${core}${diff ? ` +${sha(diff).slice(0, 8)}` : ''}`;
   } catch {
     return process.env.CODE || 'unknown'; // no git (a copied tree): name the code yourself
   }
