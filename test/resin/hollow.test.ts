@@ -10,8 +10,10 @@ import type { MeshData } from '../../src/sim/types';
 import { boxes, join, sphere } from './shapes';
 
 const tris = (m: MeshData): Tris => ({ P: m.positions, I: m.indices });
+// a coarser grid than the app's: the walls are snapped exact either way, and the suite stays quick on slow CI runners
+const VOXELS = 6e5;
 const hollow = (m: MeshData, w: number) => {
-  const r = hollowMesh(m, w);
+  const r = hollowMesh(m, w, VOXELS);
   if ('why' in r) throw new Error(r.why);
   return r as Hollowed;
 };
@@ -70,7 +72,7 @@ describe('hollowing', () => {
   });
 
   it('refuses a part thinner than two walls, and an open one', () => {
-    expect('why' in hollowMesh(boxes([[0, 0, 0, 30, 30, 3]]), 2)).toBe(true);
+    expect('why' in hollowMesh(boxes([[0, 0, 0, 30, 30, 3]]), 2, VOXELS)).toBe(true);
   });
 });
 

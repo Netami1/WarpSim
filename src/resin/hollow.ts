@@ -92,24 +92,24 @@ function groups(mask: Uint8Array, X: number, Y: number, Z: number, label: Int32A
   return sizes;
 }
 
-/** The voxel size hollowing `mesh` would use for `wall`, and the grid size. */
-export function hollowVoxel(mesh: MeshData, wall: number) {
+/** The voxel size hollowing `mesh` would use for `wall` on at most `voxels` voxels, and the grid size. */
+export function hollowVoxel(mesh: MeshData, wall: number, voxels = HOLLOW_VOXELS) {
   const P = mesh.positions, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < P.length; i += 3) for (let a = 0; a < 3; a++) { const v = P[i + a]; if (v < lo[a]) lo[a] = v; if (v > hi[a]) hi[a] = v; }
   const span = [0, 1, 2].map((a) => Math.max(0, hi[a] - lo[a]));
   let h = MIN_VOXEL;
   for (;;) {
     const cells = span.reduce((m, s) => m * (Math.ceil(s / h) + 4), 1);
-    if (cells <= HOLLOW_VOXELS) break;
+    if (cells <= voxels) break;
     h *= 1.1;
   }
   return { h, lo, hi, ok: h <= wall * MAX_VOXEL_OF_WALL };
 }
 
-/** The cavity that leaves walls `wall` mm thick inside the closed mesh. */
-export function hollowMesh(mesh: MeshData, wall: number): HollowResult {
+/** The cavity that leaves walls `wall` mm thick inside the closed mesh, found on at most `voxels` voxels. */
+export function hollowMesh(mesh: MeshData, wall: number, voxels = HOLLOW_VOXELS): HollowResult {
   if (!mesh.positions.length) return { why: 'The part is empty.' };
-  const { h, lo, hi, ok } = hollowVoxel(mesh, wall);
+  const { h, lo, hi, ok } = hollowVoxel(mesh, wall, voxels);
   if (!ok) return { why: `The part is too big for walls this thin: at least ${(h / MAX_VOXEL_OF_WALL).toFixed(1)} mm.` };
   const X = Math.ceil((hi[0] - lo[0]) / h) + 4, Y = Math.ceil((hi[1] - lo[1]) / h) + 4, Z = Math.ceil((hi[2] - lo[2]) / h) + 4;
   const g: Grid = { pitch: h, layerHeight: h, nx: X, ny: Y, nLayers: Z, origin: [lo[0] - 2 * h, lo[1] - 2 * h], z0: lo[2] - 2 * h };
