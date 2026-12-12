@@ -1,5 +1,5 @@
 import type { LayerStat, SimSettings } from './types';
-import type { VoxelModel } from './voxelize';
+import { layerFill, type VoxelModel } from './voxelize';
 
 // Layer-by-layer transient heat conduction on the voxel grid (explicit finite volume), with
 // deposition of hot material, bed contact, part-fan / aux-fan / natural convection and a
@@ -130,6 +130,18 @@ export function runThermal(
   // sparse infill conducts through its plastic and through the still air shut in its cells
   const kAir = 0.026e-3; // W/(mm·K)
   const kOf = (f: number) => kmm * f + kAir * (1 - f);
+  // Up and down, heat crosses a voxel's layers one after another (shell over infill, say): the resistance
+  // of each half of a voxel is that of its layers in series, not of their mean fill, or a coarse grid that
+  // blends a plate's solid skins into its infill would let heat through the infill several times as easily.
+  const { per, f: lf } = layerFill(vm, proc);
+  const halfR = (v: number, upper: boolean) => {
+    let r = 0;
+    for (let m = 0; m < per; m++) {
+      const w = 2 * m + 1 === per ? 0.5 : (2 * m + 1 > per) === upper ? 1 : 0; // the middle layer of an odd count is split
+      if (w) r += (w * dz) / per / kOf(lf[per * v + m]);
+    }
+    return r;
+  };
   const C = new Float64Array(n);
   const G = new Float64Array(6 * n);
   for (let v = 0; v < n; v++) {
@@ -139,12 +151,16 @@ export function runThermal(
     for (let d = 0; d < 6; d++) {
       const q = nbr[6 * v + d];
       if (q < 0) continue;
-      const kq = kOf(fill[q]);
-      const kh = (2 * kv * kq) / (kv + kq);
-      G[6 * v + d] = d < 4 ? (kh * Axy) / dx : (kh * Az) / dz;
+      if (d < 4) {
+        const kq = kOf(fill[q]);
+        G[6 * v + d] = ((2 * kv * kq) / (kv + kq) * Axy) / dx;
+      } else G[6 * v + d] = Az / (d === 5 ? halfR(v, true) + halfR(q, false) : halfR(v, false) + halfR(q, true));
     }
   }
   const area = [Axy, Axy, Axy, Axy, Az, Az];
+  // each voxel's own open faces: a side as tall as the part is in it, a top or bottom as much of it as the part covers
+  const faceArea = new Float64Array(6 * n);
+  for (let v = 0; v < n; v++) for (let d = 0; d < 6; d++) faceArea[6 * v + d] = area[d] * (d < 4 ? vm.zHi[v] - vm.zLo[v] : vm.occ[v]);
   // convective weights per face direction
   const wFan = [0.5, 0.5, 0.5, 0.5, 0.15, 1.0];
   const dir = s.printer.fanDirection;
@@ -153,7 +169,7 @@ export function runThermal(
       : dir === 'both' ? [1, 1, 0.6, 0.6, 0.2, 0.7]
         : [1, 0.35, 0.6, 0.6, 0.2, 0.7];
   const hasAux = s.printer.auxFan;
-  const hBed = cal.hBedContact * hScale * Az;
+  const hBed = cal.hBedContact * hScale * Az; // a whole voxel's; one at the outline touches the bed over its share (occ)
 
   // --- layer schedule
   const lh = proc.layerHeight;
@@ -161,28 +177,31 @@ export function runThermal(
   const nz = slabs.length;
   const layers: LayerStat[] = [];
   const slabStart = new Float64Array(nz + 1);
-  const slabLayerTime = new Float64Array(nz);
+  // each printed layer's start and time (a slab holds subPerSlab layers; only the very first is slowed to the first-layer speed)
+  const subStart = new Float64Array(nz * subPerSlab);
+  const subTime = new Float64Array(nz * subPerSlab);
   const slabFan = new Float64Array(nz * subPerSlab);
   const slabAux = new Float64Array(nz * subPerSlab);
   let t = 0;
   for (let k = 0; k < nz; k++) {
-    let vol = 0;
-    for (const v of slabs[k]) vol += fill[v] * dx * dx * lh;
-    const path = vol / (proc.lineWidth * lh);
-    const speedT = k === 0 ? path / proc.firstLayerSpeed : path / proc.printSpeed;
-    const flowT = vol / Math.max(1, 0.9 * proc.maxVolSpeed);
-    let lt = Math.max(speedT, flowT) + 1.5; // + layer change / travel overhead
-    if (s.cooling.slowDownEnabled && lt < s.cooling.slowDownLayerTime) lt = s.cooling.slowDownLayerTime;
-    slabLayerTime[k] = lt;
     slabStart[k] = t;
     for (let sub = 0; sub < subPerSlab; sub++) {
       const L = k * subPerSlab + sub;
+      // this layer's own plastic (a slab can hold shell layers and infill ones, and a slow-down applies layer by layer)
+      let vol = 0;
+      for (const v of slabs[k]) vol += lf[per * v + sub] * dx * dx * lh;
+      const path = vol / (proc.lineWidth * lh);
+      const flowT = vol / Math.max(1, 0.9 * proc.maxVolSpeed);
+      const speedT = path / (L === 0 ? proc.firstLayerSpeed : proc.printSpeed);
+      let lt = Math.max(speedT, flowT) + 1.5; // + layer change / travel overhead
+      if (s.cooling.slowDownEnabled && lt < s.cooling.slowDownLayerTime) lt = s.cooling.slowDownLayerTime;
+      subStart[L] = t; subTime[L] = lt;
       const fan = layerFan(s, L, lt);
       const aux = hasAux && L >= s.cooling.closeFanFirstLayers ? s.cooling.auxFan : 0;
       slabFan[L] = fan; slabAux[L] = aux;
       layers.push({ z: (L + 1) * lh, layerTime: lt, fan, aux, area: slabs[k].length * dx * dx });
+      t += lt;
     }
-    t += lt * subPerSlab;
   }
   slabStart[nz] = t;
   const printTime = t;
@@ -201,16 +220,25 @@ export function runThermal(
     list.forEach((v, r) => { frac[v] = list.length > 1 ? r / list.length : 0; });
   }
 
-  // --- explicit time step limit
+  // --- explicit time step limit, set by whole voxels: one the part fills only a little of (at an outline, or
+  // a face part way up it) holds too little heat for that step, and is stepped point-implicitly instead
+  // (its new temperature from its neighbours' and the air's, stable at any step)
   const hMax = (cal.hNatural + cal.hFanMax + (hasAux ? cal.hAuxMax : 0) + (cal.hVent || 0) + 5) * hScale;
   let dtc = Infinity;
+  const gMax = new Float64Array(n);
   for (let v = 0; v < n; v++) {
     let g = 0;
     for (let d = 0; d < 6; d++) g += G[6 * v + d] > 0 ? G[6 * v + d] : hMax * area[d];
     if (vk[v] === 0) g += hBed;
-    dtc = Math.min(dtc, C[v] / g);
+    gMax[v] = g;
+    dtc = Math.min(dtc, C[v] / Math.max(1e-3, vm.occ[v] * (vm.zHi[v] - vm.zLo[v])) / g);
   }
   const dt = Math.min(0.9 * dtc, 2.0, Math.max(0.05, printTime / 50));
+  const implicit = new Uint8Array(n);
+  for (let v = 0; v < n; v++) implicit[v] = dt * gMax[v] > 0.9 * C[v] ? 1 : 0;
+  /** voxel v's temperature after a step, from its own, the net heat flow q into it and the sum gs of its conductances */
+  const step = (v: number, Tv: number, q: number, gs: number) =>
+    implicit[v] ? (C[v] * Tv + dt * (q + gs * Tv)) / (C[v] + dt * gs) : Tv + (dt * q) / C[v];
 
   // --- per-slab air temperature (hot bed warms the air near it; on an open frame drafts sweep most of that away)
   const tAir = new Float64Array(nz);
@@ -258,8 +286,8 @@ export function runThermal(
   while (curSlab < nz || time < end) {
     // deposit everything due by `time`
     while (curSlab < nz) {
-      const lt = slabLayerTime[curSlab];
-      const t0 = slabStart[curSlab] + curSub * lt;
+      const L0 = curSlab * subPerSlab + curSub;
+      const lt = subTime[L0], t0 = subStart[L0];
       while (ptr < slabOrder.length) {
         const v = slabOrder[ptr];
         const td = t0 + frac[v] * lt;
@@ -300,19 +328,16 @@ export function runThermal(
       const Tv = T[v];
       const k = vk[v];
       const dk = decay[Math.max(0, topSlab - k)];
-      let q = 0;
+      let q = 0, gs = 0;
       for (let d = 0; d < 6; d++) {
         const nb = nbr[6 * v + d];
-        if (nb >= 0 && dep[nb] > 0) {
-          q += G[6 * v + d] * (T[nb] - Tv);
-        } else if (d === 4 && k === 0) {
-          q += hBed * (tBed - Tv);
-        } else {
-          const h = hNat + hExh + fanH * wFan[d] * dk + auxH * wAux[d];
-          q += h * area[d] * (tAir[k] - Tv);
-        }
+        let g: number, Tf: number;
+        if (nb >= 0 && dep[nb] > 0) { g = G[6 * v + d]; Tf = T[nb]; }
+        else if (d === 4 && k === 0) { g = hBed * vm.occ[v]; Tf = tBed; }
+        else { g = (hNat + hExh + fanH * wFan[d] * dk + auxH * wAux[d]) * faceArea[6 * v + d]; Tf = tAir[k]; }
+        q += g * (Tf - Tv); gs += g;
       }
-      Tn[v] = Tv + (dt * q) / C[v];
+      Tn[v] = step(v, Tv, q, gs);
     }
     for (let a = 0; a < active.length; a++) {
       const v = active[a];
@@ -360,14 +385,16 @@ export function runThermal(
       const v = active[a];
       const Tv = T[v];
       const k = vk[v];
-      let q = 0;
+      let q = 0, gs = 0;
       for (let d = 0; d < 6; d++) {
         const nb = nbr[6 * v + d];
-        if (nb >= 0 && dep[nb] > 0) q += G[6 * v + d] * (T[nb] - Tv);
-        else if (d === 4 && k === 0) q += hBed * (bed - Tv);
-        else q += hNat * area[d] * (tAirC[k] - Tv);
+        let g: number, Tf: number;
+        if (nb >= 0 && dep[nb] > 0) { g = G[6 * v + d]; Tf = T[nb]; }
+        else if (d === 4 && k === 0) { g = hBed * vm.occ[v]; Tf = bed; }
+        else { g = hNat * faceArea[6 * v + d]; Tf = tAirC[k]; }
+        q += g * (Tf - Tv); gs += g;
       }
-      Tn[v] = Tv + (dt * q) / C[v];
+      Tn[v] = step(v, Tv, q, gs);
     }
     for (let a = 0; a < active.length; a++) {
       const v = active[a];

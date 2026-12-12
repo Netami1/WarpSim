@@ -19,7 +19,7 @@ export class WarpSession {
   constructor(public mesh: MeshData) {}
 
   voxels(s: SimSettings) {
-    const { dx, dz } = chooseResolution(this.mesh, s.process.layerHeight, s.resolution);
+    const { dx, dz } = chooseResolution(this.mesh, s.process.layerHeight, s.resolution, true);
     const key = `${dx.toFixed(4)}|${dz.toFixed(4)}`;
     if (key !== this.vmKey || !this.vm) {
       this.vm = voxelize(this.mesh, dx, dz);

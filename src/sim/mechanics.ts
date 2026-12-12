@@ -97,7 +97,7 @@ export function buildFEModel(vm: VoxelModel, brimAt: (e: number) => number): FEM
   for (let e = 0; e < n; e++) {
     if (vm.vk[e] !== 0) continue;
     const ids = [0, 1, 2, 3].map((c) => addB(elemNodes[8 * e + c]));
-    for (const b of ids) bArea[b] += (dx * dx) / 4;
+    for (const b of ids) bArea[b] += (vm.occ[e] * dx * dx) / 4; // a voxel at the outline stands on its share
     const brimWidth = brimAt(e);
     if (brimWidth > 0) {
       // edges of this bottom face that lie on the part outline get brim area

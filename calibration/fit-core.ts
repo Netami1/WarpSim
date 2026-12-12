@@ -46,17 +46,18 @@ const THIN = () => session('THIN', () => boxes([[-100, -90, 0, 100, -70, 4], ...
 const PP = (tower = 0) => session(`PP${tower}`, () => boxes([...bar(-90), [-75, -30, 0, 75, 120, 3], ...(tower ? [[130, 100, 0, 140, 110, tower]] : [])]));
 
 type Kind = 'bar' | 'block' | 'plate';
-interface Piece { kind: Kind; front: boolean; scan: number; name?: string; ys?: [number, number] }
+/** rect: the piece's footprint on the plate, [x0, x1, y0, y1] mm */
+interface Piece { kind: Kind; rect: [number, number, number, number]; scan: number; name?: string }
 export interface Run {
-  id: string; mat: string; filament: string; split: number; pieces: Piece[];
+  id: string; mat: string; filament: string; pieces: Piece[];
   sess: (o: RunOptions) => WarpSession;
   set: (s: SimSettings, o: RunOptions) => void;
   /** a run measured its own way (the drawer) */
   custom?: (o: RunOptions, ov: Overrides, res: Res) => Row[];
 }
 const asaRun = (n: number, room: number, bed: number, heater: boolean, barScan: number, blockScan: number): Run => ({
-  id: `ASA${n}`, mat: 'ASA', filament: 'Bambu ASA @BBL H2D 0.4 nozzle', sess: ASA, split: 0,
-  pieces: [{ kind: 'bar', front: true, scan: barScan }, { kind: 'block', front: false, scan: blockScan }],
+  id: `ASA${n}`, mat: 'ASA', filament: 'Bambu ASA @BBL H2D 0.4 nozzle', sess: ASA,
+  pieces: [{ kind: 'bar', rect: [-100, 100, -55, -35], scan: barScan }, { kind: 'block', rect: [-75, 75, 35, 55], scan: blockScan }],
   // swapped: that filament's own bed
   set: (s, o) => { s.temps.room = room; if (!o.swap?.[`ASA${n}`]) s.temps.bed = bed; if (!heater) s.temps.chamberTarget = 0; },
 });
@@ -66,17 +67,17 @@ export const RUNS: Run[] = [
   asaRun(2, 26.1, 100, false, -0.83, 0.11),
   asaRun(3, 25.6, 90, false, -0.73, 0.37),
   asaRun(4, 25.6, 85, false, -0.52, 0.70),
-  { id: 'ASA5', mat: 'ASA', filament: 'Bambu ASA @BBL H2D 0.4 nozzle', sess: THIN, split: 0,
-    pieces: [{ kind: 'bar', name: 'flat4', front: true, ys: [-95, -65], scan: -0.49 }, { kind: 'bar', name: 'ribbed8', front: true, ys: [-15, 15], scan: -0.32 },
-      { kind: 'bar', name: 'flat8', front: false, ys: [65, 95], scan: -0.35 }],
+  { id: 'ASA5', mat: 'ASA', filament: 'Bambu ASA @BBL H2D 0.4 nozzle', sess: THIN,
+    pieces: [{ kind: 'bar', name: 'flat4', rect: [-100, 100, -90, -70], scan: -0.49 }, { kind: 'bar', name: 'ribbed8', rect: [-100, 100, -10, 10], scan: -0.32 },
+      { kind: 'bar', name: 'flat8', rect: [-100, 100, 70, 90], scan: -0.35 }],
     set: (s) => { s.temps.room = 27; s.temps.bed = 100; } },
-  { id: 'PLA1', mat: 'PLA', filament: 'Bambu PLA Basic @BBL H2D', sess: (o) => PP(o.tower), split: -22.5,
-    pieces: [{ kind: 'bar', front: true, scan: -0.33 }, { kind: 'plate', front: false, scan: -0.15 }],
+  { id: 'PLA1', mat: 'PLA', filament: 'Bambu PLA Basic @BBL H2D', sess: (o) => PP(o.tower),
+    pieces: [{ kind: 'bar', rect: [-100, 100, -100, -80], scan: -0.33 }, { kind: 'plate', rect: [-75, 75, -30, 120], scan: -0.15 }],
     set: (s) => { s.temps.room = 25.6; } },
-  { id: 'PETG2', mat: 'PETG', filament: 'Bambu PETG Basic @BBL H2D 0.4 nozzle', sess: (o) => PP(o.tower), split: -22.5,
-    pieces: [{ kind: 'bar', front: true, scan: -0.24 }, { kind: 'plate', front: false, scan: -0.45 }],
+  { id: 'PETG2', mat: 'PETG', filament: 'Bambu PETG Basic @BBL H2D 0.4 nozzle', sess: (o) => PP(o.tower),
+    pieces: [{ kind: 'bar', rect: [-100, 100, -100, -80], scan: -0.24 }, { kind: 'plate', rect: [-75, 75, -30, 120], scan: -0.45 }],
     set: (s) => { s.temps.room = 25; } }, // room not logged
-  { id: 'ABS1', mat: 'ABS', filament: 'Bambu ABS @BBL H2D', sess: ASA, split: 0, pieces: [], set: () => {},
+  { id: 'ABS1', mat: 'ABS', filament: 'Bambu ABS @BBL H2D', sess: ASA, pieces: [], set: () => {},
     custom: (o, ov, res) => drawerRows(o, ov, res) },
 ];
 /** The runs a pass includes: the drawer only when its project is given. */
@@ -105,17 +106,24 @@ function settings(run: Run, ov: Overrides, res: Res, o: RunOptions): SimSettings
   return s;
 }
 
-/** One piece's bottom after removal, levelled; ends (or corners) minus middle. */
-function measure(r: SimResult, front: boolean, split: number, kind: Kind, ys?: [number, number]) {
+/**
+ * One piece's bottom after removal, levelled; ends (or corners) minus middle. The bottom is sampled every
+ * millimetre over the piece's own footprint, between the nodes of the element under each point, as the scan
+ * sees the real part: the nodes of a voxel at the outline can stand up to a voxel past the real edge, where
+ * the curl is larger, by how far depending on where the grid falls.
+ */
+function measure(r: SimResult, kind: Kind, [x0, x1, y0, y1]: [number, number, number, number]) {
   const { nx, ny, dx, origin } = r.grid;
   const NX = nx + 1, NY = ny + 1;
+  const bottom = new Map<number, number>(); // grid node -> uz after removal
+  r.nodes.forEach((g, i) => { if (g < NX * NY) bottom.set(g, r.dispAfter[3 * i + 2]); });
   const pts: { x: number; y: number; after: number }[] = [];
-  r.nodes.forEach((g, i) => {
-    if (Math.floor(g / (NX * NY)) !== 0) return;
-    const x = origin[0] + (g % NX) * dx, y = origin[1] + (Math.floor(g / NX) % NY) * dx;
-    if (ys ? y < ys[0] || y > ys[1] : (y < split) !== front) return;
-    pts.push({ x, y, after: r.dispAfter[3 * i + 2] });
-  });
+  for (let y = y0 + 0.5; y < y1; y++) for (let x = x0 + 0.5; x < x1; x++) {
+    const fx = (x - origin[0]) / dx, fy = (y - origin[1]) / dx, i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+    const z00 = bottom.get(i + NX * j), z10 = bottom.get(i + 1 + NX * j), z01 = bottom.get(i + NX * (j + 1)), z11 = bottom.get(i + 1 + NX * (j + 1));
+    if (z00 === undefined || z10 === undefined || z01 === undefined || z11 === undefined) continue;
+    pts.push({ x, y, after: (1 - v) * ((1 - u) * z00 + u * z10) + v * ((1 - u) * z01 + u * z11) });
+  }
   const n = pts.length;
   let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sz = 0, sxz = 0, syz = 0;
   for (const p of pts) { sx += p.x; sy += p.y; sxx += p.x * p.x; syy += p.y * p.y; sxy += p.x * p.y; sz += p.after; sxz += p.x * p.after; syz += p.y * p.after; }
@@ -124,7 +132,7 @@ function measure(r: SimResult, front: boolean, split: number, kind: Kind, ys?: [
   const D = det(M);
   const [a, b, c] = [0, 1, 2].map((k) => det(M.map((row, i) => row.map((v, j) => (j === k ? rhs[i] : v)))) / D);
   const res = pts.map((p) => p.after - (a * p.x + b * p.y + c));
-  const cx = sx / n, cy = sy / n;
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
   const mean = (f: (i: number) => boolean) => {
     let s = 0, k = 0;
     for (let i = 0; i < n; i++) if (f(i)) { s += res[i]; k++; }
@@ -145,7 +153,7 @@ export function evalRun(id: string, ov: Overrides, res: Res, o: RunOptions = {})
   if (run.custom) return run.custom(o, ov, res);
   const r = run.sess(o).run(settings(run, ov, res, o), undefined, true);
   const label = o.swap?.[run.id] ? `${run.id} as ${o.swap[run.id]}` : run.id;
-  return run.pieces.map((p) => ({ id: label, mat: run.mat, kind: p.name ?? p.kind, model: measure(r, p.front, run.split, p.kind, p.ys), scan: p.scan,
+  return run.pieces.map((p) => ({ id: label, mat: run.mat, kind: p.name ?? p.kind, model: measure(r, p.kind, p.rect), scan: p.scan,
     chamber: r.metrics.chamberTemp, minutes: r.metrics.printTime / 60, coolMin: r.metrics.coolTime / 60 }));
 }
 
