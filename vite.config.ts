@@ -13,5 +13,5 @@ export default defineConfig({
   plugins: [slicers()],
   worker: { format: 'es' },
   build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
-  test: { environment: 'node', testTimeout: 120000 },
+  test: { environment: 'node', testTimeout: 120000, setupFiles: ['test/setup.ts'] },
 } as any);
