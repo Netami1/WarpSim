@@ -12,14 +12,23 @@ export const MAX_FILL_VOLUME = 2000;
 
 export interface Spans { row: number[]; x0: number[]; x1: number[] }
 
+/** How many layers a cup's `members` ((layer, hole) pairs) span. */
+export function memberLayers(members: number[]): number {
+  const ks = new Set<number>();
+  for (let o = 0; o < members.length; o += 2) ks.add(members[o]);
+  return ks.size;
+}
+
 /**
  * The slabs that fill a cup: `members` its (layer, hole) pairs, `solid(k)` a layer's cured runs, `hole(k, h)` the
  * runs of hole h of layer k. Null with the reason when it should not be filled.
  */
 export function cupFill(g: Grid, members: number[], solid: (k: number) => Runs, hole: (k: number, h: number) => Spans): { shapes: Shape[]; volume: number } | { why: string } {
+  // how deep first: a cup too deep to fill has not had its layers fetched (layersNeeded)
+  const deep = memberLayers(members);
+  if (deep > MAX_FILL_LAYERS) return { why: `it is ${deep} layers deep, too deep to fill in` };
   const byK = new Map<number, Spans[]>();
   for (let o = 0; o < members.length; o += 2) { const k = members[o]; (byK.get(k) ?? byK.set(k, []).get(k)!).push(hole(k, members[o + 1])); }
-  if (byK.size > MAX_FILL_LAYERS) return { why: `it is ${byK.size} layers deep, too deep to fill in` };
   const h = g.layerHeight, px2 = g.pitch * g.pitch, ks = [...byK.keys()].sort((a, b) => a - b);
   let volume = 0;
   for (const k of ks) for (const sp of byK.get(k)!) for (let q = 0; q < sp.row.length; q++) volume += (sp.x1[q] - sp.x0[q] + 1) * px2 * h;

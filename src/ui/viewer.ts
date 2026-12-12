@@ -35,6 +35,8 @@ const NEUTRAL = '#b8bcc2';
 const PART = 0xa9b0ba, PART_OTHER = 0x7d838c, BRIM = 0x8c939c;
 /** a hollow's inside surface: darker than the part, so the walls between read through it */
 const CAVITY = 0x3e4754;
+/** the side marked to keep clean (teal), and the faces marked to face the plate (violet) */
+export const CLEAN_COLOR = 0x2ec4b6, TO_PLATE_COLOR = 0xb57bff;
 
 /** A plate number lying on the plate's front-left corner, like Bambu Studio's. */
 function plateLabel(n: number, selected: boolean, ox: number, oy: number, size: number) {
@@ -188,6 +190,9 @@ export class Viewer {
   /** keep-clean mode: a click on a part marks (or unmarks) the side round the triangle clicked */
   private cleanMode = false;
   onCleanPicked: (id: number, tri: number) => void = () => {};
+  /** face-the-plate mode: the same, for the faces to turn toward the plate */
+  private plateMode = false;
+  onPlatePicked: (id: number, tri: number) => void = () => {};
   /** drain-hole mode: a click on a part places (or removes) a hole there */
   private holeMode = false;
   /** the point clicked and the face's outward normal, in the part's mesh coordinates */
@@ -306,6 +311,12 @@ export class Viewer {
   }
   setCleanMode(on: boolean) {
     this.cleanMode = on;
+    if (on) this.plateMode = false;
+    this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
+  }
+  setPlateMode(on: boolean) {
+    this.plateMode = on;
+    if (on) this.cleanMode = false;
     this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
   }
   setHoleMode(on: boolean) {
@@ -349,24 +360,27 @@ export class Viewer {
     hi.raycast = () => {}; // clicks go through to the part
     m.add(hi);
   }
-  /** The side marked to keep clean, drawn over the part in teal (rebuilt when the marks or the mesh change). */
-  private showClean(m: THREE.Mesh, o: SceneObject) {
-    const key = o.clean?.length ? `${o.clean.length}|${o.clean[0]}|${o.clean[o.clean.length - 1]}` : '';
-    const old = m.getObjectByName('clean') as THREE.Mesh | undefined;
+  /**
+   * Marked triangles drawn over the part (rebuilt when the marks or the mesh change): the side to keep clean in teal,
+   * the faces to face the plate in violet.
+   */
+  private showMarks(m: THREE.Mesh, o: SceneObject, name: string, tris: number[] | undefined, color: number) {
+    const key = tris?.length ? `${tris.length}|${tris[0]}|${tris[tris.length - 1]}` : '';
+    const old = m.getObjectByName(name) as THREE.Mesh | undefined;
     if (old && old.userData.key === key) return;
     if (old) { m.remove(old); old.geometry.dispose(); (old.material as THREE.Material).dispose(); }
     if (!key) return;
-    const P = o.mesh.positions, I = o.mesh.indices, pos = new Float32Array(9 * o.clean!.length);
+    const P = o.mesh.positions, I = o.mesh.indices, pos = new Float32Array(9 * tris!.length);
     let k = 0;
-    for (const t of o.clean!) {
+    for (const t of tris!) {
       const a = 3 * I[3 * t], b = 3 * I[3 * t + 1], c = 3 * I[3 * t + 2];
       const n = new THREE.Vector3(P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]).cross(new THREE.Vector3(P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2])).normalize().multiplyScalar(0.04);
       for (const v of [a, b, c]) { pos[k++] = P[v] + n.x; pos[k++] = P[v + 1] + n.y; pos[k++] = P[v + 2] + n.z; }
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const hi = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x2ec4b6, transparent: true, opacity: 0.55, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
-    hi.name = 'clean';
+    const hi = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    hi.name = name;
     hi.userData.key = key;
     hi.raycast = () => {}; // clicks go through to the part
     m.add(hi);
@@ -409,7 +423,7 @@ export class Viewer {
     this.down = { x: e.clientX, y: e.clientY };
     if (this.faceMode) return; // a click picks a face; a drag still turns the view
     if (this.rotStart(e)) return;
-    if (this.cleanMode || this.holeMode) return; // a click marks a side or places a hole; a drag still turns the view
+    if (this.cleanMode || this.plateMode || this.holeMode) return; // a click marks a side or places a hole; a drag still turns the view
     const id = this.pickObject(e);
     const p = id !== null ? this.bedPoint(e) : null;
     if (id === null || !p) return;
@@ -436,10 +450,10 @@ export class Viewer {
     const d = this.drag;
     const click = this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 5;
     this.down = null;
-    if (this.cleanMode && !d) {
+    if ((this.cleanMode || this.plateMode) && !d) {
       if (!click || this.busy) return;
       const hit = this.pickHit(e);
-      if (hit && hit.faceIndex != null) { this.selectedId = hit.object.userData.id as number; this.onCleanPicked(this.selectedId, hit.faceIndex); }
+      if (hit && hit.faceIndex != null) { this.selectedId = hit.object.userData.id as number; (this.cleanMode ? this.onCleanPicked : this.onPlatePicked)(this.selectedId, hit.faceIndex); }
       return;
     }
     if (this.holeMode && !d) {
@@ -737,7 +751,8 @@ export class Viewer {
         this.objMeshes.set(o.id, m);
       }
       m.position.set(o.x, o.y, this.lifted ? (o.lift ?? 0) : 0);
-      this.showClean(m, o);
+      this.showMarks(m, o, 'clean', o.clean, CLEAN_COLOR);
+      this.showMarks(m, o, 'to-plate', o.toPlate, TO_PLATE_COLOR);
       this.showCavity(m, o);
       this.showHoles(m, o);
     }
@@ -1308,7 +1323,7 @@ export class Viewer {
       this.showRing(ring);
       if (ring !== null) { this.renderer.domElement.style.cursor = 'grab'; this.onHover(null); return; }
     }
-    if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.cleanMode || this.holeMode ? 'crosshair' : this.pickObject(e) !== null ? 'grab' : '';
+    if (this.mode === 'model' && !this.busy) this.renderer.domElement.style.cursor = this.cleanMode || this.plateMode || this.holeMode ? 'crosshair' : this.pickObject(e) !== null ? 'grab' : '';
     if (!this.surface || !this.surfaceInfo || !this.result || this.busy) { this.onHover(null); return; }
     const ray = this.ray(e);
     const r = this.result, info = this.surfaceInfo;

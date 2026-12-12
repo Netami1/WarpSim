@@ -366,9 +366,9 @@ export type WorkerRequest =
   | { id: number; type: 'rescore'; mesh: MeshData; settings: SimSettings; from: QuickBed }
   /** a quick-mode run with a removal sweep at these bed temperatures */
   | { id: number; type: 'sweep'; mesh: MeshData; settings: SimSettings; temps: number[] }
-  | { id: number; type: 'orient'; mesh: MeshData }
+  | { id: number; type: 'orient'; mesh: MeshData; toPlate?: number[] }
   /** resin orientation (src/resin/orient.ts): the candidates, their mesh scores, or their sliced scores */
-  | { id: number; type: 'resin-orient'; mesh: MeshData; step: 'candidates' | 'mesh' | 'slice'; downs?: [number, number, number][]; plate?: [number, number]; clean?: number[] }
+  | { id: number; type: 'resin-orient'; mesh: MeshData; step: 'candidates' | 'mesh' | 'slice'; downs?: [number, number, number][]; plate?: [number, number]; clean?: number[]; toPlate?: number[] }
   /** resin hollowing (src/resin/hollow.ts): the cavity that leaves walls `wall` mm thick */
   | { id: number; type: 'resin-hollow'; mesh: MeshData; wall: number };
 

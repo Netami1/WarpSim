@@ -9,6 +9,7 @@ import { resinRun, type ResinRun } from '../result';
 import type { ResinSettings } from '../types';
 import { QSTRIDE, type ColumnHits } from './columns';
 import { atBase, BEND_L, BEND_L_FAR, bendQueries, buildFixes, columnQueries, layersNeeded, onPartSupports, pickBends, planRequests, RAFT_H, shortSupports, supportRafts, type Bend, type Fix, type FixFor, type PlanIn, type Skip } from './plan';
+import type { Prefer } from './prefer';
 import { fixLayer, noGeom, shapesBox, slabOutline, zSpan, type FixGeom, type Shape } from './shapes';
 
 export const MAX_ROUNDS = 4;
@@ -24,6 +25,8 @@ export interface FixEnv {
   scan(g: Grid, fix: FixGeom, gaps: Uint8Array, onProgress: (f: number) => void, only?: [number, number][]): Promise<LayerFacts[]>;
   layers(g: Grid, fix: FixGeom, ks: Set<number>): Promise<Map<number, Runs>>;
   columns(g: Grid, fix: FixGeom, q: Float64Array): Promise<ColumnHits>;
+  /** where supports are welcome (the faces marked to face the plate), in g's coordinates */
+  prefer?: Prefer;
 }
 
 export type OutcomeState = 'fixed' | 'improved' | 'left' | 'new';
@@ -174,7 +177,7 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
   for (let round = 1; round <= MAX_ROUNDS; round++) {
     // rounds that tried the issue (a round adds many supports for one issue)
     const tries = (kind: FixFor, at: At) => new Set(fixes.filter((f) => sameIssue(f.for, { kind, at })).map((f) => f.round)).size;
-    const p: PlanIn = { run, facts, g, s: env.s, tries };
+    const p: PlanIn = { run, facts, g, s: env.s, tries, prefer: env.prefer };
     const step = (t: string, f: number) => onProgress(`Round ${round}: ${t}`, ((round - 1) + f) / MAX_ROUNDS);
     step('reading the layers to fix', 0);
     const geom = geomOf(fixes);
@@ -209,7 +212,7 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
     let bends: Map<number, Bend> | undefined;
     if (short.length || onPart.length) {
       const want = new Set([...short, ...onPart]), bq = { cands: allBends.cands.filter((c) => want.has(c.i)), q: allBends.q };
-      if (bq.cands.length) bends = pickBends(g, bq, part(nMain, probed.solidBelow.length), new Set(onPart));
+      if (bq.cands.length) bends = pickBends(g, bq, part(nMain, probed.solidBelow.length), new Set(onPart), env.prefer);
     }
     // supports still standing on the part, straight or on a short tilted tip, and short ones with no tip yet: a
     // second pass through the layers, only for those, with longer tilted tips too, reaching farther out past the
@@ -222,7 +225,7 @@ export async function autoFix(env: FixEnv, g0: Grid, first: ResinRun, firstFacts
       const far = bendQueries(g, plan, stuck, [...BEND_L, ...BEND_L_FAR], floor);
       if (far.cands.length) {
         step('finding a way to the plate', 0.32);
-        const got = pickBends(g, far, await env.columns(g, probeGeom, far.q), new Set(onPart));
+        const got = pickBends(g, far, await env.columns(g, probeGeom, far.q), new Set(onPart), env.prefer);
         for (const [i, b] of got) {
           const old = bends?.get(i);
           if (!old || (atBase(g, b.L) && !atBase(g, old.L))) (bends ??= new Map()).set(i, b);

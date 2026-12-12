@@ -8,7 +8,9 @@
 //  - each layer is small and grows gradually (the peel pull follows the cured area);
 //  - no cavity opens toward the film as it builds (a suction cup) or closes off resin (a trap);
 //  - supports, which leave marks to sand, land on plain surfaces rather than fine detail, and never on the side
-//    the user marked to keep clean.
+//    the user marked to keep clean;
+//  - the faces the user marked to face the plate do: they point down, flatter than the resin builds alone, so
+//    they take the supports (their marks are welcome there).
 // The checks are designed from those effects (as orientation guides from resin printer makers describe them), not
 // from any slicer's code. Scoring
 // happens in two steps: every candidate on the mesh alone, then the best few by slicing them at a coarse pitch
@@ -45,6 +47,10 @@ export interface MeshScore {
    */
   detail: number;
   clean: number;
+  /** mm²: of the faces marked to face the plate, those that do not (not flatter than SELF_SUPPORT_DEG facing down) */
+  face: number;
+  /** how far the faces marked to face the plate miss it, 0 (all face it) to 1 (all face up), area-weighted */
+  faceMiss: number;
   downW: number;
   /** mm²: downward faces parallel to the film, and that weighted as supportW */
   flatDown: number;
@@ -91,7 +97,7 @@ const dotV = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
  * Directions to try as "down": an even spread over the sphere, the part's large hull faces, and each of those
  * tilted 30° and 45° four ways (the tilts resin parts are usually printed at), plus the axes.
  */
-export function orientCandidates(m: MeshData, spread = 160, faces = 16): V3[] {
+export function orientCandidates(m: MeshData, spread = 160, faces = 16, toPlate?: ArrayLike<number> | null): V3[] {
   const out: V3[] = [];
   const cos = Math.cos((3 * Math.PI) / 180);
   const add = (d: V3) => { d = norm(d); if (!out.some((q) => dotV(q, d) > cos)) out.push(d); };
@@ -115,6 +121,16 @@ export function orientCandidates(m: MeshData, spread = 160, faces = 16): V3[] {
       for (const e of [e1, e2]) for (const sg of [1, -1]) add([c * d[0] + sg * s * e[0], c * d[1] + sg * s * e[1], c * d[2] + sg * s * e[2]]);
     }
   }
+  // the faces marked to face the plate: their mean direction down, and tipped from it as above
+  const fd = toPlate?.length ? meanNormal(m, toPlate) : null;
+  if (fd) {
+    add(fd);
+    const e1 = norm(Math.abs(fd[2]) < 0.9 ? crossV(fd, [0, 0, 1]) : crossV(fd, [1, 0, 0])), e2 = crossV(fd, e1);
+    for (const deg of [20, 30]) {
+      const c = Math.cos((deg * Math.PI) / 180), s = Math.sin((deg * Math.PI) / 180);
+      for (const e of [e1, e2]) for (const sg of [1, -1]) add([c * fd[0] + sg * s * e[0], c * fd[1] + sg * s * e[1], c * fd[2] + sg * s * e[2]]);
+    }
+  }
   // an even spread (Fibonacci sphere)
   const ga = Math.PI * (3 - Math.sqrt(5));
   for (let i = 0; i < spread; i++) {
@@ -122,6 +138,19 @@ export function orientCandidates(m: MeshData, spread = 160, faces = 16): V3[] {
     add([r * Math.cos(ga * i), r * Math.sin(ga * i), z]);
   }
   return out;
+}
+
+/** The area-weighted mean outward normal of triangles `tris`, or null when they cancel out. */
+export function meanNormal(m: MeshData, tris: ArrayLike<number>): V3 | null {
+  const P = m.positions, I = m.indices, nt = I.length / 3, acc: V3 = [0, 0, 0];
+  for (let q = 0; q < tris.length; q++) {
+    const t = tris[q];
+    if (t >= nt) continue;
+    const a = 3 * I[3 * t], b = 3 * I[3 * t + 1], c = 3 * I[3 * t + 2];
+    const n = crossV([P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]]);
+    acc[0] += n[0]; acc[1] += n[1]; acc[2] += n[2];
+  }
+  return Math.hypot(...acc) > 1e-9 ? norm(acc) : null;
 }
 
 // ------------------------------------------------------------------ on the mesh
@@ -169,6 +198,13 @@ function bestSpin(XY: number[], W: number, D: number): { spin: number; size: [nu
 /** Support on fine detail counts up to this many times plain surface; on the side marked clean, CLEAN_WEIGHT times. */
 export const DETAIL_WEIGHT = 4;
 export const CLEAN_WEIGHT = 25;
+/** Support on a face marked to face the plate counts this much of plain surface: the marks are welcome there. */
+export const FACE_WEIGHT = 0.5;
+/**
+ * How much a pose that turns the faces marked to face the plate away from it costs (times faceMiss): about as much
+ * as half the part's surface needing supports, so the mark wins over the other criteria unless no pose can meet it.
+ */
+export const FACE_PULL = 1.5;
 /** Curvature (1/mm) at which a surface counts as fully fine detail: features of about 1 mm radius. */
 const DETAIL_CURVATURE = 1;
 
@@ -179,7 +215,7 @@ const DETAIL_CURVATURE = 1;
  * divided by its area (about 6 × the curvature, whatever the tessellation), then averaged with its neighbours.
  * `isDetail` marks the triangles counted as detail (over half the full weight).
  */
-export function surfaceWeights(m: MeshData, clean?: ArrayLike<number> | null): { w: Float32Array; isDetail: Uint8Array } {
+export function surfaceWeights(m: MeshData, clean?: ArrayLike<number> | null, toPlate?: ArrayLike<number> | null): { w: Float32Array; isDetail: Uint8Array } {
   const P = m.positions, I = m.indices, nt = I.length / 3;
   const N = new Float64Array(3 * nt), area = new Float64Array(nt), bend = new Float64Array(nt);
   for (let t = 0; t < nt; t++) {
@@ -218,6 +254,7 @@ export function surfaceWeights(m: MeshData, clean?: ArrayLike<number> | null): {
     w[t] = 1 + (DETAIL_WEIGHT - 1) * f;
     isDetail[t] = f > 0.5 ? 1 : 0;
   }
+  if (toPlate) for (let i = 0; i < toPlate.length; i++) if (toPlate[i] < nt) w[toPlate[i]] = FACE_WEIGHT;
   if (clean) for (let i = 0; i < clean.length; i++) if (clean[i] < nt) w[clean[i]] = CLEAN_WEIGHT;
   return { w, isDetail };
 }
@@ -252,10 +289,36 @@ export function cleanRegion(m: MeshData, tri: number): number[] {
   return out.sort((a, b) => a - b);
 }
 
-/** Mesh-only scores for each `down` direction; `plate` (W, D, mm) picks each pose's spin to fit it; `clean`, triangles to keep free of supports. */
-export function meshScores(m: MeshData, downs: V3[], plate: [number, number] = [Infinity, Infinity], clean?: ArrayLike<number> | null): MeshScore[] {
-  const H = hullPoints(m), { w: W, isDetail } = surfaceWeights(m, clean), isClean = new Uint8Array(m.indices.length / 3);
+/** How many separate pieces (joined through shared vertices) the triangles `tris` make: the marked faces, counted. */
+export function regionCount(m: MeshData, tris: ArrayLike<number>): number {
+  const I = m.indices, { start, tris: vt } = vertexTriangles(m), on = new Uint8Array(I.length / 3), seen = new Uint8Array(I.length / 3);
+  for (let i = 0; i < tris.length; i++) if (tris[i] < on.length) on[tris[i]] = 1;
+  let n = 0;
+  for (let i = 0; i < tris.length; i++) {
+    const t0 = tris[i];
+    if (!on[t0] || seen[t0]) continue;
+    n++;
+    const stack = [t0];
+    seen[t0] = 1;
+    while (stack.length) {
+      const t = stack.pop()!;
+      for (let k = 0; k < 3; k++) {
+        const v = I[3 * t + k];
+        for (let j = start[v]; j < start[v + 1]; j++) { const q = vt[j]; if (on[q] && !seen[q]) { seen[q] = 1; stack.push(q); } }
+      }
+    }
+  }
+  return n;
+}
+
+/**
+ * Mesh-only scores for each `down` direction; `plate` (W, D, mm) picks each pose's spin to fit it; `clean`, triangles
+ * to keep free of supports; `toPlate`, triangles marked to face the plate.
+ */
+export function meshScores(m: MeshData, downs: V3[], plate: [number, number] = [Infinity, Infinity], clean?: ArrayLike<number> | null, toPlate?: ArrayLike<number> | null): MeshScore[] {
+  const H = hullPoints(m), { w: W, isDetail } = surfaceWeights(m, clean, toPlate), isClean = new Uint8Array(m.indices.length / 3);
   if (clean) for (let i = 0; i < clean.length; i++) isClean[clean[i]] = 1;
+  const faceTris = toPlate ? Array.from(toPlate).filter((t) => t < isClean.length && !isClean[t]) : [];
   const P = m.positions, I = m.indices, nv = P.length / 3, nt = I.length / 3;
   const area = new Float64Array(nt), N = new Float64Array(3 * nt);
   for (let t = 0; t < nt; t++) {
@@ -300,10 +363,20 @@ export function meshScores(m: MeshData, downs: V3[], plate: [number, number] = [
     }
     let minima = 0;
     for (let v = 0; v < nv; v++) if (par[v] === v && !lower[v]) minima++;
+    // the faces marked to face the plate: within the supports' cone they are met; outside it, a step and then more
+    // the farther they turn up, so a pose that puts them sideways beats one that puts them on top
+    let face = 0, miss = 0, faceA = 0;
+    for (const t of faceTris) {
+      const nz = N[3 * t] * up[0] + N[3 * t + 1] * up[1] + N[3 * t + 2] * up[2];
+      faceA += area[t];
+      if (-nz > cosSelf) continue;
+      face += area[t];
+      miss += area[t] * (0.4 + (0.6 * (cosSelf + nz)) / (1 + cosSelf));
+    }
     const R = cleanRotation(downRotation(down)), XY: number[] = [];
     for (let i = 0; i < H.length; i += 3) XY.push(R[0] * H[i] + R[1] * H[i + 1] + R[2] * H[i + 2], R[3] * H[i] + R[4] * H[i + 1] + R[5] * H[i + 2]);
     const { spin, size } = bestSpin(XY, plate[0], plate[1]);
-    return { down: [down[0], down[1], down[2]], support, supportW, detail, clean: cleanA, downW, flatDown, flatW, minima, height: hi - lo, spin, size };
+    return { down: [down[0], down[1], down[2]], support, supportW, detail, clean: cleanA, face, faceMiss: faceA > 0 ? miss / faceA : 0, downW, flatDown, flatW, minima, height: hi - lo, spin, size };
   });
 }
 
@@ -380,7 +453,7 @@ export function partScale(m: MeshData): OrientScale {
  */
 export function resinScore(c: MeshScore & Partial<SliceScore>, scale: OrientScale, bestPeak: number): number {
   const ref = scale.A / 2; // about the area facing down in a typical pose
-  let s = (fitsBuild(c, scale) ? 0 : 100) + 1.0 * (c.supportW / ref) + 0.6 * (c.flatW / ref) + 0.3 * (c.downW / ref) + 0.15 * (c.height / scale.L) + 0.004 * Math.min(c.minima, 100);
+  let s = (fitsBuild(c, scale) ? 0 : 100) + FACE_PULL * (c.faceMiss ?? 0) + 1.0 * (c.supportW / ref) + 0.6 * (c.flatW / ref) + 0.3 * (c.downW / ref) + 0.15 * (c.height / scale.L) + 0.004 * Math.min(c.minima, 100);
   if (c.peak !== undefined && bestPeak > 0) {
     s += 0.5 * (c.peak / bestPeak - 1) + 0.3 * (c.jump! / Math.max(c.peak, 1e-9));
     s += 1.0 * Math.min(1, c.cup! / bestPeak) + 0.4 * Math.min(3, c.traps!) + 0.01 * Math.min(c.islands!, 50);
@@ -415,8 +488,8 @@ export function shortlist(scale: OrientScale, mesh: MeshScore[], n = SLICED_CAND
 }
 
 /** The whole choice in this thread (the app splits the same steps over its workers). */
-export function resinOrient(m: MeshData, build?: [number, number, number], lift = 0, clean?: number[]): ResinOrientResult {
-  const downs = orientCandidates(m), scale = { ...partScale(m), build, lift }, ms = meshScores(m, downs, build ? [build[0], build[1]] : undefined, clean);
+export function resinOrient(m: MeshData, build?: [number, number, number], lift = 0, clean?: number[], toPlate?: number[]): ResinOrientResult {
+  const downs = orientCandidates(m, undefined, undefined, toPlate), scale = { ...partScale(m), build, lift }, ms = meshScores(m, downs, build ? [build[0], build[1]] : undefined, clean, toPlate);
   const sliced = new Map<number, SliceScore>();
   for (const i of shortlist(scale, ms)) sliced.set(i, sliceScore(m, ms[i].down));
   return pickResinOrient(scale, ms, sliced, 0);

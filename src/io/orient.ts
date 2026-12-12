@@ -176,6 +176,8 @@ export interface OrientCandidate {
   height: number;
   /** the centre of mass is over what it rests on */
   stable: boolean;
+  /** mm²: of the faces marked to face the plate, those that do not (neither on the bed nor overhanging) */
+  face: number;
   /** lower is better */
   score: number;
 }
@@ -191,12 +193,14 @@ export interface OrientResult {
 
 /** Overhangs steeper than this from vertical need support (Bambu's default threshold). */
 const OVERHANG_DEG = 45;
+/** How much a pose that turns the faces marked to face the plate away from it costs (times how far they miss, 0–1). */
+const FACE_PULL = 1.5;
 
 /**
  * Picks the orientation to print in. Candidates are the directions the part can rest on (the
  * convex hull's faces, merged where coplanar, largest first) plus the six axis directions.
  */
-export function autoOrient(m: MeshData, maxCandidates = 80): OrientResult {
+export function autoOrient(m: MeshData, maxCandidates = 80, toPlate?: ArrayLike<number> | null): OrientResult {
   const P = m.positions, I = m.indices, nt = I.length / 3, nv = P.length / 3;
   // per triangle: area and unit normal
   const area = new Float64Array(nt), N = new Float64Array(3 * nt);
@@ -224,9 +228,17 @@ export function autoOrient(m: MeshData, maxCandidates = 80): OrientResult {
   const cand: V3[] = dirs.slice(0, maxCandidates).map((q) => q.d);
   const near = (d: V3) => cand.some((q) => q[0] * d[0] + q[1] * d[1] + q[2] * d[2] > 0.9994);
   for (const d of [[0, 0, -1], [0, 0, 1], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]] as V3[]) if (!near(d)) cand.push(d);
+  // the faces marked to face the plate: their mean direction down too
+  const face = toPlate ? Array.from(toPlate).filter((t) => t < nt) : [];
+  if (face.length) {
+    const fd: V3 = [0, 0, 0];
+    for (const t of face) for (let c = 0; c < 3; c++) fd[c] += N[3 * t + c] * area[t];
+    const l = Math.hypot(...fd);
+    if (l > 1e-9) { const d: V3 = [fd[0] / l, fd[1] / l, fd[2] / l]; if (!near(d)) cand.push(d); }
+  }
 
-  const scored = cand.map((d) => scoreDown(m, d, area, N, A, L, com));
-  const current = scoreDown(m, [0, 0, -1], area, N, A, L, com);
+  const scored = cand.map((d) => scoreDown(m, d, area, N, A, L, com, face));
+  const current = scoreDown(m, [0, 0, -1], area, N, A, L, com, face);
   let best = current;
   for (const c of scored) if (c.score < best.score - 1e-9) best = c;
   scored.sort((x, y) => x.score - y.score);
@@ -260,7 +272,7 @@ function centreOfMass(m: MeshData, area: Float64Array): V3 {
   return As > 0 ? [s[0] / As, s[1] / As, s[2] / As] : [0, 0, 0];
 }
 
-function scoreDown(m: MeshData, down: V3, area: Float64Array, N: Float64Array, A: number, L: number, com: V3): OrientCandidate {
+function scoreDown(m: MeshData, down: V3, area: Float64Array, N: Float64Array, A: number, L: number, com: V3, faceTris: number[] = []): OrientCandidate {
   const P = m.positions, I = m.indices, nv = P.length / 3, nt = I.length / 3;
   const u: V3 = [-down[0], -down[1], -down[2]];
   const h = new Float64Array(nv);
@@ -295,6 +307,16 @@ function scoreDown(m: MeshData, down: V3, area: Float64Array, N: Float64Array, A
   const margin = ring.length >= 3 ? insideMargin(ring, cx, cy) : -1;
   const stable = margin > L * 0.002;
   const height = hi - lo;
+  // the faces marked to face the plate: met on the bed or as an overhang (the supports' side); missed, a step and
+  // then more the farther they turn up
+  let face = 0, miss = 0, faceA = 0;
+  for (const t of faceTris) {
+    const nz = N[3 * t] * u[0] + N[3 * t + 1] * u[1] + N[3 * t + 2] * u[2];
+    faceA += area[t];
+    if (nz <= -cosOver) continue;
+    face += area[t];
+    miss += area[t] * (0.4 + (0.6 * (cosOver + nz)) / (1 + cosOver));
+  }
   // what counts (all made dimensionless by the part's size): support to build and remove matters
   // most, then a flat bottom to hold on with (diminishing: past a good footprint more adds little),
   // then height; a part that would topple is the last resort
@@ -302,8 +324,9 @@ function scoreDown(m: MeshData, down: V3, area: Float64Array, N: Float64Array, A
     + 0.6 * (support / (Math.max(A, 1e-9) * L))
     - 0.6 * Math.min(1, Math.sqrt(contact) / (0.35 * L))
     + 0.25 * (height / L)
-    + (stable ? 0 : 2);
-  return { down: [down[0], down[1], down[2]], contact, overhang, support, height, stable, score };
+    + (stable ? 0 : 2)
+    + (faceA > 0 ? FACE_PULL * (miss / faceA) : 0);
+  return { down: [down[0], down[1], down[2]], contact, overhang, support, height, stable, face, score };
 }
 
 const cross = (a: V3, b: V3): V3 => { const c: V3 = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; const l = Math.hypot(...c) || 1; return [c[0] / l, c[1] / l, c[2] / l]; };

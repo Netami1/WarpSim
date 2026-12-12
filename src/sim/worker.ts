@@ -25,10 +25,10 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
   const req = ev.data;
   const progress = (stage: string, fraction: number) => post({ id: req.id, type: 'progress', stage, fraction });
   try {
-    if (req.type === 'orient') { post({ id: req.id, type: 'orient', result: autoOrient(req.mesh) }); return; }
+    if (req.type === 'orient') { post({ id: req.id, type: 'orient', result: autoOrient(req.mesh, undefined, req.toPlate) }); return; }
     if (req.type === 'resin-orient') {
-      if (req.step === 'candidates') post({ id: req.id, type: 'resin-orient', downs: orientCandidates(req.mesh), scale: partScale(req.mesh) });
-      else if (req.step === 'mesh') post({ id: req.id, type: 'resin-orient', mesh: meshScores(req.mesh, req.downs!, req.plate, req.clean) });
+      if (req.step === 'candidates') post({ id: req.id, type: 'resin-orient', downs: orientCandidates(req.mesh, undefined, undefined, req.toPlate), scale: partScale(req.mesh) });
+      else if (req.step === 'mesh') post({ id: req.id, type: 'resin-orient', mesh: meshScores(req.mesh, req.downs!, req.plate, req.clean, req.toPlate) });
       else post({ id: req.id, type: 'resin-orient', slice: req.downs!.map((d) => sliceScore(req.mesh, d)) });
       return;
     }

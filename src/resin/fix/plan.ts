@@ -31,7 +31,8 @@ import { AT_RISK, PLATE_GRIP, greenHolds } from '../peel';
 import { bleedDepth } from '../cure';
 import { solidAt, packQueries, type ColumnHits } from './columns';
 import type { Shape, Vec3 } from './shapes';
-import { cupFill, MAX_FILL_LAYERS } from './fill';
+import { cupFill, MAX_FILL_LAYERS, memberLayers } from './fill';
+import type { Prefer } from './prefer';
 
 /** Contact diameter of a support tip, and of the thicker tips added for weak spots, mm. */
 export const TIP_D = 0.4;
@@ -118,6 +119,11 @@ export interface PlanIn {
   s: ResinSettings;
   /** how many times each issue (by kind and place) was answered already: a second miss changes approach */
   tries: (kind: FixFor, at: At) => number;
+  /**
+   * Where supports are welcome (the faces marked to face the plate): where the planner has a choice, it puts them
+   * there first. It never keeps a support from where one is needed.
+   */
+  prefer?: Prefer;
 }
 
 const xOf = (g: Grid, i: number) => g.origin[0] + (i + 0.5) * g.pitch;
@@ -135,7 +141,7 @@ export function layersNeeded(p: PlanIn): Set<number> {
   const side = (k: number) => k + Math.ceil((HOLE_D / 2 + 0.15) / g.layerHeight);
   for (const c of fixCups(run)) {
     for (let o = 0; o < c.seeds.length; o += 2) { both(c.seeds[o]); ks.add(Math.min(g.nLayers - 1, side(c.seeds[o]))); }
-    if (p.s.fillCups !== false && c.members.length / 2 <= MAX_FILL_LAYERS) for (let o = 0; o < c.members.length; o += 2) ks.add(c.members[o]);
+    if (p.s.fillCups !== false && memberLayers(c.members) <= MAX_FILL_LAYERS) for (let o = 0; o < c.members.length; o += 2) ks.add(c.members[o]);
   }
   for (const t of run.issues.traps) {
     for (let o = 0; o < t.seeds.length; o += 2) { both(t.seeds[o]); ks.add(Math.min(g.nLayers - 1, side(t.seeds[o]))); }
@@ -290,6 +296,25 @@ function spreadPoints(sp: SpanSet, g: Grid, n: number, gap: number, avoid: [numb
     }
     if (best < 0 || d[best] < gap) break;
     pick = best;
+  }
+  return out;
+}
+
+/**
+ * The pixels of `sp` (span s on layer ks[s]) that `prefer` takes, at the face (the layer's bottom), tested in blocks
+ * of about 0.3 mm.
+ */
+function spansWhere(sp: SpanSet, ks: number[], g: Grid, prefer: Prefer): SpanSet {
+  const out = spanSet(), b = Math.max(1, Math.round(0.3 / g.pitch));
+  for (let s = 0; s < sp.row.length; s++) {
+    const j = sp.row[s], z = g.z0 + ks[s] * g.layerHeight;
+    let run = -1;
+    for (let i0 = sp.x0[s]; i0 <= sp.x1[s]; i0 += b) {
+      const i1 = Math.min(sp.x1[s], i0 + b - 1), on = prefer(xOf(g, (i0 + i1) / 2), yOf(g, j), z);
+      if (on && run < 0) run = i0;
+      if (!on && run >= 0) { out.row.push(j); out.x0.push(run); out.x1.push(i0 - 1); run = -1; }
+    }
+    if (run >= 0) { out.row.push(j); out.x0.push(run); out.x1.push(sp.x1[s]); }
   }
   return out;
 }
@@ -552,8 +577,11 @@ export function planRequests(p: PlanIn, layers: Map<number, Runs>) {
       if (cells.size >= 2 * n || down.row.length > 20000) break;
     }
     if (!down.row.length) { skips.push({ for: f, why: 'the piece being pulled has no downward face to put a support under' }); continue; }
-    // points spread over those faces; each support starts at the layer its point came from
-    const pts = spreadPoints(down, g, n, SHAFT_D);
+    // points spread over those faces, on the faces marked to face the plate first; each support starts at the layer
+    // its point came from
+    const fav = p.prefer ? spansWhere(down, downK, g, p.prefer) : null;
+    const pts = fav?.row.length ? spreadPoints(fav, g, n, SHAFT_D) : [];
+    if (pts.length < n) pts.push(...spreadPoints(down, g, n - pts.length, SHAFT_D, pts, SHAFT_D));
     for (const [x, y] of pts) {
       const i = Math.floor((x - g.origin[0]) / g.pitch), j = Math.floor((y - g.origin[1]) / g.pitch);
       let k = downK[0];
@@ -720,10 +748,10 @@ export function bendQueries(g: Grid, plan: { supports: SupportReq[] }, short: nu
 /**
  * The tilted tip chosen for each support (by index), from the probe of bendQueries: a clear path whose shaft
  * lands on the plate (or on a raft on it, atBase) before one landing on the part (support marks stay off the
- * part), then the least tilt, then the shortest tip. Supports in `plateOnly` take a tilted tip only to reach the
- * plate.
+ * part), and of those on the part one landing on a face marked to face the plate (`prefer`), then the least tilt,
+ * then the shortest tip. Supports in `plateOnly` take a tilted tip only to reach the plate.
  */
-export function pickBends(g: Grid, b: ReturnType<typeof bendQueries>, hits: ColumnHits, plateOnly: Set<number> = new Set()): Map<number, Bend> {
+export function pickBends(g: Grid, b: ReturnType<typeof bendQueries>, hits: ColumnHits, plateOnly: Set<number> = new Set(), prefer?: Prefer): Map<number, Bend> {
   const best = new Map<number, { s: number; bend: Bend }>();
   for (const cd of b.cands) {
     let clear = true;
@@ -731,7 +759,7 @@ export function pickBends(g: Grid, b: ReturnType<typeof bendQueries>, hits: Colu
     if (!clear) continue;
     const L = hits.solidBelow[cd.q0 + cd.nq - 1], base = atBase(g, L);
     if (!base && plateOnly.has(cd.i)) continue;
-    const s = (base ? 0 : 1000) + cd.deg + cd.len;
+    const s = (base ? 0 : prefer?.(cd.j[0], cd.j[1], g.z0 + (L + 1) * g.layerHeight) ? 500 : 1000) + cd.deg + cd.len;
     const o = best.get(cd.i);
     if (!o || s < o.s) best.set(cd.i, { s, bend: { j: cd.j, c: cd.c, L, deg: cd.deg, len: cd.len } });
   }

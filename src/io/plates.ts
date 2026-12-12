@@ -29,6 +29,8 @@ export interface SceneObject {
   lift?: number;
   /** resin mode: triangles of `mesh` (the same in every turn of it) on the side to keep free of support marks */
   clean?: number[];
+  /** triangles of `mesh` (the same in every turn of it) marked to face the plate: where supports are welcome */
+  toPlate?: number[];
   /** resin mode: hollowed, with walls this thick (the cavity's surface in `base`'s frame once made) */
   hollow?: PartHollow;
   /** resin mode: drain holes placed by hand, in `base`'s frame */
@@ -148,6 +150,19 @@ export function plateMesh(objs: SceneObject[], plate: number, L: PlateLayout, li
     }
   });
   return { positions: pos, indices: idx, parts };
+}
+
+/**
+ * Triangles of a plate's mesh (made by plateMesh from the same parts and layout, `parts` its first triangle of
+ * each part) that `pick` marks on its part: a part's own triangle t is the plate's parts[k] + t.
+ */
+export function plateMarks(objs: SceneObject[], plate: number, L: PlateLayout, parts: ArrayLike<number> | undefined, pick: (o: SceneObject) => number[] | undefined): number[] {
+  const on = objs.filter((o) => placement(o, L).plate === plate), out: number[] = [];
+  on.forEach((o, k) => {
+    const m = pick(o), nt = o.mesh.indices.length / 3, b = parts ? parts[k] : 0;
+    if (m && (parts || k === 0)) for (const t of m) if (t < nt) out.push(b + t);
+  });
+  return out;
 }
 
 /**
