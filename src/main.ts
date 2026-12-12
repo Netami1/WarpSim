@@ -558,14 +558,20 @@ const resinKey = () => `${meshId()}|${JSON.stringify({ ...st.resin, printer: st.
 /** Sensitivity and Optimize run at their own resolution, over the ticked settings. */
 const searchKey = () => `${meshId()}|${JSON.stringify(optSettings(st.settings))}|${[...st.paramsOn].sort().join()}`;
 
+/** The next-step button's face in each mode: Optimize (FDM) or Auto-fix (resin). */
+const NEXT_STEP = {
+  fdm: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l1.6 4.9 4.9 1.6-4.9 1.6L8 14.5l-1.6-4.9L1.5 8l4.9-1.6z"/></svg>Optimize',
+  resin: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 1.5a4 4 0 0 0-3.8 5.2L1.8 11.6a1.4 1.4 0 0 0 2 2l4.9-4.9a4 4 0 0 0 5.2-3.8l-2.3 2.3-2-.6-.6-2z"/></svg>Auto-fix',
+};
 /**
- * Simulate is the filled button until its result is up to date; then Optimize is, as the next step.
- * A button whose last run still holds is disabled and says so.
+ * Simulate is the filled button until its result is up to date; then the next step is: Optimize in FDM, Auto-fix
+ * in resin (one button, as each works in its own mode only). A button whose last run still holds is disabled and
+ * says so.
  */
 function updateRunButtons() {
   if (!runButtonsReady) return;
-  const sim = $('btn-sim') as HTMLButtonElement, sens = $('btn-sens') as HTMLButtonElement, opt = $('btn-opt') as HTMLButtonElement, fix = $('btn-fix') as HTMLButtonElement;
-  fix.hidden = st.mode !== 'resin';
+  const sim = $('btn-sim') as HTMLButtonElement, sens = $('btn-sens') as HTMLButtonElement, opt = $('btn-opt') as HTMLButtonElement;
+  if (opt.dataset.mode !== st.mode) { opt.innerHTML = NEXT_STEP[st.mode]; opt.dataset.mode = st.mode; }
   const sk = searchKey();
   const simDone = !!st.result && lastRun.sim === simKey();
   const sensDone = !!st.sens && lastRun.sens === sk;
@@ -577,11 +583,11 @@ function updateRunButtons() {
     sim.disabled = off || done;
     sim.classList.toggle('primary', !done); sim.classList.toggle('done', done);
     sim.title = !st.mesh ? 'Load a model or pick a sample part first' : done ? 'Up to date: nothing has changed since the last simulation' : 'Slice the print into layers and check each one';
-    for (const b of [sens, opt]) { b.disabled = true; b.classList.remove('done', 'primary'); b.title = 'Not in resin mode yet'; }
+    sens.disabled = true; sens.classList.remove('done', 'primary'); sens.title = 'Not in resin mode yet';
     const n = done && st.resinRun ? fixableCount(st.resinRun) : 0;
-    fix.disabled = off || !done || !n || !!st.fix;
-    fix.classList.toggle('primary', done && n > 0 && !st.fix); fix.classList.toggle('done', !!st.fix);
-    fix.title = !done ? 'Simulate first: auto-fix works on what the check finds' : st.fix ? 'Done: the Fixes tab has what was added and cut, and how each issue fared'
+    opt.disabled = off || !done || !n || !!st.fix;
+    opt.classList.toggle('primary', done && n > 0 && !st.fix); opt.classList.toggle('done', !!st.fix);
+    opt.title = !done ? 'Simulate first: auto-fix works on what the check finds' : st.fix ? 'Done: the Fixes tab has what was added and cut, and how each issue fared'
       : n ? `Add supports under the islands and overhangs and drill vents into the cups and traps (${n} issue${n === 1 ? '' : 's'}), then check the print again` : 'Nothing to fix';
     return;
   }
@@ -1139,9 +1145,8 @@ $('mode-fdm').onclick = () => setMode('fdm');
 $('mode-resin').onclick = () => setMode('resin');
 showMode();
 $('btn-sim').onclick = simulate;
-$('btn-fix').onclick = () => void runAutoFix();
 $('btn-sens').onclick = runSensitivity;
-$('btn-opt').onclick = runOptimize;
+$('btn-opt').onclick = () => { if (st.mode === 'resin') void runAutoFix(); else void runOptimize(); };
 runButtonsReady = true;
 // Start over as if just opened: forget the saved printer / filament / process / plate and preset
 // source, then reload. (The copy of the slicer's presets stays cached; it is data, not a setting.)
