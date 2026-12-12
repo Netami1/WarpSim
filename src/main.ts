@@ -38,7 +38,7 @@ import { gridFor, runsOp, sliceOne, zRanges, type Grid, type LayerFacts, type Ru
 import { decodeLayer, isSlicedName, parseSliced, toGrid, unreadableReason, type FileLayers, type SlicedFile } from './resin/formats/sliced';
 import { allLayers, fileGrid, openSliced, type SlicedModel } from './resin/formats/load';
 import { RESIN_PRINTERS } from './resin/printers';
-import { FIX_LAYER_LEGEND, layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
+import { FIX_LAYER_LEGEND, HOLES_LEGEND_ITEM, layerImage, resinRun, LAYER_LEGEND, PEEL_LEGEND, type ResinRun } from './resin/result';
 import { PAINT_COLORS, PAINT_LEGEND, paintMesh, type Painted } from './resin/paint';
 import { overhangReach } from './resin/issues';
 import { issueLayer, issueList, issueRows, issueSpans, ISSUE_COLORS, resinIssuesHtml, resinMetricsHtml, resinSummaryHtml } from './resin/panel';
@@ -774,7 +774,7 @@ function issuesLegend(cut: boolean) {
       { color: P[4].color, label: 'Gap fills in: the short gap under a face, which cures shut' },
       ...(cut ? [{ color: L[5].color, label: 'Gap fills in, on the cut face' }] : []),
       { color: ISSUE_COLORS.weak, label: 'Weak spot: a support tip or neck the peel may break, round its narrowest section' },
-      ...(fixShown() ? FIX_LAYER_LEGEND.items.slice(-2) : []),
+      ...(fixShown() ? FIX_LAYER_LEGEND.items.slice(-2) : userGeom().cut.length ? [HOLES_LEGEND_ITEM] : []),
     ],
   };
 }

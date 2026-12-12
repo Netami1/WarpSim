@@ -5,6 +5,10 @@ import { placement, plateOrigin, type PlateLayout, type SceneObject } from '../i
 import type { MeshData, SimResult, SimSettings } from '../sim/types';
 import { shapesTris } from '../resin/fix/shapes';
 import { holeRods } from '../resin/partcut';
+import { LAYER_COLORS } from '../resin/result';
+
+/** holes cut through a part (resin), as in the layer legend */
+const HOLE_COLOR = (LAYER_COLORS.cut[0] << 16) | (LAYER_COLORS.cut[1] << 8) | LAYER_COLORS.cut[2];
 import { brimMesh } from './brim';
 import { buildWarpMesh, denseNodalField, fieldAt, gridPlaces, nodalFromVoxels, sampleDense, warpAt, type GridPlace, type WarpMesh } from './meshwarp';
 
@@ -200,7 +204,7 @@ export class Viewer {
   private overlayClip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
   private overlayOn = false;
   private markerGroup = new THREE.Group();
-  /** auto-fix: what is added (green) and cut away (red, see-through) */
+  /** auto-fix: what is added (green) and the holes cut (blue, see-through) */
   private fixGroup = new THREE.Group();
   private markerGeo = new THREE.SphereGeometry(1, 16, 12);
   /** resin Issues view: the part's triangles near an issue, coloured by its class, laid just over the part */
@@ -315,7 +319,7 @@ export class Viewer {
     if (!key) return;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(shapesTris(holeRods(o), 24), 3));
-    const hi = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xe0453a, transparent: true, opacity: 0.6, depthTest: false, side: THREE.DoubleSide }));
+    const hi = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: HOLE_COLOR, transparent: true, opacity: 0.6, depthTest: false, side: THREE.DoubleSide }));
     hi.name = 'holes';
     hi.renderOrder = 5;
     hi.userData.key = key;
@@ -843,7 +847,7 @@ export class Viewer {
       this.fixGroup.add(mesh);
     };
     if (add?.length) make(add, new THREE.MeshStandardMaterial({ color: 0x2fbf71, roughness: 0.6, metalness: 0.05, transparent: true, opacity: 1 }), 2);
-    if (cut?.length) make(cut, new THREE.MeshBasicMaterial({ color: 0xe0453a, transparent: true, opacity: 0.55, depthTest: false, side: THREE.DoubleSide }), 5);
+    if (cut?.length) make(cut, new THREE.MeshBasicMaterial({ color: HOLE_COLOR, transparent: true, opacity: 0.55, depthTest: false, side: THREE.DoubleSide }), 5);
     this.applyOverlayClip();
   }
 

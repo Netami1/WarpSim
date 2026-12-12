@@ -104,7 +104,7 @@ export function fixTabHtml(r: AutoFix, dirty: boolean, v: FixView = newFixView()
     return `<tr data-fixgroup="${list.map((f) => f.id).join(',')}" class="clickable"><td><input type="checkbox" data-fixon="${list.map((f) => f.id).join(',')}" ${allOn ? 'checked' : ''} ${!allOn && someOn ? 'data-mixed="1"' : ''} title="Switch these fixes on or off; then Check again"></td><td class="nw">${KIND[f0.for.kind]}</td><td>${what}</td><td class="nw muted">${where(f0.for.at)}</td><td class="muted">${f0.round}</td></tr>`;
   }).join('');
   return `<p>${c.fixed} of ${c.total} issues fixed with ${plural(c.supports, 'support')} and ${plural(c.holes, 'hole')}, in ${plural(r.rounds, 'round')} of fixing and checking again${c.left ? `; ${plural(c.left, 'issue')} could not be fixed fully` : ''}${c.fresh ? `; the re-check found ${plural(c.fresh, 'new issue')}` : ''}.
-      Green in the views is what was added, red what was cut away.</p>
+      Green in the views is what was added, blue the holes cut.</p>
     <div class="file-row" style="gap:8px;margin:6px 0"><button id="fix-recheck" ${dirty ? 'class="primary"' : 'disabled'} title="Check the print again with only the fixes switched on">Check again</button><button id="fix-save2" title="Save the part with the fixes, to print">Save fixed…</button><button id="fix-drop" class="link" title="Forget the fixes and show the print as loaded">Discard fixes</button></div>
     <h4>Issues</h4>
     ${r.outcomes.length ? filters : ''}

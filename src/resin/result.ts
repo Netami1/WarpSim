@@ -88,7 +88,8 @@ export const LAYER_COLORS = {
   trap: [232, 90, 173],
   gap: [240, 240, 240],
   added: [47, 191, 113],
-  cut: [224, 69, 58],
+  /** holes cut through the part (drain holes placed by hand, Auto-fix's vents and drains): a blue no issue uses */
+  cut: [61, 123, 255],
 } as const;
 const hex = (c: readonly number[]) => `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 export const LAYER_LEGEND = {
@@ -102,10 +103,12 @@ export const LAYER_LEGEND = {
     { color: hex(LAYER_COLORS.gap), label: 'Gap fills in: light shining through cures the short gap under this face' },
   ],
 };
+/** Holes cut through the part, by hand or by Auto-fix. */
+export const HOLES_LEGEND_ITEM = { color: hex(LAYER_COLORS.cut), label: 'Hole: drain holes you placed, and Auto-fix\'s vents and drains' };
 /** The Layers legend with auto-fix's colours added. */
 export const FIX_LAYER_LEGEND = {
   ...LAYER_LEGEND,
-  items: [...LAYER_LEGEND.items, { color: hex(LAYER_COLORS.added), label: 'Added by auto-fix (supports, raft, cups filled in)' }, { color: hex(LAYER_COLORS.cut), label: 'Cut away by auto-fix (vents, drains)' }],
+  items: [...LAYER_LEGEND.items, { color: hex(LAYER_COLORS.added), label: 'Added by auto-fix (supports, raft, cups filled in)' }, HOLES_LEGEND_ITEM],
 };
 
 export const PEEL_COLORS = { good: [10, 172, 35], warning: [251, 179, 21], critical: [220, 60, 61], floating: [120, 124, 130] } as const;
