@@ -44,8 +44,16 @@ export function block(w = 60, d = 60, h = 60): MeshData {
  * 3DBenchy by Creative Tools (3dbenchy.com), CC0 / public domain since 2025: the unmodified STL,
  * gzipped in public/samples and fetched only when picked.
  */
-export async function benchy(): Promise<MeshData> {
-  const r = await fetch(`${import.meta.env.BASE_URL}samples/3DBenchy.stl.gz`);
+export const benchy = () => gzSample('3DBenchy.stl.gz');
+
+/**
+ * The same Benchy as a resin user downloads a pre-supported model: turned by WarpSim's Auto-orient, raised 5 mm and
+ * supported by its Auto-fix, all one STL (made by scripts/make-supported-benchy.ts).
+ */
+export const supportedBenchy = () => gzSample('3DBenchy-supported.stl.gz');
+
+async function gzSample(file: string): Promise<MeshData> {
+  const r = await fetch(`${import.meta.env.BASE_URL}samples/${file}`);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   let buf = new Uint8Array(await r.arrayBuffer());
   // a server may already have undone the gzip (Content-Encoding); only unpack what is still packed
@@ -53,10 +61,12 @@ export async function benchy(): Promise<MeshData> {
   return parseSTL(buf);
 }
 
-export const SAMPLES: { id: string; label: string; make: () => MeshData | Promise<MeshData> }[] = [
+/** `resin`: listed in resin mode only */
+export const SAMPLES: { id: string; label: string; make: () => MeshData | Promise<MeshData>; resin?: boolean }[] = [
   { id: 'plate', label: 'Flat plate 150×150×3', make: () => plate() },
   { id: 'tray', label: 'Open tray 160×100×30', make: () => tray() },
   { id: 'bar', label: 'Ribbed bar 200 mm', make: () => bar() },
   { id: 'block', label: 'Block 60 mm', make: () => block() },
   { id: 'benchy', label: '3DBenchy (Creative Tools, CC0)', make: benchy },
+  { id: 'benchy-supported', label: '3DBenchy on supports (Creative Tools, CC0)', make: supportedBenchy, resin: true },
 ];

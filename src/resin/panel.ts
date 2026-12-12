@@ -178,7 +178,9 @@ function cureTile(run: ResinRun, tile: (k: string, v: string, sub: string, bad?:
   const sup = c.steps.find((x) => x.label === 'Supports');
   return tile('Cure depth', `${n.depth.toFixed(2)} mm · ${verdict}`,
     `${n.ratio.toFixed(1)} layers${weakNote}${sup ? `; supports ${sup.depth.toFixed(2)} mm` : ''}. Down faces grow ${c.bleed.toFixed(2)} mm${run.gaps.length ? `, ${run.gaps.length} gap${run.gaps.length > 1 ? 's' : ''} fill in` : ''}`,
-    c.verdict !== 'bonds' || run.gaps.length > 0);
+    // red only when the layers may not bond: a gap that fills in loses a fine clearance, which the issue list names,
+    // but the print still holds together
+    c.verdict !== 'bonds');
 }
 
 export function resinSummaryHtml(run: ResinRun) {

@@ -375,6 +375,8 @@ If you host a modified copy for others to use, you must offer them its source.
 [Bambu Studio](https://github.com/bambulab/BambuStudio) (AGPL-3.0). Bambu Lab, Bambu Studio and
 OrcaSlicer are their owners' names; WarpSim is not affiliated with or endorsed by them.
 The 3DBenchy sample (`public/samples/3DBenchy.stl.gz`, the unmodified STL, gzipped) is by
-[Creative Tools](https://www.3dbenchy.com/), released under CC0 (public domain) in 2025.
+[Creative Tools](https://www.3dbenchy.com/), released under CC0 (public domain) in 2025. The resin sample "3DBenchy on supports"
+(`public/samples/3DBenchy-supported.stl.gz`) is that Benchy turned by WarpSim's Auto-orient, raised 5 mm and supported
+by its Auto-fix, made by `scripts/make-supported-benchy.ts`.
 Resin mode's Export cuts holes with [manifold-3d](https://github.com/elalish/manifold) (Apache-2.0),
 bundled into the built site.

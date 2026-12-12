@@ -1935,7 +1935,7 @@ function renderSidebar() {
 
   // Model
   const model = section('Model', [
-    { label: 'Sample part', kind: 'select', options: [{ value: '', label: 'Choose…' }, ...SAMPLES.map((x) => ({ value: x.id, label: x.label }))], get: () => '', set: (v: string) => { const smp = SAMPLES.find((x) => x.id === v); if (smp) loadSample(smp); } },
+    { label: 'Sample part', kind: 'select', options: [{ value: '', label: 'Choose…' }, ...SAMPLES.filter((x) => !x.resin || st.mode === 'resin').map((x) => ({ value: x.id, label: x.label }))], get: () => '', set: (v: string) => { const smp = SAMPLES.find((x) => x.id === v); if (smp) loadSample(smp); } },
   ], true, `
     <div class="file-row">
       <button id="btn-open">${st.mode === 'resin' ? 'Open model or slice…' : 'Open model…'}</button>
