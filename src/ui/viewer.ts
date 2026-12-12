@@ -335,7 +335,7 @@ export class Viewer {
   }
   /** A part's drain holes, drawn as see-through rods (rebuilt when they change). */
   private showHoles(m: THREE.Mesh, o: SceneObject) {
-    const key = this.lifted && o.holes?.length ? o.holes.map((h) => `${h.p.join(',')}|${h.d}|${h.len}`).join(';') + `|${o.rot.join(',')}` : '';
+    const key = this.lifted && o.holes?.length ? o.holes.map((h) => `${h.p.join(',')}|${h.d}|${h.len}`).join(';') + `|${o.rot.join(',')}|${o.scale ?? 1}` : '';
     const old = m.getObjectByName('holes') as THREE.Mesh | undefined;
     if (old && old.userData.key === key) return;
     if (old) { m.remove(old); old.geometry.dispose(); (old.material as THREE.Material).dispose(); }

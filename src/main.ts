@@ -6,7 +6,7 @@ import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles
 import { buildLibrary, forget, permission, recall, remember, scanEntry, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
 import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type OrientResult } from './io/orient';
-import { centreOnPlate, orientObject, placement, plateMesh, plateOrigin, relayout, toObject, type PlateLayout, type SceneObject } from './io/plates';
+import { buildFit, centreOnPlate, orientObject, placement, plateMesh, plateOrigin, relayout, scaledBase, scaleObject, SCALE_MAX, SCALE_MIN, toObject, type PlateLayout, type SceneObject } from './io/plates';
 import { HOLDS_BELOW, liftKind, pieceKind, type LiftKind } from './sim/lift';
 import { SAMPLES } from './io/samples';
 import { MAX_DX } from './sim/voxelize';
@@ -25,7 +25,7 @@ import { QSTRIDE } from './resin/fix/columns';
 import { columnsWith, layersWith, releaseResinWorkers, scanWith, type LayerInput } from './resin/run';
 import { autoFix, fixableCount, geomOf, recheck, type AutoFix, type FixEnv } from './resin/fix/autofix';
 import { fixLayer, fixedSource, moveGeom, noGeom, shapesTris, type FixGeom, type Shape } from './resin/fix/shapes';
-import { cavityMesh, holeRods, placeHole, HOLE_DEFAULT, HOLE_SIZES } from './resin/partcut';
+import { cavityMesh, holeRods, placeHole, refitHoles, HOLE_DEFAULT, HOLE_SIZES } from './resin/partcut';
 import { WALL_DEFAULT, WALL_MAX, WALL_MIN } from './resin/hollow';
 import { fixedPieces, saveFixed } from './resin/fix/export';
 import { meshSoup, piecesStl, threeMfBytes, type Piece } from './io/exportPlate';
@@ -1032,8 +1032,8 @@ async function exportPlate() {
       const resin = st.mode === 'resin';
       const cut: Shape[] = [];
       const parts = on.filter((o) => isOn(`part:${o.id}`)).map((o) => {
-        // the part as saved: turned or as in the file; its hollow and holes go with it either way
-        const v: SceneObject = isOn('turn') ? o : { ...o, rot: IDENTITY, mesh: toObject(o.base, o.id, o.name).mesh };
+        // the part as saved: turned or as in the file (at its scale either way); its hollow and holes go with it
+        const v: SceneObject = isOn('turn') ? o : { ...o, rot: IDENTITY, mesh: toObject(scaledBase(o), o.id, o.name).mesh };
         const dx = o.x - ox, dy = o.y - oy, dz = resin && isOn('lift') ? (o.lift ?? 0) : 0;
         const cav = resin && isOn('hollow') ? cavityMesh(v) : null;
         if (resin && isOn('myholes')) cut.push(...holeRods(v, dx, dy, dz));
@@ -1490,8 +1490,18 @@ async function hollowPart(o: SceneObject, wall: number) {
   setBusy(true);
   showProgress('Hollowing', null, false);
   try {
-    const r = await poolCall({ type: 'resin-hollow', mesh: o.base, wall });
-    if (r.type === 'resin-hollow') o.hollow = 'why' in r.result ? { wall, why: r.result.why } : { wall, ...r.result };
+    // hollowed at the part's scale, so the walls are `wall` mm thick as printed; the cavity is kept in the base frame
+    const s = o.scale ?? 1;
+    const r = await poolCall({ type: 'resin-hollow', mesh: scaledBase(o), wall });
+    if (r.type === 'resin-hollow') {
+      if ('why' in r.result) o.hollow = { wall, why: r.result.why };
+      else {
+        const inner = r.result.inner;
+        if (inner && s !== 1) inner.positions = inner.positions.map((v) => v / s);
+        o.hollow = { wall, ...r.result, inner };
+      }
+    }
+    refitHoles(o);
   } catch (e) {
     o.hollow = { wall, why: `Hollowing failed: ${(e as Error).message}` };
   } finally { setBusy(false); }
@@ -1545,9 +1555,10 @@ function orientHtml() {
       <button id="or-face" class="${st.faceMode ? 'active' : ''}" title="Click a face of the part in the view to put it down on the bed">${st.faceMode ? 'Click a face…' : 'Lay on face'}</button>
       <button id="or-auto" title="${st.mode === 'resin' ? `Turn the part for resin printing, raised ${liftDefault} mm off the plate on supports: no large face flat against the film, few faces and points to support, small layers that grow gradually, no suction cups or traps. Not for a model that already has its supports.` : 'Pick the orientation that prints best: a large flat bottom, little overhang to support, low and steady'}">Auto-orient</button>
       ${onPlate.length > 1 ? '<button id="or-auto-all" title="Auto-orient every part on this plate">Whole plate</button>' : ''}
-      <button id="or-reset" class="link" ${turned ? '' : 'disabled'} title="Back to the file's orientation">Reset</button>
+      <button id="or-reset" class="link" ${turned ? '' : 'disabled'} title="Back to the file's orientation (the scale stays)">Reset</button>
     </div>
     ${rotateOn ? '<div class="note">Drag a ring to turn the part about X (red), Y (green) or Z (blue), in 1° steps; hold Shift for 15°. R or Esc hides the rings.</div>' : ''}
+    ${scaleHtml(o)}
     ${st.mode === 'resin' ? `<div class="orient-row tight"><span class="muted">Raise off the plate</span><input id="or-lift" type="number" min="0" max="50" step="0.5" value="${o.lift ?? 0}" style="width:64px"><span class="muted">mm</span></div>
     <div class="orient-row tight"><button id="or-clean" class="${cleanOn ? 'active' : ''}" title="Click the part where it must stay free of support marks (a face, a detailed side); click a marked side to unmark it. Auto-orient turns it away from the plate.">${cleanOn ? 'Click the side…' : 'Keep clean'}</button>${o.clean?.length ? `<span class="muted">${mm2(trisArea(o, o.clean))} mm² marked</span><button id="or-clean-clear" class="link">Clear</button>` : '<span class="muted">nothing marked</span>'}</div>
     ${cleanOn ? '<div class="note">Click the part where it must stay free of support marks: a face, or a side of a detailed area (marked in teal). Click a marked side to unmark it. Esc when done. Auto-orient keeps it away from the plate, so the supports go elsewhere; fine detail is kept away on its own.</div>' : ''}
@@ -1560,6 +1571,30 @@ function orientHtml() {
     ${st.faceMode ? '<div class="note">Click a flat face of a part in the view to put it face down on the bed. Esc cancels.</div>' : ''}
     ${st.orientMsg ? `<div class="note">${st.orientMsg}</div>` : ''}
   </div>`;
+}
+/** The printer's build volume, mm: the FDM bed and print height, or the resin build area and height. */
+function buildVolume(): [number, number, number] {
+  if (st.mode === 'resin') return st.resin.printer.build;
+  const p = st.settings.printer;
+  return [p.bed[0], p.bed[1], p.height];
+}
+const mm1 = (v: number) => v.toFixed(1);
+/** The part's scale row: the scale in %, its size at that scale, and a warning when it no longer fits the printer. */
+function scaleHtml(o: SceneObject) {
+  const pct = Math.round((o.scale ?? 1) * 1000) / 10;
+  const [w, d, h] = buildVolume(), f = buildFit(o, w, d, h, st.mode === 'resin');
+  const size = `${mm1(f.size[0])} × ${mm1(f.size[1])} × ${mm1(f.size[2])} mm`;
+  return `<div class="orient-row tight"><span class="muted">Scale</span><input id="or-scale" type="number" min="${SCALE_MIN * 100}" max="${SCALE_MAX * 100}" step="5" value="${pct}" style="width:64px" title="Scale the part evenly, from its size in the file (100%)"><span class="muted">%</span><span class="muted" id="or-size">${size}</span>${pct !== 100 ? '<button id="or-scale-reset" class="link" title="Back to the size in the file">100%</button>' : ''}</div>
+    ${f.fits ? '' : `<div class="note warn">⚠ At ${pct}% the part is ${size}${st.mode === 'resin' && (o.lift ?? 0) > 0 ? ' on its supports' : ''}: bigger than the printer's build volume (${mm1(w)} × ${mm1(d)} × ${mm1(h)} mm), so it will not fit. Scale it down or turn it.</div>`}`;
+}
+/** Scales a part to s (1 = the file's size): the old results, Auto-fix's included, no longer apply; a hollow is made again at the new size. */
+function setPartScale(o: SceneObject, s: number) {
+  scaleObject(o, s, layout());
+  st.orientMsg = '';
+  // the holes keep their spots; how deep each reaches is measured again (and again once re-hollowed)
+  refitHoles(o);
+  if (o.hollow) { void hollowPart(o, o.hollow.wall); return; }
+  sceneChanged();
 }
 function wireOrient(host: HTMLElement) {
   const o = selectedPart();
@@ -1604,6 +1639,15 @@ function wireOrient(host: HTMLElement) {
     st.orientMsg = '';
     sceneChanged();
   };
+  const scale = host.querySelector<HTMLInputElement>('#or-scale');
+  if (scale) scale.onchange = () => {
+    const v = parseFloat(scale.value) / 100;
+    if (st.busy || !Number.isFinite(v) || v < SCALE_MIN || v > SCALE_MAX) { scale.value = String(Math.round((o.scale ?? 1) * 1000) / 10); return; }
+    if (Math.abs(v - (o.scale ?? 1)) < 1e-9) return;
+    setPartScale(o, v);
+  };
+  const sr = host.querySelector<HTMLButtonElement>('#or-scale-reset');
+  if (sr) sr.onclick = () => { if (!st.busy) setPartScale(o, 1); };
   host.querySelector<HTMLButtonElement>('#or-auto')!.onclick = () => autoOrientParts([o]);
   const all = host.querySelector<HTMLButtonElement>('#or-auto-all');
   if (all) all.onclick = () => { const L = layout(); autoOrientParts(st.objects.filter((q) => placement(q, L).plate === st.plateSel)); };
@@ -2166,6 +2210,9 @@ function plateNotes() {
   if (!here.length) out.push('<div class="note warn">This plate is empty: drag parts onto it, or click another plate.</div>');
   const edge = here.filter((p) => !p.inside);
   if (edge.length) out.push(`<div class="note warn">⚠ ${edge.map((p) => p.o.name).slice(0, 3).join(', ')}${edge.length > 3 ? '…' : ''} ${edge.length === 1 ? 'sticks' : 'stick'} out past the plate edge (shown in amber). ${st.mode === 'resin' ? 'It will not fit on the build plate.' : 'Bambu Studio would not slice this plate.'}</div>`);
+  const [, , bh] = buildVolume();
+  const tall = here.filter((p) => p.inside && !buildFit(p.o, Infinity, Infinity, bh, st.mode === 'resin').fits);
+  if (tall.length) out.push(`<div class="note warn">⚠ ${tall.map((p) => esc(p.o.name)).slice(0, 3).join(', ')}${tall.length > 3 ? '…' : ''} ${tall.length === 1 ? 'is' : 'are'} taller than the printer can build (${bh.toFixed(0)} mm): scale ${tall.length === 1 ? 'it' : 'them'} down or turn ${tall.length === 1 ? 'it' : 'them'}.</div>`);
   const off = pl.filter((p) => p.plate < 0).length;
   if (off) out.push(`<div class="note">${parts(off)} off the plates, not simulated.</div>`);
   if (slicedNote) out.push(slicedNote);

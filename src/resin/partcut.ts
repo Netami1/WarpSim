@@ -15,22 +15,22 @@ export const HOLE_DEFAULT = 2;
 /** how far a hole starts outside the surface and runs past the far side of the wall, mm */
 export const HOLE_OVER = 0.5;
 
-/** The turn and the shift from the part's base frame to its mesh: mesh = R·base − off. */
+/** The turn, the scale and the shift from the part's base frame to its mesh: mesh = s·R·base − off. */
 function frame(o: SceneObject) {
-  const R = o.rot, b = o.base.positions, m = o.mesh.positions;
+  const R = o.rot, s = o.scale ?? 1, b = o.base.positions, m = o.mesh.positions;
   const off: Vec3 = [
-    R[0] * b[0] + R[1] * b[1] + R[2] * b[2] - m[0],
-    R[3] * b[0] + R[4] * b[1] + R[5] * b[2] - m[1],
-    R[6] * b[0] + R[7] * b[1] + R[8] * b[2] - m[2],
+    s * (R[0] * b[0] + R[1] * b[1] + R[2] * b[2]) - m[0],
+    s * (R[3] * b[0] + R[4] * b[1] + R[5] * b[2]) - m[1],
+    s * (R[6] * b[0] + R[7] * b[1] + R[8] * b[2]) - m[2],
   ];
-  return { R, off };
+  return { R, s, off };
 }
 const turn = (R: number[], v: Vec3): Vec3 => [R[0] * v[0] + R[1] * v[1] + R[2] * v[2], R[3] * v[0] + R[4] * v[1] + R[5] * v[2], R[6] * v[0] + R[7] * v[1] + R[8] * v[2]];
 const unturn = (R: number[], v: Vec3): Vec3 => [R[0] * v[0] + R[3] * v[1] + R[6] * v[2], R[1] * v[0] + R[4] * v[1] + R[7] * v[2], R[2] * v[0] + R[5] * v[1] + R[8] * v[2]];
 
 /** A point of the part's base frame in its mesh's frame, and back. */
-export function toMesh(o: SceneObject, p: Vec3): Vec3 { const { R, off } = frame(o), q = turn(R, p); return [q[0] - off[0], q[1] - off[1], q[2] - off[2]]; }
-export function toBase(o: SceneObject, q: Vec3): Vec3 { const { R, off } = frame(o); return unturn(R, [q[0] + off[0], q[1] + off[1], q[2] + off[2]]); }
+export function toMesh(o: SceneObject, p: Vec3): Vec3 { const { R, s, off } = frame(o), q = turn(R, p); return [s * q[0] - off[0], s * q[1] - off[1], s * q[2] - off[2]]; }
+export function toBase(o: SceneObject, q: Vec3): Vec3 { const { R, s, off } = frame(o); return unturn(R, [(q[0] + off[0]) / s, (q[1] + off[1]) / s, (q[2] + off[2]) / s]); }
 
 const cavityCache = new WeakMap<MeshData, { mesh: MeshData; rot: number[]; at: MeshData }>();
 /** The cavity's surface in the part's mesh frame, facing into the cavity (as it is added to the part), or null. */
@@ -39,12 +39,12 @@ export function cavityMesh(o: SceneObject): MeshData | null {
   if (!inner) return null;
   const c = cavityCache.get(inner);
   if (c && c.rot === o.rot && c.at === o.mesh) return c.mesh;
-  const { R, off } = frame(o), P = inner.positions, out = new Float32Array(P.length);
+  const { R, s, off } = frame(o), P = inner.positions, out = new Float32Array(P.length);
   for (let i = 0; i < P.length; i += 3) {
     const x = P[i], y = P[i + 1], z = P[i + 2];
-    out[i] = R[0] * x + R[1] * y + R[2] * z - off[0];
-    out[i + 1] = R[3] * x + R[4] * y + R[5] * z - off[1];
-    out[i + 2] = R[6] * x + R[7] * y + R[8] * z - off[2];
+    out[i] = s * (R[0] * x + R[1] * y + R[2] * z) - off[0];
+    out[i + 1] = s * (R[3] * x + R[4] * y + R[5] * z) - off[1];
+    out[i + 2] = s * (R[6] * x + R[7] * y + R[8] * z) - off[2];
   }
   const I = inner.indices, J = new Uint32Array(I.length);
   for (let t = 0; t < I.length; t += 3) { J[t] = I[t]; J[t + 1] = I[t + 2]; J[t + 2] = I[t + 1]; }
@@ -106,4 +106,17 @@ export function placeHole(o: SceneObject, p: Vec3, n: Vec3, d: number): DrainHol
   if (!(t <= MAX_DRILL)) return { why: `The part is solid more than ${MAX_DRILL} mm deep here, so a hole would not reach a hollow. ${o.hollow ? 'Click a wall of the hollow part.' : 'Hollow the part first, or click a thin wall over an inside space.'}` };
   const { R } = frame(o);
   return { p: toBase(o, p), n: unturn(R, u), d, len: t + HOLE_OVER };
+}
+
+/**
+ * Re-measures how deep each drain hole reaches (after the part was scaled or hollowed again): its spot and
+ * direction stay, in the base frame; a hole that no longer reaches anything keeps its depth.
+ */
+export function refitHoles(o: SceneObject) {
+  if (!o.holes?.length) return;
+  const { R } = frame(o);
+  o.holes = o.holes.map((h) => {
+    const r = placeHole(o, toMesh(o, h.p), turn(R, h.n), h.d);
+    return 'why' in r ? h : { ...h, len: r.len };
+  });
 }

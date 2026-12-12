@@ -23,6 +23,8 @@ export interface SceneObject {
   base: MeshData;
   /** how the part is turned from `base` */
   rot: Mat3;
+  /** uniform scale from `base` (1 or absent: as loaded); mesh = scale·rot·base, centred and on the bed */
+  scale?: number;
   /** resin mode: how far the part is raised off the plate on its supports, mm (0 or absent: on the plate) */
   lift?: number;
   /** resin mode: triangles of `mesh` (the same in every turn of it) on the side to keep free of support marks */
@@ -72,17 +74,46 @@ export function toObject(m: MeshData, id: number, name: string): SceneObject {
   return { id, name, mesh: { positions: p, indices: m.indices }, half: [(max[0] - min[0]) / 2, (max[1] - min[1]) / 2], height: max[2] - min[2], x: cx, y: cy, base: m, rot: IDENTITY.slice() };
 }
 
+export const SCALE_MIN = 0.1, SCALE_MAX = 10;
+
+/** A mesh scaled by s about the origin (a copy; the same mesh when s is 1). */
+export function scaleMesh(m: MeshData, s: number): MeshData {
+  if (s === 1) return m;
+  const p = m.positions, out = new Float32Array(p.length);
+  for (let i = 0; i < p.length; i++) out[i] = p[i] * s;
+  return { positions: out, indices: m.indices };
+}
+
+/** The part as loaded, at its scale (not turned): what hollowing and an unturned export start from. */
+export function scaledBase(o: SceneObject): MeshData {
+  return scaleMesh(o.base, o.scale ?? 1);
+}
+
 /**
- * Turns a part to `rot` (from how it was loaded). It turns about its own centre, drops onto the
- * bed (lowest point at z = 0) and stays on its plate: moved back inside the plate when it now
- * sticks out, if it fits.
+ * Turns a part to `rot` (from how it was loaded), at its scale. It turns about its own centre, drops
+ * onto the bed (lowest point at z = 0) and stays on its plate: moved back inside the plate when it
+ * now sticks out, if it fits.
  */
 export function orientObject(o: SceneObject, rot: Mat3, L: PlateLayout) {
   const before = placement(o, L).plate;
-  const t = toObject(rotateMesh(o.base, cleanRotation(rot)), o.id, o.name);
+  const t = toObject(scaleMesh(rotateMesh(o.base, cleanRotation(rot)), o.scale ?? 1), o.id, o.name);
   o.rot = cleanRotation(rot);
   o.mesh = t.mesh; o.half = t.half; o.height = t.height;
   if (before >= 0) keepOnPlate(o, before, L);
+}
+
+/** Scales a part to s (1 = as loaded) about its own centre, keeping its turn; it stays on the bed and on its plate. */
+export function scaleObject(o: SceneObject, s: number, L: PlateLayout) {
+  o.scale = Math.min(SCALE_MAX, Math.max(SCALE_MIN, s));
+  if (o.scale === 1) delete o.scale;
+  orientObject(o, o.rot, L);
+}
+
+/** The part's size (footprint and height, on its supports when raised) against a build volume w × d × h. */
+export function buildFit(o: Pick<SceneObject, 'half' | 'height' | 'lift'>, w: number, d: number, h: number, lifted = false) {
+  const size: [number, number, number] = [2 * o.half[0], 2 * o.half[1], o.height + (lifted ? (o.lift ?? 0) : 0)];
+  const e = 1e-3;
+  return { size, fits: size[0] <= w + e && size[1] <= d + e && size[2] <= h + e };
 }
 
 /** Moves a part just far enough to lie inside plate `plate`; one wider than the plate is centred on it. */
