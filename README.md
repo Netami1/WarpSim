@@ -239,7 +239,8 @@ layers soft and stress-free, so open frames came out *better* than enclosed prin
   much layer-on-layer mismatch is locked in. It is fitted to the ASA blocks (30 mm tall); how well it
   carries over to thin walls and tall shells is still open.
 - Peel uses a stress criterion averaged over a fixed length, not a fracture-energy model.
-- No supports in FDM mode. Parts can be moved and turned but not scaled.
+- No supports in FDM mode. They hardly change whether the base lifts, but an overhang that rests on
+  supports is simulated as hanging free.
 - Fan airflow is a direction-weighted heat-transfer coefficient, not CFD.
 - Bambu profile values in `src/data/bambu-presets.json` are extracted from the local Bambu Studio
   install (settings only, inheritance resolved, `src/io/profiles.ts`). Per-extruder / nozzle-variant
