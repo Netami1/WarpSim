@@ -350,8 +350,13 @@ export class WarpSession {
     lap('solveOnBed');
 
     progress?.('Warp after removal', at(SPAN.free, 0));
+    // Only the curl's height is kept, not its sideways part: the nozzle lays each layer at its own x and y
+    // whatever the part below has done, and the in-plane mismatch that leaves is the birth strain's, already in
+    // the free solve. Carrying the sideways part too bent the ABS drawer front (calibration/abs-drawer-h2d) the
+    // wrong way along its bottom: its peeled ends swung towards the smooth face, where the scans have them
+    // swung back. Every calibration piece scores the same either way (they're measured on their bottom's height).
     const curl = new Float64Array(bed.u.length);
-    for (let i = 0; i < curl.length; i++) curl[i] = bed.u[i] - bed.uBonded[i];
+    for (let i = 2; i < curl.length; i += 3) curl[i] = bed.u[i] - bed.uBonded[i];
     const { u: uFree, flat, shift } = freeShape(birth, th.relaxedRemoval, curl);
     lap('solveFree');
     // a removal sweep: the shape after removal at each bed temperature it reached
