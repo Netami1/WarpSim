@@ -44,6 +44,13 @@ const THIN = () => session('THIN', () => boxes([[-100, -90, 0, 100, -70, 4], ...
 // PLA / PETG plates: bar in front (y -90), flat plate 150 x 150 x 3 behind (y +45); `tower` adds a 10 x 10 mm
 // tower that tall, well away from both pieces (a diagnostic: a taller, longer print that touches neither)
 const PP = (tower = 0) => session(`PP${tower}`, () => boxes([...bar(-90), [-75, -30, 0, 75, 120, 3], ...(tower ? [[130, 100, 0, 140, 110, tower]] : [])]));
+// A candidate layout, not yet printed: three flat 200 x 20 mm bars 3, 6 and 12 mm tall (y -80, 0, +80). The same
+// footprint at three stiffnesses (a bar's bending stiffness goes with its height cubed, the bed's grip doesn't).
+const HEIGHTS = () => session('HEIGHTS', () => boxes([[-100, -90, 0, 100, -70, 3], [-100, -10, 0, 100, 10, 6], [-100, 70, 0, 100, 90, 12]]));
+// A candidate layout: four 120 x 120 mm plates 2, 3, 4 and 5 mm thick, 10 mm apart. At 5 bottom and 5 top layers
+// the 2 mm plate is all shell; the others have 1, 2 and 3 mm of sparse infill between the shells.
+const THICK_AT: [number, number, number][] = [[-65, -65, 2], [65, -65, 3], [-65, 65, 4], [65, 65, 5]];
+const THICK = () => session('THICK', () => boxes(THICK_AT.map(([x, y, t]) => [x - 60, y - 60, 0, x + 60, y + 60, t])));
 
 type Kind = 'bar' | 'block' | 'plate';
 /** rect: the piece's footprint on the plate, [x0, x1, y0, y1] mm */
@@ -54,6 +61,8 @@ export interface Run {
   set: (s: SimSettings, o: RunOptions) => void;
   /** a run measured its own way (the drawer) */
   custom?: (o: RunOptions, ov: Overrides, res: Res) => Row[];
+  /** a layout not yet printed (no scans): only for scoring candidate test prints, never in a fit */
+  candidate?: boolean;
 }
 const asaRun = (n: number, room: number, bed: number, heater: boolean, barScan: number, blockScan: number): Run => ({
   id: `ASA${n}`, mat: 'ASA', filament: 'Bambu ASA @BBL H2D 0.4 nozzle', sess: ASA,
@@ -79,9 +88,18 @@ export const RUNS: Run[] = [
     set: (s) => { s.temps.room = 25; } }, // room not logged
   { id: 'ABS1', mat: 'ABS', filament: 'Bambu ABS @BBL H2D', sess: ASA, pieces: [], set: () => {},
     custom: (o, ov, res) => drawerRows(o, ov, res) },
+  // candidate: the bar-height series in PLA (swap it for the other filaments); scans 0 = not printed
+  { id: 'HEIGHTS', mat: 'PLA', filament: 'Bambu PLA Basic @BBL H2D', sess: HEIGHTS, candidate: true,
+    pieces: [{ kind: 'bar', name: 'h3', rect: [-100, 100, -90, -70], scan: 0 }, { kind: 'bar', name: 'h6', rect: [-100, 100, -10, 10], scan: 0 },
+      { kind: 'bar', name: 'h12', rect: [-100, 100, 70, 90], scan: 0 }],
+    set: (s) => { s.temps.room = 25; } },
+  // candidate: the plate-thickness series, in PETG (swap it for the other filaments)
+  { id: 'THICK', mat: 'PETG', filament: 'Bambu PETG Basic @BBL H2D 0.4 nozzle', sess: THICK, candidate: true,
+    pieces: THICK_AT.map(([x, y, t]) => ({ kind: 'plate' as const, name: `t${t}`, rect: [x - 60, x + 60, y - 60, y + 60] as [number, number, number, number], scan: 0 })),
+    set: (s) => { s.temps.room = 25; } },
 ];
-/** The runs a pass includes: the drawer only when its project is given. */
-export const runIds = (o: RunOptions) => RUNS.filter((r) => !r.custom || o.drawer).map((r) => r.id);
+/** The runs a pass includes: the drawer only when its project is given; never a candidate layout. */
+export const runIds = (o: RunOptions) => RUNS.filter((r) => !r.candidate && (!r.custom || o.drawer)).map((r) => r.id);
 
 function merge(dst: any, src: any) {
   for (const k of Object.keys(src)) {
@@ -138,11 +156,11 @@ function measure(r: SimResult, kind: Kind, [x0, x1, y0, y1]: [number, number, nu
     for (let i = 0; i < n; i++) if (f(i)) { s += res[i]; k++; }
     return k ? s / k : 0;
   };
-  const half = kind === 'bar' ? 100 : 75;
+  const hx = (x1 - x0) / 2, hy = (y1 - y0) / 2; // the outer 10 mm: a bar's ends, a plate's corner squares
   const mid = (i: number) => Math.hypot(pts[i].x - cx, kind === 'plate' ? pts[i].y - cy : 0) <= 10;
   const end = kind === 'plate'
-    ? (i: number) => Math.abs(pts[i].x - cx) >= 65 && Math.abs(pts[i].y - cy) >= 65
-    : (i: number) => Math.abs(pts[i].x - cx) >= half - 10;
+    ? (i: number) => Math.abs(pts[i].x - cx) >= hx - 10 && Math.abs(pts[i].y - cy) >= hy - 10
+    : (i: number) => Math.abs(pts[i].x - cx) >= hx - 10;
   return mean(end) - mean(mid);
 }
 

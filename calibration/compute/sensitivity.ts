@@ -51,6 +51,22 @@ const CANDIDATES: Candidate[] = [
   { label: 'Three thin bars (ASA run 5 layout) in PLA', run: 'ASA5', opts: { swap: { ASA5: 'PLA' } }, extra: { set: { temps: { bed: 55 } } } },
   { label: 'Bar + flat plate (PLA layout) in ASA, heater on', run: 'PLA1', opts: { swap: { PLA1: 'ASA' } } },
   { label: 'ASA bar + block, bed 110 °C, heater off', run: 'ASA1', extra: { set: { temps: { bed: 110, chamberTarget: 0 } } } },
+  // printed in a new way: bar heights (peel: grip against stiffness), the part fan, a long wait before removal
+  { label: 'Bars 3 / 6 / 12 mm tall, PLA, engineering plate', run: 'HEIGHTS', extra: { set: { bed: { plate: 'engineering' } } } },
+  { label: 'Bars 3 / 6 / 12 mm tall, PLA, textured PEI', run: 'HEIGHTS' },
+  { label: 'Bars 3 / 6 / 12 mm tall, PETG, textured PEI', run: 'HEIGHTS', opts: { swap: { HEIGHTS: 'PETG' } } },
+  { label: 'Bars 3 / 6 / 12 mm tall, ASA, heater off', run: 'HEIGHTS', opts: { swap: { HEIGHTS: 'ASA' } }, extra: { set: { temps: { chamberTarget: 0 } } } },
+  { label: 'PLA bar + plate, part fan off', run: 'PLA1', extra: { set: { cooling: { fanMin: 0, fanMax: 0 } } } },
+  { label: 'ASA bar + block, part fan 100%, heater off', run: 'ASA2', extra: { set: { cooling: { fanMin: 100, fanMax: 100 } } } },
+  // (removeBedC 0: by time, or the default removal at a 37.5 °C bed overrides removeMin)
+  { label: 'PLA bar + plate, left on the plate 4 h', run: 'PLA1', extra: { calib: { removeBedC: 0, removeMin: 240 } } },
+  { label: 'PETG bar + plate, left on the plate 4 h', run: 'PETG2', extra: { calib: { removeBedC: 0, removeMin: 240 } } },
+  { label: 'ASA bar + block, left on the plate 4 h, heater off', run: 'ASA2', extra: { calib: { removeBedC: 0, removeMin: 240 } } },
+  // the plate-thickness series (2 mm all shell; 3, 4, 5 mm with a sparse core), taken off as usual, hot, or cold
+  { label: 'Plates 2 / 3 / 4 / 5 mm, PETG', run: 'THICK' },
+  { label: 'Plates 2 / 3 / 4 / 5 mm, PLA', run: 'THICK', opts: { swap: { THICK: 'PLA' } } },
+  { label: 'Plates 2 / 3 / 4 / 5 mm, PETG, taken off at a 55 °C bed', run: 'THICK', extra: { calib: { removeBedC: 55 } } },
+  { label: 'Plates 2 / 3 / 4 / 5 mm, PETG, left on the plate 4 h', run: 'THICK', extra: { calib: { removeBedC: 0, removeMin: 240 } } },
 ];
 
 const matOf = (run: string, o: RunOptions) => o.swap?.[run] || RUNS.find((r) => r.id === run)!.mat;
