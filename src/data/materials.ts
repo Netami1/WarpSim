@@ -17,7 +17,9 @@ const BASE: Record<string, Base> = {
     relaxTau0: 100, relaxDecadeK: 3.5, maxChamber: 38, bedRange: [35, 65],
   },
   PETG: {
-    cte: 68e-6, tSolid: 80, E: 2000, poisson: 0.38, density: 1.27, conductivity: 0.2, specificHeat: 1300,
+    // tSolid below the usual ~80 °C glass transition: fitted to the scanned PETG plates and bars
+    // (calibration/plate-thickness-h2d, 2/3/4/5 mm plates; at 80 the plates curled about twice the scan)
+    cte: 68e-6, tSolid: 70, E: 2000, poisson: 0.38, density: 1.27, conductivity: 0.2, specificHeat: 1300,
     // adhesion fitted to the PETG prints on textured PEI (calibration/verdict.ts): a 150 mm wall and block
     // and a helmet shell that stayed down on a 70 °C bed (at 1.1 the model had them lifting), and the block
     // that lifted on a 50 °C bed with every fan at 100% and the door open (at 4 the model had it barely).

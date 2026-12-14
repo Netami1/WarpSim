@@ -105,6 +105,26 @@ export function layerFan(s: SimSettings, layerIndex: number, layerTime: number):
   return fan;
 }
 
+/** Squared Euclidean distance transform in place on an nx × ny grid (cells: 0 at the sources, a large number elsewhere), in cells². */
+function edt2(f: Float64Array, nx: number, ny: number) {
+  const m = Math.max(nx, ny);
+  const g = new Float64Array(m), d = new Float64Array(m), z = new Float64Array(m + 1), w = new Int32Array(m);
+  const pass = (len: number, get: (i: number) => number, set: (i: number, x: number) => void) => {
+    for (let i = 0; i < len; i++) g[i] = get(i);
+    let k = 0; w[0] = 0; z[0] = -Infinity; z[1] = Infinity;
+    for (let q = 1; q < len; q++) {
+      let s2 = (g[q] + q * q - (g[w[k]] + w[k] * w[k])) / (2 * q - 2 * w[k]);
+      while (s2 <= z[k]) { k--; s2 = (g[q] + q * q - (g[w[k]] + w[k] * w[k])) / (2 * q - 2 * w[k]); }
+      k++; w[k] = q; z[k] = s2; z[k + 1] = Infinity;
+    }
+    k = 0;
+    for (let q = 0; q < len; q++) { while (z[k + 1] < q) k++; const p = w[k]; d[q] = (q - p) * (q - p) + g[p]; }
+    for (let i = 0; i < len; i++) set(i, d[i]);
+  };
+  for (let j = 0; j < ny; j++) pass(nx, (i) => f[i + nx * j], (i, x) => { f[i + nx * j] = x; });
+  for (let i = 0; i < nx; i++) pass(ny, (j) => f[i + nx * j], (j, x) => { f[i + nx * j] = x; });
+}
+
 export function runThermal(
   vm: VoxelModel, fill: Float32Array, s: SimSettings,
   onProgress?: (f: number) => void,
@@ -274,6 +294,20 @@ export function runThermal(
   };
   const decay = new Float64Array(nz + 1);
   for (let d = 0; d <= nz; d++) decay[d] = Math.exp(-(d * dz) / cal.fanDecayMm);
+  // The part fan blows where the nozzle is. Over a layer the nozzle visits everything printed in it, so
+  // the fan reaches the columns being printed, and falls off with the distance from them as it falls off
+  // with the depth below the layer: a part already finished elsewhere on the plate, waiting while the
+  // rest prints, sees only the air the chamber's own fans stir.
+  const ncol = grid.nx * grid.ny;
+  const reach = new Float64Array(ncol);
+  let reachSlab = -1;
+  const setReach = (k: number) => {
+    reachSlab = k;
+    const INF = 1e20, d2 = new Float64Array(ncol).fill(INF);
+    for (const v of slabs[k] ?? []) d2[vi[v] + grid.nx * vj[v]] = 0;
+    edt2(d2, grid.nx, grid.ny);
+    for (let c = 0; c < ncol; c++) reach[c] = d2[c] >= INF ? 0 : Math.exp(-(Math.sqrt(d2[c]) * dx) / cal.fanDecayMm);
+  };
 
   // pending deposition events, processed in time order slab by slab
   let curSlab = 0, curSub = 0;
@@ -322,12 +356,13 @@ export function runThermal(
     const fanH = hFan * (slabFan[Lnow] / 100);
     const auxH = hAuxM * (slabAux[Lnow] / 100);
     const topSlab = Math.min(curSlab, nz - 1);
+    if (topSlab !== reachSlab) setReach(topSlab);
 
     for (let a = 0; a < active.length; a++) {
       const v = active[a];
       const Tv = T[v];
       const k = vk[v];
-      const dk = decay[Math.max(0, topSlab - k)];
+      const dk = decay[Math.max(0, topSlab - k)] * reach[vi[v] + grid.nx * vj[v]];
       let q = 0, gs = 0;
       for (let d = 0; d < 6; d++) {
         const nb = nbr[6 * v + d];

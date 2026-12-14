@@ -86,6 +86,10 @@ export const RUNS: Run[] = [
   { id: 'PETG2', mat: 'PETG', filament: 'Bambu PETG Basic @BBL H2D 0.4 nozzle', sess: (o) => PP(o.tower),
     pieces: [{ kind: 'bar', rect: [-100, 100, -100, -80], scan: -0.24 }, { kind: 'plate', rect: [-75, 75, -30, 120], scan: -0.45 }],
     set: (s) => { s.temps.room = 25; } }, // room not logged
+  // the plate-thickness series, taken off at a 48 °C bed
+  { id: 'PETG3', mat: 'PETG', filament: 'Bambu PETG Basic @BBL H2D 0.4 nozzle', sess: THICK,
+    pieces: THICK_AT.map(([x, y, t], i) => ({ kind: 'plate' as const, name: `t${t}`, rect: [x - 60, x + 60, y - 60, y + 60] as [number, number, number, number], scan: [-0.05, -0.37, -0.30, -0.23][i] })),
+    set: (s) => { s.temps.room = 25; s.calib.removeBedC = 48; } }, // room not logged
   { id: 'ABS1', mat: 'ABS', filament: 'Bambu ABS @BBL H2D', sess: ASA, pieces: [], set: () => {},
     custom: (o, ov, res) => drawerRows(o, ov, res) },
   // candidate: the bar-height series in PLA (swap it for the other filaments); scans 0 = not printed

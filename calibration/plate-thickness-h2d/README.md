@@ -109,3 +109,77 @@ No print on its own pins any of the settings the scans leave free (the relaxatio
 other than ASA's) below half their prior spread. Those barely move any piece, so they matter little for the
 predictions either. What the plates do is separate the settings the refits traded against each other: PETG's
 expansion, `shrinkScale`, `creepDecadeK`, PLA's softening point and the chamber's warmth.
+
+## Scans
+
+### Run 3, PETG (taken off at a 48 °C bed)
+
+Scanned bed face only (CrealityScan, `PETG_2` … `PETG_5`), measured in ScanRuler: auto-aligned standing on the
+bed face, then the mean height of the bed face (vertices facing down within 30°) in each 10 × 10 mm corner square
+and within 10 mm of the middle, as the model measures it. A tilt or offset cancels out of corners minus middle,
+so the alignment's plane does not change the figure. "Inset" takes the corner squares 5 mm in from the edges.
+Projects: `run3_plate<t>.scanruler` beside each scan.
+
+| | 2 mm | 3 mm | 4 mm | 5 mm |
+|---|---|---|---|---|
+| **Scan** | **-0.05** | **-0.37** | **-0.30** | **-0.23** |
+| Scan, inset corners | -0.03 | -0.30 | -0.24 | -0.20 |
+| Defaults, off at 48 °C | -0.40 | -0.70 | -0.63 | -0.28 |
+| Overnight refit, off at 48 °C | -0.24 | -0.43 | -0.39 | -0.21 |
+| Overnight refit b, off at 48 °C | -0.26 | -0.45 | -0.36 | -0.15 |
+| Defaults, solid infill | -0.40 | -0.36 | -0.29 | -0.05 |
+| Defaults, part fan off | -0.33 | -0.61 | -0.55 | -0.16 |
+| Defaults, `creepScale` ×3 | -0.51 | -0.77 | -0.54 | -0.20 |
+| Defaults, `creepDecadeK` 15 | -0.53 | -0.86 | -0.63 | -0.24 |
+| Defaults, `hNatural` ×2 | -0.53 | -0.87 | -0.72 | -0.34 |
+| Defaults, `bedCoolMin` 10 | -0.53 | -0.89 | -0.74 | -0.24 |
+
+What it shows:
+
+- **The 2 mm plate is flat.** Every variant curls it -0.24 to -0.53. It has no core, so the core is not what
+  bends it in the model.
+- **The defaults over-curl the 2, 3 and 4 mm plates by the same amount** (0.35, 0.33, 0.33 mm) **and the 5 mm
+  plate hardly** (0.05). The plates print together, so the 2 mm plate is finished after 10 layers and waits on the
+  hot bed, under the fans, while the rest print; the 3 and 4 mm plates wait less; the 5 mm plate does not wait.
+  The model's excess follows having waited, not how long: whatever a finished plate picks up in the model while
+  the print goes on around it, the real plates don't.
+- **The core's share looks right.** From 3 mm up the curl falls with thickness as the defaults have it, and the
+  step from 2 to 3 mm (0.32 mm) matches the defaults' (0.30).
+- The overnight refit is closest from 3 mm up (within 0.09 mm) but still curls the 2 mm plate.
+
+### What was wrong, and the fix
+
+Two things made a finished plate pick up curl while the rest printed:
+
+- **The part fan reached the whole plate.** Its cooling fell off only with the depth below the layer being
+  printed, so a 2 mm plate finished 130 mm from the nozzle stayed under about 70% of the fan for the rest of
+  the print. It now also falls off with the distance from what the current layer prints (`src/sim/thermal.ts`,
+  the same 6 mm length as the depth fall-off): over a layer the nozzle visits everything in it, and nothing
+  else. The 2 mm plate's top-to-bottom difference while it waits drops from 8.4 to 6.3 K.
+- **PETG crept too readily at bed temperatures.** With its softening point (`tSolid`) at 80 °C, creep relaxed
+  the plate's gradient in 7-16 min, so an hour's wait locked it in as a bend. At 70 °C
+  (`src/data/materials.ts`) the scanned PETG pieces fit as a whole. Steeper creep fall-off for every material
+  (`creepDecadeK` 15 down to 3) was tried first: it flattens the plates but takes the bars' and the ASA pieces'
+  curl with it, since creep is what curls them all.
+
+Every scanned piece, normal resolution, taken off as each was:
+
+| | Scan | Before | Fan reach only | Fan reach + PETG `tSolid` 70 |
+|---|---|---|---|---|
+| PETG2 bar | -0.24 | -0.27 | -0.26 | -0.30 |
+| PETG2 plate | -0.45 | -0.78 | -0.72 | -0.38 |
+| PETG3 2 mm | -0.05 | -0.40 | -0.33 | -0.19 |
+| PETG3 3 mm | -0.37 | -0.70 | -0.62 | -0.36 |
+| PETG3 4 mm | -0.30 | -0.63 | -0.60 | -0.39 |
+| PETG3 5 mm | -0.23 | -0.28 | -0.28 | -0.30 |
+| rms, the 15 earlier pieces | | 0.148 | 0.140 | 0.124 |
+| rms, the 4 plates | | 0.292 | 0.239 | 0.089 |
+| rms, all 19 | | 0.188 | 0.166 | 0.117 |
+
+The ASA and PLA pieces move by 0.01 mm at most. The lift verdicts (`calibration/verdict.mjs`) still catch every
+lift (9 of 9 pieces, 6 of 6 plates); the PETG helmet back goes from a false alarm to holds, and the PETG block
+that lifted on a 50 °C bed is called close (peel 0.83, was 1.39) rather than lifts.
+
+Still open: the 2 mm plate keeps -0.19 against a flat scan. Taking the chamber fan's draught out (`hVent` 0)
+brings it and the other plates closer still (rms 0.064 with `tSolid` 70) but costs the PETG bar its curl; it
+was left as fitted.
