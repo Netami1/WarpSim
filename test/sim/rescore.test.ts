@@ -8,29 +8,34 @@ import { abs } from './helpers';
 // The optimizer scores settings that differ only in glue stick or brim from one quick run's bed solve
 // (WarpSession.rescore). That must give exactly what running them gives, to the last bit.
 describe('rescoring a quick run for other glue and brim', () => {
-  it('gives the same metrics as running it', () => {
-    const mesh = block(40, 40, 40);
-    const base = abs();
-    base.resolution = 'fast';
-    base.process.brimType = 'none';
-    base.bed.glue = false;
-    const variants: ((s: SimSettings) => void)[] = [
-      (s) => { s.bed.glue = true; },
-      (s) => { s.process.brimType = 'outer'; s.process.brimWidth = 5; },
-      (s) => { s.process.brimType = 'auto'; },
-      (s) => { s.bed.glue = true; s.process.brimType = 'outer'; s.process.brimWidth = 12; },
-    ];
-    const ses = new WarpSession(mesh);
-    const from = ses.run(base, undefined, false).quickBed!;
-    expect(from).toBeDefined();
-    for (const v of variants) {
+  // One test per variant: each is a full run, and kept apart they let the test worker answer vitest
+  // between them (one long synchronous test can outlast vitest's 60 s reply limit on a busy machine).
+  const mesh = block(40, 40, 40);
+  const base = abs();
+  base.resolution = 'fast';
+  base.process.brimType = 'none';
+  base.bed.glue = false;
+  const variants: [string, (s: SimSettings) => void][] = [
+    ['glue', (s) => { s.bed.glue = true; }],
+    ['a 5 mm brim', (s) => { s.process.brimType = 'outer'; s.process.brimWidth = 5; }],
+    ['an auto brim', (s) => { s.process.brimType = 'auto'; }],
+    ['glue and a 12 mm brim', (s) => { s.bed.glue = true; s.process.brimType = 'outer'; s.process.brimWidth = 12; }],
+  ];
+  let ses: WarpSession, from: NonNullable<ReturnType<WarpSession['run']>['quickBed']>;
+  const quick = () => {
+    if (!ses) { ses = new WarpSession(mesh); from = ses.run(base, undefined, false).quickBed!; }
+    return from;
+  };
+  for (const [name, v] of variants) {
+    it(`gives the same metrics as running it: ${name}`, () => {
+      expect(quick()).toBeDefined();
       const s = structuredClone(base);
       v(s);
       expect(mechanicsKey(s)).toBe(mechanicsKey(base));
       const direct = new WarpSession(mesh).run(s, undefined, false).metrics;
       expect(ses.rescore(s, from)).toEqual(direct);
-    }
-  });
+    });
+  }
 
   it('runs each glue/brim-free configuration once and rescores the rest', async () => {
     let runs = 0, rescores = 0;
