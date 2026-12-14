@@ -201,7 +201,21 @@ async function log() {
   setTimeout(() => { tick(); setInterval(tick, interval * 1000); }, 5000);
 }
 
+// ---------- the account's recent print jobs: when each started and ended (to time a removal) ----------
+async function tasks() {
+  if (!fs.existsSync(STORE)) { console.error('Not signed in: run  node calibration/cloudlog.mjs login  first.'); process.exit(1); }
+  const cfg = JSON.parse(fs.readFileSync(STORE, 'utf8'));
+  const n = Number(opt('limit', 10));
+  const j = await api('GET', `${API}/v1/user-service/my/tasks?limit=${n}`, cfg.token);
+  const when = (t) => (t ? new Date(t).toLocaleString() : '-');
+  for (const t of j.hits || []) {
+    const mins = t.startTime && t.endTime ? ((new Date(t.endTime) - new Date(t.startTime)) / 60000).toFixed(0) + ' min' : '';
+    console.log(`${when(t.startTime)}  ->  ${when(t.endTime)}  ${mins.padStart(8)}  status ${t.status}  ${t.deviceName || ''}  ${t.title || t.designTitle || ''}`);
+  }
+}
+
 const cmd = args[0];
 if (cmd === 'login') login().catch((e) => { console.error('Sign-in failed:', e.message); process.exit(1); });
 else if (cmd === 'log') log();
-else console.log('usage: node calibration/cloudlog.mjs login | log --out <folder> [--interval 30] [--minutes 180] [--printer <name>]');
+else if (cmd === 'tasks') tasks().catch((e) => { console.error(e.message); process.exit(1); });
+else console.log('usage: node calibration/cloudlog.mjs login | log --out <folder> [--interval 30] [--minutes 180] [--printer <name>] | tasks [--limit 10]');

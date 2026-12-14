@@ -183,3 +183,20 @@ that lifted on a 50 °C bed is called close (peel 0.83, was 1.39) rather than li
 Still open: the 2 mm plate keeps -0.19 against a flat scan. Taking the chamber fan's draught out (`hVent` 0)
 brings it and the other plates closer still (rms 0.064 with `tSolid` 70) but costs the PETG bar its curl; it
 was left as fitted.
+
+### Run 3 again, PETG, left on the plate (prediction, made before scanning)
+
+The same file printed a second time (16:42-20:12 by Bambu's task history, `node calibration/cloudlog.mjs tasks`)
+and left on the plate until it was at room temperature, taken off 94 min after the print ended. WarpSim at the
+defaults above (fan reach, PETG `tSolid` 70), normal resolution:
+
+| | 2 mm | 3 mm | 4 mm | 5 mm |
+|---|---|---|---|---|
+| Taken off at a 48 °C bed (the first copy; scanned -0.05 / -0.37 / -0.30 / -0.23) | -0.19 | -0.36 | -0.39 | -0.30 |
+| Left 94 min | -0.07 | -0.13 | -0.14 | -0.11 |
+| Left 4 h | -0.03 | -0.04 | -0.04 | -0.03 |
+
+In the model creep slows tenfold per 23 °C of cooling but never stops (at 25 °C it still relaxes with a time
+constant near 3 h), so a plate left on the plate keeps creeping flatter. Real PETG 50 °C under its glass
+transition should not. If this copy scans like the first, the model's creep-back during the cool-down is too
+strong and should die off as the part cools.
