@@ -224,3 +224,22 @@ own bed face; projects `run3b_plate<t>.scanruler` beside each scan):
 
 The defaults fit both copies about as well (rms 0.09 mm taken off warm, 0.11 mm left). The scans are runs
 PETG3 and PETG3b in `calibration/fit-core.ts`.
+
+#### Trying to halve the creep-back (not adopted)
+
+Two changes were tried against all 23 scanned pieces (normal resolution); the current model stays.
+
+| | rms, earlier 15 | rms, 8 plates | rms, all 23 | 3 mm plate: warm / left (scans -0.37 / -0.28) |
+|---|---|---|---|---|
+| Current model | 0.124 | 0.101 | 0.116 | -0.36 / -0.13 |
+| Creep slows faster past a knee 10-25 K under `tSolid` (5 or 3 K a decade past it) | 0.145-0.386 | 0.127-0.337 | 0.139-0.369 | -0.36 to -0.60 / -0.33 to -0.70 |
+| The bed holds the part through the cool-down (`coolGrip` 1e-4 to 1) | 0.168-0.202 | 0.102-0.121 | 0.149-0.178 | -0.26 to -0.32 / -0.07 to -0.10 |
+
+- A knee steep enough to cut the creep-back cuts nearly all of it (the left copy then curls as much as the warm
+  one, or more), and it changes the curl made while printing too: parts of a plate already sit 15-25 K under
+  `tSolid` then (the top under the fan). The PLA plate and the ASA bars get much worse.
+- Gripping the part flattens every piece alike and leaves the warm-against-left gap (about 0.2 mm, scans 0.1) as
+  it was.
+
+So the creep-back's size isn't set by one of these alone. Whether it goes on at room temperature (the model's
+left-4-h copy is all but flat) would take two copies taken off at different times after the bed is cold.
