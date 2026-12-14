@@ -90,6 +90,10 @@ export const RUNS: Run[] = [
   { id: 'PETG3', mat: 'PETG', filament: 'Bambu PETG Basic @BBL H2D 0.4 nozzle', sess: THICK,
     pieces: THICK_AT.map(([x, y, t], i) => ({ kind: 'plate' as const, name: `t${t}`, rect: [x - 60, x + 60, y - 60, y + 60] as [number, number, number, number], scan: [-0.05, -0.37, -0.30, -0.23][i] })),
     set: (s) => { s.temps.room = 25; s.calib.removeBedC = 48; } }, // room not logged
+  // the same print again, left on the plate and taken off 94 min after it ended
+  { id: 'PETG3b', mat: 'PETG', filament: 'Bambu PETG Basic @BBL H2D 0.4 nozzle', sess: THICK,
+    pieces: THICK_AT.map(([x, y, t], i) => ({ kind: 'plate' as const, name: `t${t}`, rect: [x - 60, x + 60, y - 60, y + 60] as [number, number, number, number], scan: [0.07, -0.28, -0.22, -0.13][i] })),
+    set: (s) => { s.temps.room = 25; s.calib.removeBedC = 0; s.calib.removeMin = 94; } },
   { id: 'ABS1', mat: 'ABS', filament: 'Bambu ABS @BBL H2D', sess: ASA, pieces: [], set: () => {},
     custom: (o, ov, res) => drawerRows(o, ov, res) },
   // candidate: the bar-height series in PLA (swap it for the other filaments); scans 0 = not printed

@@ -200,3 +200,27 @@ In the model creep slows tenfold per 23 °C of cooling but never stops (at 25 °
 constant near 3 h), so a plate left on the plate keeps creeping flatter. Real PETG 50 °C under its glass
 transition should not. If this copy scans like the first, the model's creep-back during the cool-down is too
 strong and should die off as the part cools.
+
+Scanned (bed face only, `PETG2-2` … `PETG2-5`, measured as the first copy, each plate's regions centred on its
+own bed face; projects `run3b_plate<t>.scanruler` beside each scan):
+
+| | 2 mm | 3 mm | 4 mm | 5 mm |
+|---|---|---|---|---|
+| **Scan, left 94 min** | **+0.07** | **-0.28** | **-0.22** | **-0.13** |
+| Scan, inset corners | +0.07 | -0.22 | -0.17 | -0.11 |
+| Scan, taken off at 48 °C (the first copy) | -0.05 | -0.37 | -0.30 | -0.23 |
+| Left minus taken off warm, scans | +0.12 | +0.09 | +0.08 | +0.10 |
+| Left minus taken off warm, WarpSim | +0.12 | +0.23 | +0.25 | +0.19 |
+
+- **Waiting on the plate did flatten them, by about 0.1 mm on every plate.** The 2 mm plate went just past flat
+  (corners up 0.07). So creep-back on the cooling plate is real, not a model artefact.
+- **WarpSim has about twice as much of it** on the 3, 4 and 5 mm plates, and the same on the 2 mm plate. Its
+  creep slows tenfold per 23 °C of cooling but never stops, so in the model it goes on at room temperature (left
+  4 h it has every plate nearly flat, -0.03 to -0.04), which these scans can't confirm or rule out: both copies
+  came off once the change was made, one warm at 48 °C, one cold.
+- The two copies are separate prints of the same file, the second started 17 min after the first ended (a warmer
+  printer at its start). A copy-to-copy difference would most likely shift all four plates alike, as these did,
+  so one copy each can't fully separate the wait from print-to-print scatter.
+
+The defaults fit both copies about as well (rms 0.09 mm taken off warm, 0.11 mm left). The scans are runs
+PETG3 and PETG3b in `calibration/fit-core.ts`.
