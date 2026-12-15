@@ -17,7 +17,7 @@ top of the page:
 Everything runs client-side (Web Workers do the simulation): models and presets never leave your
 computer, and it can be hosted as a static site.
 
-> **Beta.** FDM mode is fitted to test prints from one printer (a Bambu Lab H2D) on a Textured PEI
+> **Calibration coverage.** FDM mode is fitted to test prints from one printer (a Bambu Lab H2D) on a Textured PEI
 > plate, resin mode to three calibration plates on one resin printer (a HeyGears Reflex RS). See
 > *FDM calibration status* and *Resin calibration status* below for how well each does and where it
 > is still a guess. When it is unsure whether a part stays down, FDM mode leans to "lifts". Tried it
@@ -35,8 +35,10 @@ npm run profiles   # regenerate the built-in presets (src/data/bambu-presets.jso
 ## Hosting
 
 `npm run build` writes a static site to `dist/` with relative paths, so it works from any folder of any
-static host. `.github/workflows/pages.yml` tests, builds and publishes it to GitHub Pages on every push
-to `main` (turn on *Settings > Pages > Source: GitHub Actions* once). The hosted copy does everything
+static host. The hosted copy follows releases: `.github/workflows/release.yml` tests, builds and
+publishes it to GitHub Pages when a release is made (turn on *Settings > Pages > Source: GitHub Actions*
+once). The version shows at the top left of the page; [CHANGELOG.md](CHANGELOG.md) lists what each
+release changed, and [CONTRIBUTING.md](CONTRIBUTING.md) how changes and releases are made. The hosted copy does everything
 the local one does except find your slicer presets by itself: there you pick the slicer's folder once
 (see below).
 

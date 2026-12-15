@@ -1,4 +1,5 @@
 import { MATERIAL_FAMILIES, materialForType, materialNote } from './data/materials';
+import { issueUrl, RELEASE_URL, VERSION_LABEL, VERSION_REPORT } from './version';
 import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
 import { printerLimits, type LocalLibrary } from './io/profiles';
 import { brimWidthFor, firstLayer, partBrims, type BrimType } from './sim/autobrim';
@@ -1156,8 +1157,14 @@ function showMode() {
     b.setAttribute('aria-pressed', String(st.mode === id));
   }
   const resin = st.mode === 'resin';
-  ($('report-print') as HTMLAnchorElement).href = `https://github.com/Netami1/WarpSim/issues/new?template=${resin ? 'resin-print-result.yml' : 'print-result.yml'}`;
+  ($('report-print') as HTMLAnchorElement).href = issueUrl(resin ? 'resin-print-result.yml' : 'print-result.yml');
   $('drop-hint').textContent = resin ? 'Drop an STL, 3MF, OBJ or PLY with its supports, or a .goo / .sl1 slice, here' : 'Drop an STL, 3MF, OBJ or PLY here';
+}
+{
+  const v = $('app-version') as HTMLAnchorElement;
+  v.textContent = VERSION_LABEL;
+  v.href = RELEASE_URL;
+  v.title = `Release notes · ${VERSION_REPORT}`;
 }
 $('mode-fdm').onclick = () => setMode('fdm');
 $('mode-resin').onclick = () => setMode('resin');
