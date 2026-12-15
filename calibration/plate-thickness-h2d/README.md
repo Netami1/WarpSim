@@ -243,3 +243,42 @@ Two changes were tried against all 23 scanned pieces (normal resolution); the cu
 
 So the creep-back's size isn't set by one of these alone. Whether it goes on at room temperature (the model's
 left-4-h copy is all but flat) would take two copies taken off at different times after the bed is cold.
+
+### Run 4, PLA (prediction, written before it finished)
+
+Printed 2026-12-14, 1:02-4:28 PM (Bambu cloud), in a 25 °C (77 °F) room; taken off at a 34 °C bed, about an hour
+after it ended. Current model (after the fan-reach and
+PETG fixes), corners minus middle, mm:
+
+| PLA | 2 mm | 3 mm | 4 mm | 5 mm |
+|---|---|---|---|---|
+| Taken off at a 37.5 °C bed | -0.14 | -0.24 | -0.25 | -0.15 |
+| **Taken off at a 34 °C bed (as done)** | **-0.10** | **-0.17** | **-0.18** | **-0.12** |
+| Left on the plate 1.5 h | -0.03 | -0.05 | -0.05 | -0.04 |
+| Left on the plate 4 h | 0.00 | 0.00 | 0.00 | 0.00 |
+
+The PETG plates showed the model's flattening on the bed about twice too strong, so if PLA behaves alike, a
+late removal should come out curlier than the left-on rows here.
+
+#### Scanned (bed face, ScanRuler; projects `PLA-N\run4_plateN.scanruler`)
+
+Measured as the PETG plates were: mean height of the outer 10 x 10 mm corner squares minus a 10 mm circle at the
+middle, with the inset squares (5-15 mm in) as a check.
+
+| PLA, off at a 34 °C bed | 2 mm | 3 mm | 4 mm | 5 mm |
+|---|---|---|---|---|
+| Scan, outer corners | -0.17 | -0.17 | -0.08 | -0.05 |
+| Scan, inset corners | -0.13 | -0.13 | -0.06 | -0.04 |
+| Model, off at a 34 °C bed | -0.10 | -0.17 | -0.18 | -0.12 |
+| Model, left 55 min | -0.06 | -0.11 | -0.11 | -0.08 |
+
+- rms against the scans 0.07 mm, about the 0.10 of the PETG plates. Added to the fit as run `PLA4`; the
+  current model's rms over all 27 scanned pieces is 0.111 (0.116 over the 23 before).
+- The 3 mm plate is twisted: two opposite corners at -0.17, the other two at -0.04 and -0.06.
+- **The thick plates curl less than modelled, in both plastics.** PLA 4 / 5 mm come out 0.10 / 0.07 flatter
+  than the model, PETG's (warm) 0.09 / 0.07. The real curl falls off with thickness faster than the model's,
+  like the "if the core didn't matter" rows in the table near the top, which modelled the plates printed solid.
+  The 10% gyroid core of a thick plate seems to pull less than the model lets it.
+- Unlike PETG's, the 2 mm PLA plate curls as much as the 3 mm one (model: 0.07 less). Both 2 mm plates finish
+  early and wait on the hot bed, each bed within 5 K of the plastic's `tSolid`; why only PETG's comes out flat
+  is open.
