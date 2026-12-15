@@ -18,6 +18,12 @@ body:
         2. Set the printer to ...
         3. Press Simulate
   - type: input
+    id: version
+    attributes:
+      label: WarpSim version
+      description: Filled in when you open this form from WarpSim's header; otherwise the version shown at the top left of the page.
+      placeholder: v1.0.0
+  - type: input
     id: browser
     attributes:
       label: Browser and system

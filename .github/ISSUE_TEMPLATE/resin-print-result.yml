@@ -9,6 +9,12 @@ body:
         Thank you! Resin mode is measured on one printer and one resin so far, so every print from another printer,
         film or resin helps fit it. A print that **came out fine** is just as useful as one that failed.
   - type: input
+    id: version
+    attributes:
+      label: WarpSim version
+      description: Filled in when you open this form from WarpSim's header; otherwise the version shown at the top left of the page.
+      placeholder: v1.0.0
+  - type: input
     id: printer
     attributes:
       label: Printer and vat
