@@ -10,3 +10,8 @@ __pycache__/
 # templog.ps1 evidence crops (the CSVs are kept)
 calibration/templogs/*/frames/
 calibration/templogs/*/state.jsonl
+
+# local scratch from calibration work
+.probe-before/
+calibration/_back/
+calibration/**/_work/
