@@ -4,6 +4,13 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.0.0](https://github.com/Netami1/WarpSim/compare/v0.2.0...v1.0.0) (2026-12-15)
+
+
+### Features
+
+* **ui:** show the version; WarpSim 1.0 ([#2](https://github.com/Netami1/WarpSim/issues/2)) ([1514fe8](https://github.com/Netami1/WarpSim/commit/1514fe827f838aed042464c59b4bbcbf4a90da0b))
+
 ## 0.2.0 (2026-12-11)
 
 Resin mode, for bottom-up MSLA / DLP / SLA printers, beside the FDM simulator.
