@@ -23,6 +23,7 @@ const CALIB: [string, 'log' | 'lin', number][] = [
 ];
 const MAT: [string, 'log' | 'lin', number][] = [
   ['cte', 'log', 0], ['tSolid', 'lin', 5], ['E', 'log', 0], ['relaxTau0', 'log', 0], ['relaxDecadeK', 'lin', 1], ['adhesion', 'log', 0],
+  ['conductivity', 'log', 0], // heat through a thick plate's infill core sets its curl (plate-thickness print)
 ];
 const SPAN = 4; // steps each way a refit may go: x/÷ 2.4 for a log setting
 

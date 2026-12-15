@@ -282,3 +282,47 @@ middle, with the inset squares (5-15 mm in) as a check.
 - Unlike PETG's, the 2 mm PLA plate curls as much as the 3 mm one (model: 0.07 less). Both 2 mm plates finish
   early and wait on the hot bed, each bed within 5 K of the plastic's `tSolid`; why only PETG's comes out flat
   is open.
+
+#### Why the thick plates curl less than modelled: what was tried (none adopted)
+
+Each scored against all 27 scanned pieces (normal resolution); current model rms 0.111.
+
+| Change | PLA 2/3/4/5 mm (scans -0.17/-0.17/-0.08/-0.05) | PETG warm 3/4/5 mm (scans -0.37/-0.30/-0.23) | rms, all 27 |
+|---|---|---|---|
+| Current model | -0.10/-0.17/-0.18/-0.12 | -0.36/-0.39/-0.30 | 0.111 |
+| Infill stiffer only as its fill to the power 1.5 / 2 / 3 (now in proportion) | 5 mm -0.12/-0.11/-0.08, rest within 0.05 | about the same | 0.115 / 0.155 / 0.163 |
+| Heat crosses the infill 10% more easily (of the gap to solid) | -0.09/-0.15/-0.15/-0.10 | -0.29/-0.32/-0.25 | 0.120 |
+| Heat crosses the infill as easily as solid plastic | -0.09/-0.08/-0.08/-0.05 | -0.15/-0.15/-0.11 | 0.201 |
+| Plates printed solid (for comparison) | -0.10/-0.08/-0.07/-0.03 | -0.15/-0.14/-0.08 | 0.208 |
+| PLA conducts heat as 0.18 / 0.25 W/mK (now 0.13) | 4 mm -0.16 / -0.14 | (PLA only) | 0.109 / 0.107 |
+| PLA `tSolid` 55 °C (now 60) | -0.06/-0.09/-0.09/-0.09 | (PLA only) | 0.105 |
+
+- **The core's stiffness doesn't matter**; the plates hardly move. It does change the ASA blocks a lot, for the
+  worse.
+- **Heat flow through the core sets a thick plate's curl.** The infill insulates the bottom skin from the top
+  one, and the gradient across it is what curls the plate. Letting heat through matches the PLA 4 and 5 mm plates
+  exactly, but it flattens the PETG plates and every bar far too much.
+- **The real thickness trend differs between the plastics.** From 3 mm to 5 mm, PLA's curl falls to 30% and
+  PETG's (warm) to 60%; the model has both near 70-80%. So no setting shared by both fits, and the PLA-only ones
+  tried trade the thin plates against the thick.
+- Next: a refit (`calibration/compute/refit.ts`) of several settings at once over all 27 pieces, rather than
+  one at a time.
+
+#### A refit over all 27 pieces (2026-12-14/15, not adopted)
+
+`refit.ts` at normal, 12 settings (the 10 the study pins down plus PLA's and PETG's conductivity), 199 passes in
+3 h on 16 threads, ASA3 and PLA1's plate held out (`results/refit-plates27.md`):
+
+| | rms, fitted | rms, held out | rms, all 27 | same at fine |
+|---|---|---|---|---|
+| Current model | 0.106 | 0.141 | 0.111 | 0.112 |
+| Refit | 0.099 | 0.115 | 0.101 | 0.101 |
+
+- Fitted: shrinkScale 0.82, passiveChamberGain 0.27, creepDecadeK 21.8, **bedCoolMin 39** (20), ASA cte x1.21,
+  PLA cte x0.80 and `tSolid` 66 (60), PETG cte x0.83 and `tSolid` 74 (70), conductivities a little lower.
+- The thick PLA plates don't move (4 / 5 mm still 0.09 / 0.06 curlier than scanned); the PETG plates do
+  (warm 4 / 5 mm within 0.02).
+- The verdicts lose a caught lift: ASA2's bar (seen to lift) goes from "lifts" to "eases". PLA1's bar becomes a
+  false alarm, and PA2's block stops being one. Lifts caught 8 of 9 (9 before).
+- The bed's cool-down time nearly doubles, against the 18-20 min measured on the H2D: the fit is likely using it
+  to make up for something else (the creep-back on the bed, most likely).
