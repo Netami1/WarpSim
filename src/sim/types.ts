@@ -116,6 +116,10 @@ export interface BedSettings {
 
 /** Tunable model constants; exposed in the UI so the model can be calibrated against real prints. */
 export interface Calibration {
+  /** Experimental internal radiation. Off unless a surface emissivity (0..1) is supplied. */
+  infillEmissivity?: number;
+  /** Set to 0 to ignore obstruction by infill in the experimental radiation model. */
+  infillScreening?: number;
   hNatural: number; // W/m²K natural convection + linearised radiation
   hFanMax: number; // W/m²K part cooling fan at 100% on the freshly printed surface
   hAuxMax: number; // W/m²K aux fan at 100% on surfaces facing it

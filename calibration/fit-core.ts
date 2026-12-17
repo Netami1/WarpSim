@@ -7,6 +7,11 @@
 // print settings; the geometry is the box model's own), and is measured the way its scans were.
 import { buildSettings } from '../src/io/bambu';
 import { WarpSession } from '../src/sim/warp';
+import type { LayerStudy } from '../src/sim/layerHistory';
+import { maxwell, type Branch } from './maxwell';
+import { bridgeTrial, type BridgeOptions } from './bridge';
+import { cooldownTrial, type Release, type Trace } from './cooldown';
+import { coolDownBed } from '../src/sim/thermal';
 import type { MeshData, SimResult, SimSettings } from '../src/sim/types';
 
 export type Res = SimSettings['resolution'];
@@ -16,8 +21,11 @@ export type Res = SimSettings['resolution'];
  */
 export interface Overrides { calib?: Record<string, number>; mat?: Record<string, Record<string, any>>; proc?: Record<string, any>; set?: Record<string, any> }
 /** Options that change the runs themselves (diagnostics): swap a run's filament, add a tower, the drawer's project. */
-export interface RunOptions { swap?: Record<string, string>; tower?: number; drawer?: string }
-export interface Row { id: string; mat: string; kind: string; model: number; scan: number; chamber: number; minutes: number; coolMin: number }
+// Keep options serializable: the pool hashes them and sends them to workers via JSON.
+export interface RunOptions { swap?: Record<string, string>; tower?: number; drawer?: string; spectrum?: Branch[]; bridge?: BridgeOptions; history?: LayerStudy; profile?: boolean; release?: Release }
+export interface Row { id: string; mat: string; kind: string; model: number; scan: number; chamber: number; minutes: number; coolMin: number;
+  cooldown?: { warm: number; warmMin: number; trace: Trace[] };
+  profile?: { ms: Record<string, number>; voxels: number; nodes: number; dz: number } }
 
 function boxes(bs: number[][]): MeshData {
   const pos: number[] = [], idx: number[] = [];
@@ -120,7 +128,7 @@ function merge(dst: any, src: any) {
   }
 }
 const FILAMENT: Record<string, string> = { ASA: 'Bambu ASA @BBL H2D 0.4 nozzle', PLA: 'Bambu PLA Basic @BBL H2D', PETG: 'Bambu PETG Basic @BBL H2D 0.4 nozzle' };
-function settings(run: Run, ov: Overrides, res: Res, o: RunOptions): SimSettings {
+export function settings(run: Run, ov: Overrides, res: Res, o: RunOptions): SimSettings {
   const swap = o.swap?.[run.id];
   const s = buildSettings('H2D', swap ? FILAMENT[swap] : run.filament, '0.20mm Standard @BBL H2D', 'textured_pei');
   s.process.brimType = 'none';
@@ -142,7 +150,7 @@ function settings(run: Run, ov: Overrides, res: Res, o: RunOptions): SimSettings
  * sees the real part: the nodes of a voxel at the outline can stand up to a voxel past the real edge, where
  * the curl is larger, by how far depending on where the grid falls.
  */
-function measure(r: SimResult, kind: Kind, [x0, x1, y0, y1]: [number, number, number, number]) {
+export function measure(r: SimResult, kind: Kind, [x0, x1, y0, y1]: [number, number, number, number]) {
   const { nx, ny, dx, origin } = r.grid;
   const NX = nx + 1, NY = ny + 1;
   const bottom = new Map<number, number>(); // grid node -> uz after removal
@@ -181,10 +189,18 @@ export function evalRun(id: string, ov: Overrides, res: Res, o: RunOptions = {})
   const run = RUNS.find((r) => r.id === id);
   if (!run) throw new Error(`no run ${id}`);
   if (run.custom) return run.custom(o, ov, res);
-  const r = run.sess(o).run(settings(run, ov, res, o), undefined, true);
+  const s = settings(run, ov, res, o);
+  if (o.release && id !== 'PETG3b') throw Error('Paired cooldown study expects PETG3b');
+  const cd = o.release && cooldownTrial(s, o.release, run.pieces.map(p => p.rect));
+  const sweep = cd ? [48, coolDownBed(s, s.calib.removeMin * 60)] : undefined;
+  const r = run.sess(o).run(s, undefined, true, sweep, o.spectrum && maxwell(o.spectrum),
+    o.bridge && bridgeTrial(id, o.bridge), o.history, cd?.trial);
   const label = o.swap?.[run.id] ? `${run.id} as ${o.swap[run.id]}` : run.id;
-  return run.pieces.map((p) => ({ id: label, mat: run.mat, kind: p.name ?? p.kind, model: measure(r, p.kind, p.rect), scan: p.scan,
-    chamber: r.metrics.chamberTemp, minutes: r.metrics.printTime / 60, coolMin: r.metrics.coolTime / 60 }));
+  return run.pieces.map((p, i) => ({ id: label, mat: run.mat, kind: p.name ?? p.kind, model: measure(r, p.kind, p.rect), scan: p.scan,
+    ...(cd ? { cooldown: { warm: measure({ ...r, dispAfter: cd.shapes[0] }, p.kind, p.rect),
+      warmMin: r.removal![0].coolTime / 60, trace: cd.traces[i] } } : {}),
+    chamber: r.metrics.chamberTemp, minutes: r.metrics.printTime / 60, coolMin: r.metrics.coolTime / 60,
+    ...(o.profile ? { profile: { ms: r.timings, voxels: r.voxels.length, nodes: r.nodes.length, dz: r.grid.dz } } : {}) }));
 }
 
 export const rms = (rows: Row[]) => (rows.length ? Math.sqrt(rows.reduce((s, r) => s + (r.model - r.scan) ** 2, 0) / rows.length) : NaN);
@@ -218,7 +234,7 @@ function drawerRows(o: RunOptions, ov: Overrides, res: Res): Row[] {
   Object.assign(s.process, ov.proc ?? {});
   if (ov.mat?.ABS) merge(s.material, ov.mat.ABS);
   if (ov.set) merge(s, ov.set);
-  const r = session('DRAWER', () => boxes(DRAWER_BOXES)).run(s, undefined, true);
+  const r = session('DRAWER', () => boxes(DRAWER_BOXES)).run(s, undefined, true, undefined, o.spectrum && maxwell(o.spectrum));
   const { nx, ny, dx, dz, origin } = r.grid, NX = nx + 1, NY = ny + 1;
   const xyz = (g: number) => [origin[0] + (g % NX) * dx - DX, origin[1] + (Math.floor(g / NX) % NY) * dx - DY, Math.floor(g / (NX * NY)) * dz];
   const front = new Map<string, number>();

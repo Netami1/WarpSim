@@ -24,6 +24,9 @@ export const canon = (v: any): string =>
     ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`
     : JSON.stringify(v);
 const sha = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 16);
+const maxwellVersion = sha(readFileSync(join(ROOT, 'calibration/maxwell.ts'), 'utf8').replace(/\r\n/g, '\n'));
+const bridgeVersion = sha(readFileSync(join(ROOT, 'calibration/bridge.ts'), 'utf8').replace(/\r\n/g, '\n'));
+const cooldownVersion = sha(readFileSync(join(ROOT, 'calibration/cooldown.ts'), 'utf8').replace(/\r\n/g, '\n'));
 
 /**
  * The code a result belongs to: what the simulation runs, not the commit, so a commit that only touches these
@@ -34,7 +37,11 @@ export function codeVersion() {
     const tree = execSync('git rev-parse HEAD:src', { cwd: ROOT }).toString().trim().slice(0, 10);
     const core = sha(readFileSync(join(ROOT, 'calibration/fit-core.ts'), 'utf8').replace(/\r\n/g, '\n')).slice(0, 8);
     const diff = execSync('git diff HEAD -- src', { cwd: ROOT, maxBuffer: 1 << 28 }).toString();
-    return `src ${tree} core ${core}${diff ? ` +${sha(diff).slice(0, 8)}` : ''}`;
+    // git diff omits new solver modules until they are staged.
+    const added = execSync('git ls-files --others --exclude-standard -z -- src', { cwd: ROOT }).toString()
+      .split('\0').filter(path => path.endsWith('.ts'))
+      .map(path => [path, sha(readFileSync(join(ROOT, path), 'utf8').replace(/\r\n/g, '\n'))]);
+    return `src ${tree} core ${core}${diff ? ` +${sha(diff).slice(0, 8)}` : ''}${added.length ? ` new ${sha(canon(added))}` : ''}`;
   } catch {
     return process.env.CODE || 'unknown'; // no git (a copied tree): name the code yourself
   }
@@ -107,7 +114,8 @@ export class Pool {
   }
 
   private job(run: string, ov: Overrides, res: Res, opts: RunOptions): Promise<{ rows: Row[]; secs: number }> {
-    const key = sha(canon({ run, ov, res, opts }));
+    const key = sha(canon({ run, ov, res, opts, maxwell: opts.spectrum ? maxwellVersion : undefined,
+      bridge: opts.bridge ? bridgeVersion : undefined, release: opts.release ? cooldownVersion : undefined }));
     this.stats.jobs++;
     const hit = this.cache.get(key);
     if (hit) { this.stats.cached++; return Promise.resolve(hit); }

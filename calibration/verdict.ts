@@ -13,6 +13,7 @@
 import { existsSync } from 'node:fs';
 import { buildSettings } from '../src/io/bambu';
 import { WarpSession } from '../src/sim/warp';
+import { maxwell } from './maxwell';
 import { liftKind, pieceKind } from '../src/sim/lift';
 const RANK = ['holds', 'eases', 'marginal', 'slight', 'lifts', 'off'];
 import type { MeshData, SimResult, SimSettings } from '../src/sim/types';
@@ -132,7 +133,8 @@ async function main(id: string) {
   c.set?.(s);
   merge(s.calib, CALIB);
   if (MAT[c.mat]) merge(s.material, MAT[c.mat]);
-  const r = new WarpSession(mesh).run(s, undefined, true);
+  const creep = process.env.MAXWELL ? maxwell(JSON.parse(process.env.MAXWELL)) : undefined;
+  const r = new WarpSession(mesh).run(s, undefined, true, undefined, creep);
   const m = r.metrics, f = (v: number) => +v.toFixed(3);
   console.log(JSON.stringify({
     id, mat: c.mat, peelRisk: f(m.peelRisk), runaway: m.runaway, lift: f(m.maxLiftOnBed), letGo: f(m.detachedFraction), offBed: m.offBed, chamber: f(m.chamberTemp), flat: f(m.flatnessAfter),

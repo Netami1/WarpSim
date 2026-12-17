@@ -1,11 +1,28 @@
 import { assemble, BRIM_JOINT_MPA, bondTension, bottomFaceStrain, buildFEModel, elemPlaneStrain, peelUse, solveFree, solveOnBed, type FEModel } from './mechanics';
-import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
+import { bedSurfaceTemp, runThermal, type DepositionTrial, type ThermalResult } from './thermal';
 import { partBrims, type PartBrim } from './autobrim';
+import { layerThermal, layerCreep, type LayerStudy } from './layerHistory';
+import { geometrySection } from './moments';
 import type { MeshData, Metrics, PieceMetrics, QuickBed, SimResult, SimSettings } from './types';
 import { chooseResolution, computeFill, voxelize, type VoxelModel } from './voxelize';
 
 /** stage name and the fraction of the whole run done (one figure from 0 to 1, never per stage) */
 export type Progress = (stage: string, fraction: number) => void;
+/** Offline cooldown experiment. No changes to deposition, print creep or the
+ * end-of-print peel check. Returning undefined retains the usual bonded solve. */
+export interface CooldownTrial {
+  refineAfterFirst?: number;
+  solve: (t: number, fe: FEModel, k: Float64Array, system: () => ReturnType<typeof assemble>) => Float64Array | undefined;
+  observe: (time: number, vm: VoxelModel, fill: Float32Array, creep: Float64Array) => void;
+  removed: (time: number, u: Float64Array) => void;
+}
+/** Calibration experiments can substitute an in-plane law. State belongs to one run. */
+export type CreepFactory = (voxels: number) => {
+  /** Set the three stress-free strains in plane and return the relative tangent modulus. */
+  prepare(v: number, dose: number, birth: Float64Array, plane: Float64Array): number;
+  /** Return the viscous strain for one component, given strain less thermal and birth strains. */
+  commit(i: number, mechanical: number): number;
+};
 // share of a typical run each stage takes, for one overall progress figure
 const SPAN = { voxelise: [0, 0.06], thermal: [0.06, 0.55], onBed: [0.55, 0.88], free: [0.88, 1] } as const;
 const at = (span: readonly [number, number], f: number) => span[0] + (span[1] - span[0]) * Math.min(1, Math.max(0, f));
@@ -61,7 +78,9 @@ export class WarpSession {
   }
 
   /** With `removalAt` (bed temperatures), also how flat the part comes out if taken off at each (SimResult.removal); the main result is then at the coldest. */
-  run(s: SimSettings, progress?: Progress, full = true, removalAt?: number[]): SimResult {
+  run(s: SimSettings, progress?: Progress, full = true, removalAt?: number[], experiment?: CreepFactory,
+    deposition?: (vm: VoxelModel, fill: Float32Array, s: SimSettings) => DepositionTrial, study?: LayerStudy,
+    cooldown?: CooldownTrial): SimResult {
     const timings: Record<string, number> = {};
     let t0 = performance.now();
     const lap = (name: string) => { const t = performance.now(); timings[name] = Math.round(t - t0); t0 = t; };
@@ -70,10 +89,17 @@ export class WarpSession {
     const vm = this.voxels(s);
     const n = vm.voxels.length;
     if (n === 0) throw new Error('The mesh produced no voxels. Is it closed, and in millimetres?');
-    const fill = computeFill(vm, s.process);
+    const physicalFill = computeFill(vm, s.process);
+    const trial = deposition?.(vm, physicalFill, s);
+    const fill = trial?.stiffnessFill ?? physicalFill;
     lap('voxelise');
 
-    const th = runThermal(vm, fill, s, (f) => progress?.('Thermal history', at(SPAN.thermal, f)), removalAt);
+    const thermalProgress = (f: number) => progress?.('Thermal history', at(SPAN.thermal, f));
+    if (study && (removalAt || experiment || trial || s.calib.infillEmissivity || !(s.calib.creepScale > 0) ||
+      !(study.dt > 0 && study.dt <= 2))) throw Error('Layer study requires default creep, no other trials or sweeps and 0 < dt <= 2');
+    const geometry = study?.mode === 'geometry' ? geometrySection(vm, s.process) : undefined;
+    const resolved = study && !geometry && study.mode !== 'control' ? layerThermal(vm, s, study, thermalProgress) : undefined;
+    const th = resolved?.th ?? runThermal(vm, physicalFill, s, thermalProgress, removalAt, trial, geometry ? undefined : study);
     lap('thermal');
 
     const mat = s.material, cal = s.calib;
@@ -94,7 +120,7 @@ export class WarpSession {
     // mismatch is smaller than this steps-apart solve gives; the step length stands in for that and
     // is a calibration value, not a mesh setting: finer steps lock in more.)
     const n0 = n;
-    const birth = new Float64Array(3 * n0);
+    const birth = trial?.birth ?? new Float64Array(3 * n0);
     const vk = vm.vk;
     const stages = pickStages(th.snapshots, vm.grid.nz, dz, cal.buildStep > 0 ? cal.buildStep : 10, full ? 32 : 8);
     let uPrev: Float64Array | null = null, bornTo = -1;
@@ -106,12 +132,16 @@ export class WarpSession {
     // build steps hold the part down but let it slide (bondShear); the end-of-print check that
     // follows uses the bond as it grips when fresh, the worst case for peeling.
     const creep = new Float64Array(3 * n0);
+    const history = resolved && study?.mode !== 'thermal'
+      ? layerCreep(resolved, s, fe, dx, fill, birth, creep, Es, eigS, planeS) : undefined;
     const tauC0 = mat.relaxTau0 * cal.creepScale;
     const decK = cal.creepDecadeK > 0 ? cal.creepDecadeK : mat.relaxDecadeK;
     const creepOn = tauC0 > 0;
+    const law = creepOn && experiment ? experiment(n0) : undefined;
     let tCreep = 0, snapAt = 0;
     const dose = new Float64Array(n0);
     const eps3 = new Float64Array(3);
+    const bottom = new Float64Array(3);
     /** Σ dt/τ(T) per printed voxel over (tCreep, tEnd]. */
     const doseTo = (tEnd: number) => {
       dose.fill(0);
@@ -141,6 +171,10 @@ export class WarpSession {
     const gain = new Float64Array(n0);
     /** Scale the modulus and shift the stress-free strain of each printed voxel for this slice's dose. */
     const creepPrep = () => {
+      if (law) {
+        for (let v = 0; v < n0; v++) if (vk[v] <= bornTo) Es[v] *= law.prepare(v, dose[v], birth, planeS);
+        return;
+      }
       for (let v = 0; v < n0; v++) {
         gain[v] = 1;
         if (vk[v] > bornTo || dose[v] <= 0) continue;
@@ -157,6 +191,17 @@ export class WarpSession {
       for (let v = 0; v < n0; v++) {
         if (vk[v] > bornTo) continue;
         elemPlaneStrain(fe, u, v, dx, eps3, 0);
+        if (geometry) {
+          bottomFaceStrain(fe, u, v, dx, bottom, 0);
+          for (let k = 0; k < 3; k++) eps3[k] += geometry.first[v] * (eps3[k] - bottom[k]);
+        }
+        if (law) {
+          for (let k = 0; k < 3; k++) {
+            const i = 3 * v + k;
+            creep[i] = law.commit(i, eps3[k] - (k < 2 ? eigS[v] : 0) - birth[i]);
+          }
+          continue;
+        }
         const g = gain[v];
         for (let k = 0; k < 3; k++) {
           const m = eps3[k] - (k < 2 ? eigS[v] : 0); // strain less the thermal part
@@ -188,7 +233,7 @@ export class WarpSession {
     const snaps = th.snapshots;
     /** Solve on the bed; with `ref`, the bonds hold the bottom in-plane at ref (not at where it was printed) with `shear` of their grip. */
     const solveAt = (guess: Float64Array | null, shear = cal.bondShear, ref?: Float64Array) => {
-      const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
+      const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS, geometry ?? history?.current);
       if (ref) for (let b = 0; b < nb; b++) {
         const node = fe.bottom[b], ks = kBond[b] * shear;
         st.load[3 * node] += ks * ref[3 * node]; st.load[3 * node + 1] += ks * ref[3 * node + 1];
@@ -199,6 +244,17 @@ export class WarpSession {
     const creepTo = (tEnd: number, upTo: number, temp: Float32Array, relaxedNow: Float32Array) => {
       const t0 = tCreep;
       let u: Float64Array | null = null;
+      if (history) {
+        for (;;) {
+          const sn = history.nextPrint(tEnd, study?.mode !== 'layers');
+          if (!sn) break;
+          history.prepare(sn.temp, sn.relaxed);
+          u = solveAt(u ?? uPrev);
+          history.commit(u);
+        }
+        bornTo = upTo;
+        return u!;
+      }
       for (let j = 1; j <= subs; j++) {
         let slab = upTo, T = temp, rel = relaxedNow, tj = tEnd;
         if (j < subs) {
@@ -235,6 +291,10 @@ export class WarpSession {
     }
     // what crept is part of each voxel's stress-free in-plane state from here on, like its birth strain
     const birthEnd = birth.slice();
+    if (cooldown && (study || trial || experiment || !creepOn || cal.coolGrip > cal.bondShear))
+      throw Error('Cooldown trial requires default creep and grip with no other experiment');
+    cooldown?.observe(0, vm, fill, creep);
+    const onSection = geometry ?? history?.finalSection(true);
     for (let i = 0; i < 3 * n0; i++) birthEnd[i] += creep[i];
     // The cool-down on the plate before removal: the part still slides on the bed and creeps, walked
     // through in the same slices. A slice with `end` finishes where the part comes off: the last one,
@@ -245,7 +305,8 @@ export class WarpSession {
     if (th.removals) {
       let tPrev = 0;
       for (const r of th.removals) {
-        const m = subs === 1 || r.t <= tPrev ? 1 : Math.max(1, Math.round((subs * (r.t - tPrev)) / r.t));
+        const refine = tPrev > 0 ? cooldown?.refineAfterFirst ?? 1 : 1;
+        const m = subs === 1 || r.t <= tPrev ? 1 : Math.max(1, Math.round((subs * (r.t - tPrev)) / r.t)) * refine;
         for (let j = 1; j < m; j++) slices.push({ upto: tPrev + ((r.t - tPrev) * j) / m });
         slices.push({ upto: r.t, end: { temp: r.cool >= 0 ? th.cool[r.cool].temp : th.tempEnd, relaxed: r.relaxed, bedC: r.bedC, t: r.t } });
         tPrev = r.t;
@@ -275,6 +336,7 @@ export class WarpSession {
         for (; ci < th.cool.length && th.cool[ci].t <= upto + 1e-9; ci++) {
           const c = th.cool[ci];
           const dt = c.t - tLast; tLast = c.t; lastTemp = c.temp;
+          if (history) { history.addCool(ci, dt); continue; }
           for (let v = 0; v < n0; v++) {
             const T = c.temp[v];
             if (T === T) dose[v] += dt / (T >= Ts ? 0.2 * tauC0 : tauC0 * Math.pow(10, (Ts - T) / decK));
@@ -284,17 +346,29 @@ export class WarpSession {
         // at the temperatures in the middle of the slice: the bed cools fastest at its start, and judging a
         // slice by its end would miss the gradient the part sat in first
         const k = Math.floor((sliceStart + ci - 1) / 2);
+        if (history && resolved) {
+          const h = resolved.heat;
+          history.prepare(subs === 1 ? h.tempRemoval : h.cool[k]?.temp ?? h.tempRemoval,
+            last ? h.relaxedRemoval : h.relaxedStrain);
+          sliceStart = ci;
+          history.commit(cal.coolGrip > cal.bondShear && uEnd ? solveAt(uEnd, cal.coolGrip, uEnd) : solveAt(uPrev));
+          continue;
+        }
         if (subs === 1 && sl.end) setState(bornTo, sl.end.temp, sl.end.relaxed);
         else setState(bornTo, k >= 0 && k < th.cool.length ? th.cool[k].temp : lastTemp ?? sl.end?.temp ?? th.tempRemoval, sl.end ? sl.end.relaxed : th.relaxedStrain);
         sliceStart = ci;
         creepPrep();
         // once the print is done the first layer cools and may grip the plate, holding the bottom where it was
         const grip = cal.coolGrip > cal.bondShear && uEnd;
-        creepCommit(grip ? solveAt(uEnd, cal.coolGrip, uEnd!) : solveAt(uPrev));
+        const released = cooldown?.solve(th.cool[k]?.t ?? tLast, fe, kBond,
+          () => assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS));
+        creepCommit(released ?? (grip ? solveAt(uEnd, cal.coolGrip, uEnd!) : solveAt(uPrev)));
+        cooldown?.observe(tLast, vm, fill, creep);
         if (sl.end) noteRemoval(sl.end);
       }
     }
     // birth: the stress-free in-plane state when the part comes off; birthEnd: at the end of the print
+    const offSection = geometry ?? history?.finalSection(false);
     for (let i = 0; i < 3 * n0; i++) birth[i] += creep[i];
     lap('build');
 
@@ -325,7 +399,7 @@ export class WarpSession {
       meanOff /= wsum || 1; meanXX /= wsum || 1; meanYY /= wsum || 1;
       const birthOff = birthR.slice();
       for (let v = 0; v < n; v++) { eigOff[v] -= meanOff; birthOff[3 * v] -= meanXX; birthOff[3 * v + 1] -= meanYY; }
-      const off = assemble(fe, dx, dz, mat.poisson, Eoff, eigOff, birthOff);
+      const off = assemble(fe, dx, dz, mat.poisson, Eoff, eigOff, birthOff, offSection);
       const u = solveFree(fe, off.A, off.load);
       // Curl from edges that let go stays in the part: later layers were laid onto the lifted shape.
       // (Held parts only distort by what creep relaxed; the bonded-only quick mode adds nothing here.)
@@ -343,7 +417,7 @@ export class WarpSession {
     };
 
     progress?.('Warp on the bed', at(SPAN.onBed, 0.5));
-    const on = assemble(fe, dx, dz, mat.poisson, Eon, eigOn, birthEnd);
+    const on = assemble(fe, dx, dz, mat.poisson, Eon, eigOn, birthEnd, onSection);
     lap('assemble');
     const rounds = full ? 8 : 1;
     const bed = solveOnBed(fe, on.A, on.load, capacity, kBond, rounds, (f) => progress?.('Warp on the bed', at(SPAN.onBed, 0.55 + 0.45 * f)), undefined, 1e-5);
@@ -361,7 +435,9 @@ export class WarpSession {
     lap('solveFree');
     // a removal sweep: the shape after removal at each bed temperature it reached
     const removal = th.removals ? removedAt.map((r) => {
-      const f = freeShape(r.birth, r.relaxed, curl).flat;
+      const shape = cooldown && r.t === th.coolTime ? { u: uFree, flat } : freeShape(r.birth, r.relaxed, curl);
+      cooldown?.removed(r.t, shape.u);
+      const f = shape.flat;
       return { bedC: r.bedC, coolTime: r.t, flatnessAfter: f.pv, rockAfter: f.edgeRise };
     }) : undefined;
     if (removal) lap('removalSweep');

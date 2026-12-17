@@ -1,6 +1,7 @@
 import { brickMatrices, pcg } from './fem';
 import { addDiag, buildMultigrid, diagOf, type BlockOp } from './multigrid';
 import type { VoxelModel } from './voxelize';
+import type { Section } from './moments';
 
 // Builds the FE system on the voxel grid and solves
 //  (1) the part bonded to the bed at the end of the print, with bonds that let go when the peel
@@ -137,16 +138,37 @@ export function buildFEModel(vm: VoxelModel, brimAt: (e: number) => number): FEM
  * Assemble K (27 blocks per node, see BlockOp) and the eigenstrain load for per-element modulus E, isotropic eigenstrain `eig`
  * and, optionally, an in-plane eigenstrain (εxx, εyy, γxy per element) on top of it.
  */
-export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Float64Array, eig: Float64Array, plane?: Float64Array) {
+export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Float64Array, eig: Float64Array, plane?: Float64Array, section?: Section) {
   const { K: Ke, f: fe0, fPlane } = brickMatrices(dx, dx, dz, nu);
   const nN = fe.nNodes;
   const blocks = new Float64Array(27 * 9 * nN);
   const load = new Float64Array(3 * nN);
   const nE = E.length;
+  // The XY-averaged in-plane strain is B0 u + z B1 u. B0 has signed
+  // derivatives 1/(4 dx), B1 multiplies each column by its face sign.
+  // Replace just this plane-stress energy in the uniform Wilson brick.
+  // The transverse, shear and nonuniform XY terms are unchanged.
+  const g = (1 - nu) / 2, scale = dz / (16 * (1 - nu * nu));
   for (let e = 0; e < nE; e++) {
     const Ee = E[e];
+    const m = section ? section.first[e] : 0;
+    const delta = section ? section.secondDelta[e] : 0;
+    let xx = 0, yy = 0, xy = 0;
+    if (section) {
+      const i = 3 * e;
+      const ex = m * (eig[e] + (plane?.[i] ?? 0)) + section.cov[i];
+      const ey = m * (eig[e] + (plane?.[i + 1] ?? 0)) + section.cov[i + 1];
+      const f = Ee * scale * 4 * dx;
+      xx = f * (ex + nu * ey); yy = f * (ey + nu * ex);
+      xy = f * g * (m * (plane?.[i + 2] ?? 0) + section.cov[i + 2]);
+    }
     for (let a = 0; a < 8; a++) {
       const NA = fe.elemNodes[8 * e + a];
+      const ax = 2 * CORNER[a][0] - 1, ay = 2 * CORNER[a][1] - 1, az = a < 4 ? -1 : 1;
+      if (section) {
+        load[3 * NA] += az * (ax * xx + ay * xy);
+        load[3 * NA + 1] += az * (ay * yy + ax * xy);
+      }
       for (let c = 0; c < 3; c++) {
         let f = eig[e] * fe0[3 * a + c];
         if (plane) f += plane[3 * e] * fPlane[0][3 * a + c] + plane[3 * e + 1] * fPlane[1][3 * a + c] + plane[3 * e + 2] * fPlane[2][3 * a + c];
@@ -156,6 +178,14 @@ export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Flo
         const s = (CORNER[b][0] - CORNER[a][0] + 1) + 3 * (CORNER[b][1] - CORNER[a][1] + 1) + 9 * (CORNER[b][2] - CORNER[a][2] + 1);
         const o = (27 * NA + s) * 9;
         for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) blocks[o + 3 * r + c] += Ee * Ke[(3 * a + r) * 24 + 3 * b + c];
+        if (section) {
+          const bx = 2 * CORNER[b][0] - 1, by = 2 * CORNER[b][1] - 1, bz = b < 4 ? -1 : 1;
+          const w = Ee * scale * ((az + bz) * m + az * bz * delta);
+          blocks[o] += w * (ax * bx + g * ay * by);
+          blocks[o + 1] += w * (nu * ax * by + g * ay * bx);
+          blocks[o + 3] += w * (nu * ay * bx + g * ax * by);
+          blocks[o + 4] += w * (ay * by + g * ax * bx);
+        }
       }
     }
   }

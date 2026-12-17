@@ -6,6 +6,12 @@ the same runs and measurements as [joint-fit.ts](../joint-fit.ts) (both in [fit-
 
 | Script | What it does |
 |---|---|
+| `maxwell-study.ts` | [Generalized Maxwell comparison](../maxwell.md). Scores the default and seven variants by material, holding out whole prints and grouping the two PETG copies for a second check. |
+| `radiation-study.ts` | [Heat exchange across infill](../radiation.md). Compares three radiation assumptions with two creep models. FOLLOWUP=1 runs the material-specific checks separately. |
+| `bridge-study.ts` | [First bridge over gyroid](../bridge.md). Varies timing, fan, deposited mass, stiffness and axial strain for five measured PLA and PETG print jobs. |
+| `layer-study.ts` | [Layer temperatures and creep](../layer-history.md). Compares five ways of tracking print history on the same mechanical mesh and records simulation time. |
+| `layer-study.ts` with MOMENTS=1 | [Layer bending moments](../moments.md). Compares the corrected default and two moment models with a separate layer-history control. |
+| `cooldown-study.ts` | [Loss of restraint during cooldown](../cooldown.md). Compares warm and cold PETG removal on a shared trajectory and records through-thickness creep. |
 | `sensitivity.ts` | Each setting a step up and down: the slopes of every piece, which settings the scans pin down, which trade off, which are free. Optional Morris screening (non-linearity) and candidate test prints (which would pin down most). |
 | `refit.ts` | CMA-ES over the pinned settings, at one resolution or several at once, a gentle pull back to the defaults, some pieces held out to check for over-fitting. |
 | `resolution.ts` | The same settings at fast, normal and fine: how much of a prediction is the grid. |

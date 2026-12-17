@@ -45,6 +45,29 @@ plates have 1, 2 and 3 mm of it, and all four see the same bed, chamber and remo
 | `PETG_H2D_3_plates-2-5mm_textured-pei_nobrim.3mf` | 3 | Bambu PETG Basic | 70 °C | 3 h 21 min |
 | `PLA_H2D_4_plates-2-5mm_textured-pei_nobrim.3mf` | 4 | Bambu PLA Basic | 55 °C | 3 h 17 min |
 
+### Run 3c, PETG rotated 180° (2026-12-16)
+
+[`PETG_H2D_3c_rotated-180.3mf`](PETG_H2D_3c_rotated-180.3mf) rotates the committed run 3 project
+about (175, 160) mm, including the raised digits and scan markers. The digits are now on the −X edges.
+The front row is 5 mm left and 4 mm right. The back row is 3 mm left and 2 mm right.
+Bambu Studio 02.09.02.62 estimates 3 h 20 min and 155 g. This file is separate from the two build.py outputs.
+
+Print finished at approximately 3:10 pm local time. Removed at 4:53 pm, about
+103 minutes after printing, with the textured PEI plate at 28 °C (near room
+temperature). The operator heard sounds resembling release during cooldown.
+The parts were still well adhered at removal and came off easily after a quick
+flex of the plate. The sounds do not establish detachment or a release time.
+Scans are pending. Use cold run 3b (94 minutes) as the closer reference.
+Scan the bed faces as in run 3.
+
+Compare the signed corner-minus-middle readings for 4 mm minus 3 mm. Run 3 gave +0.07 mm and 3b +0.06 mm.
+If a repeatable location effect adds to the thickness effect, the mean of the two runs' differences
+estimates the thickness contrast and half their difference estimates the location contrast.
+The same calculation pairs 5 mm with 2 mm. Rotation also changes marker orientation and can change
+toolpath order. A position effect alone would not identify the heater as its cause.
+
+### Building the original projects
+
 Both were written and slice-checked with the Bambu Studio CLI (`python build.py`). `flat_plate_120x120x<t>.stl`
 are the reference shapes, without the digits and markers.
 

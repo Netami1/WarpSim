@@ -20,7 +20,9 @@ const CALIB = process.env.CALIB ? JSON.parse(process.env.CALIB) : {};
 const MAT: Record<string, any> = process.env.MAT ? JSON.parse(process.env.MAT) : {};
 const PROC = process.env.PROC ? JSON.parse(process.env.PROC) : {};
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null;
+const spectrum = process.env.MAXWELL ? JSON.parse(process.env.MAXWELL) : undefined;
 const opts: RunOptions = {
+  spectrum,
   swap: Object.fromEntries((process.env.SWAP || '').split(',').filter(Boolean).map((p) => p.split(':'))),
   tower: process.env.TOWER ? Number(process.env.TOWER) : 0,
   drawer: process.env.DRAWER,
@@ -32,8 +34,9 @@ const opts: RunOptions = {
   for (const id of runIds(opts)) if (!ONLY || ONLY.includes(id)) rows.push(...evalRun(id, { calib: CALIB, mat: MAT, proc: PROC }, RES, opts));
   const sel = (f: (r: Row) => boolean) => rms(rows.filter(f));
   const out = { calib: CALIB, mat: MAT, rmsAll: sel(() => true), rmsASA: sel((r) => r.mat === 'ASA'), rmsPP: sel((r) => r.mat === 'PLA' || r.mat === 'PETG'), rmsABS: sel((r) => r.mat === 'ABS'), rows };
-  if (process.env.JSON) console.log(JSON.stringify(out));
+  if (process.env.JSON) console.log(JSON.stringify({ ...out, spectrum }));
   else {
+    if (spectrum) console.log('Experimental Maxwell spectrum', JSON.stringify(spectrum));
     const f = (v: number) => (v >= 0 ? '+' : '') + v.toFixed(2);
     console.log(`res ${RES}  calib ${JSON.stringify(CALIB)}  mat ${JSON.stringify(MAT)}`);
     console.log('| Run | Piece | Model | Scan | Model - scan | Chamber |\n|---|---|---|---|---|---|');

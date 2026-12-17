@@ -12,6 +12,7 @@ const run = (id) => new Promise((res, rej) => {
   p.on('close', (code) => { const line = out.trim().split('\n').pop(); code ? rej(new Error(`${id}: ${err || out}`)) : res(JSON.parse(line)); });
 });
 const rows = await Promise.all(ids.map(run));
+if (process.env.MAXWELL) console.log('Experimental Maxwell spectrum', process.env.MAXWELL);
 // the app's verdict (src/sim/lift.ts): holds / eases = down; marginal = close (a warning); the rest = lift.
 // A lift is caught when the call is close or lift; a piece that stayed down is right only when called down,
 // and a close call on it is a false alarm (the side WarpSim leans to on purpose).
