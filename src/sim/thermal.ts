@@ -326,6 +326,13 @@ export function runThermal(
         const v = slabOrder[ptr];
         const td = t0 + frac[v] * lt;
         if (td > time) break;
+        // A slab can extend past the part. Keep the layer clock and raster
+        // fractions, but never inject heat or count a pass with no plastic.
+        // Allow for Float32 roundoff at an exact layer boundary.
+        if (lf[per * v + curSub] <= 1e-6) {
+          ptr++;
+          continue;
+        }
         const L = curSlab * subPerSlab + curSub;
         const Tdep = L === 0 ? s.temps.nozzleFirst : s.temps.nozzle;
         if (dep[v] === 0) {
@@ -343,6 +350,9 @@ export function runThermal(
         if (curSlab % snapStride === 0 || curSlab === nz - 1) {
           const snap = new Float32Array(n).fill(NaN), rel = new Float32Array(n);
           for (const v of active) { snap[v] = T[v]; rel[v] = eps[v]; }
+          // A wholly unfilled cell has no thermal load. Give the mechanical
+          // projection a finite reference temperature even for zero infill.
+          for (let v = 0; v < n; v++) if (!dep[v] && vk[v] <= curSlab && fill[v] <= 1e-6) snap[v] = tAir[vk[v]];
           snapshots.push({ t: slabStart[curSlab + 1], slab: curSlab, temp: snap, relaxed: rel });
         }
         curSub = 0; curSlab++;
@@ -388,7 +398,10 @@ export function runThermal(
 
   const tempEnd = new Float32Array(n);
   const relaxedStrain = new Float32Array(n);
-  for (let v = 0; v < n; v++) { tempEnd[v] = T[v]; relaxedStrain[v] = eps[v]; }
+  for (let v = 0; v < n; v++) {
+    if (!dep[v] && fill[v] <= 1e-6) T[v] = tAir[vk[v]];
+    tempEnd[v] = T[v]; relaxedStrain[v] = eps[v];
+  }
 
   // --- cool-down on the plate before the part is taken off: the fans stop, the bed heater goes off
   // and the plate and the air cool towards the room, so the gradient the fans and the bed held
