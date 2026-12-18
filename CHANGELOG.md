@@ -4,6 +4,13 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.0.2](https://github.com/Netami1/WarpSim/compare/v1.0.1...v1.0.2) (2026-12-18)
+
+
+### Fixes
+
+* **fdm:** refresh changed meshes and correct layer timing and creep ([#6](https://github.com/Netami1/WarpSim/issues/6)) ([d39d2bc](https://github.com/Netami1/WarpSim/commit/d39d2bceaef98c89e2ef471654283e09e4bc67f6))
+
 ## [1.0.1](https://github.com/Netami1/WarpSim/compare/v1.0.0...v1.0.1) (2026-12-17)
 
 
