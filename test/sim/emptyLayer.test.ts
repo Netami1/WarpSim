@@ -14,8 +14,23 @@ it('only mixes nozzle heat for the physical layers present in a voxel', () => {
   for (const count of [1, 2, 3]) {
     const vm = voxelize(plate(2, 2, count * 0.2), 2, 0.6);
     const th = runThermal(vm, computeFill(vm, s.process), s);
-    expect(th.layers).toHaveLength(3);
+    expect(th.layers).toHaveLength(count);
     expect(th.tempEnd[0]).toBeCloseTo((200 + (count - 1) * 260) / count, 4);
+  }
+});
+
+it('charges no time for trailing slots, with or without minimum layer time', () => {
+  const s = petg();
+  Object.assign(s.calib, { removeBedC: 0, removeMin: 0.1 });
+  for (const slowDownEnabled of [true, false]) {
+    Object.assign(s.cooling, { slowDownEnabled, slowDownLayerTime: 12 });
+    const results = [0.2, 0.6].map(dz => {
+      const vm = voxelize(plate(12, 12, 3.2), 2, dz);
+      return runThermal(vm, computeFill(vm, s.process), s);
+    });
+    expect(results[1].layers).toHaveLength(16);
+    expect(results[1].printTime).toBeCloseTo(results[0].printTime, 4);
+    expect(results[1].snapshots.at(-1)!.t).toBe(results[1].printTime);
   }
 });
 

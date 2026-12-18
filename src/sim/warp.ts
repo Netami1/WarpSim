@@ -6,6 +6,11 @@ import { chooseResolution, computeFill, voxelize, type VoxelModel } from './voxe
 
 /** stage name and the fraction of the whole run done (one figure from 0 to 1, never per stage) */
 export type Progress = (stage: string, fraction: number) => void;
+
+/** Only time after the first deposit contributes to a voxel's creep dose. */
+export function printedSeconds(start: number, end: number, deposit: number) {
+  return Math.max(0, end - Math.max(start, deposit));
+}
 // share of a typical run each stage takes, for one overall progress figure
 const SPAN = { voxelise: [0, 0.06], thermal: [0.06, 0.55], onBed: [0.55, 0.88], free: [0.88, 1] } as const;
 const at = (span: readonly [number, number], f: number) => span[0] + (span[1] - span[0]) * Math.min(1, Math.max(0, f));
@@ -117,14 +122,15 @@ export class WarpSession {
       dose.fill(0);
       let tLast = tCreep;
       const add = (t: number, temp: Float32Array) => {
-        const dt = Math.min(t, tEnd) - tLast;
-        if (dt <= 0) return;
+        const end = Math.min(t, tEnd);
+        if (end <= tLast) return;
         for (let v = 0; v < n0; v++) {
           const T = temp[v];
           if (!(T === T) || vk[v] > bornTo) continue;
+          const dt = printedSeconds(tLast, end, th.depositTime[v]);
           dose[v] += dt / (T >= Ts ? 0.2 * tauC0 : tauC0 * Math.pow(10, (Ts - T) / decK));
         }
-        tLast = Math.min(t, tEnd);
+        tLast = end;
       };
       while (snapAt < th.snapshots.length && th.snapshots[snapAt].t <= tEnd) { add(th.snapshots[snapAt].t, th.snapshots[snapAt].temp); snapAt++; }
       if (tLast < tEnd) add(tEnd, snapAt < th.snapshots.length ? th.snapshots[snapAt].temp : th.tempEnd);

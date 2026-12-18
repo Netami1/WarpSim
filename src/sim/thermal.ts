@@ -154,6 +154,8 @@ export function runThermal(
   // of each half of a voxel is that of its layers in series, not of their mean fill, or a coarse grid that
   // blends a plate's solid skins into its infill would let heat through the infill several times as easily.
   const { per, f: lf } = layerFill(vm, proc);
+  // Float32 coverage can leave a trace of plastic at an exact layer boundary.
+  const minFill = 1e-6;
   const halfR = (v: number, upper: boolean) => {
     let r = 0;
     for (let m = 0; m < per; m++) {
@@ -208,18 +210,26 @@ export function runThermal(
     for (let sub = 0; sub < subPerSlab; sub++) {
       const L = k * subPerSlab + sub;
       // this layer's own plastic (a slab can hold shell layers and infill ones, and a slow-down applies layer by layer)
-      let vol = 0;
-      for (const v of slabs[k]) vol += lf[per * v + sub] * dx * dx * lh;
+      subStart[L] = t;
+      let vol = 0, count = 0;
+      for (const v of slabs[k]) {
+        const fraction = lf[per * v + sub];
+        if (fraction <= minFill) continue;
+        vol += fraction * dx * dx * lh;
+        count++;
+      }
+      // Keep internal slab indexing, but charge no overhead or minimum time for padding.
+      if (!count) continue;
       const path = vol / (proc.lineWidth * lh);
       const flowT = vol / Math.max(1, 0.9 * proc.maxVolSpeed);
       const speedT = path / (L === 0 ? proc.firstLayerSpeed : proc.printSpeed);
       let lt = Math.max(speedT, flowT) + 1.5; // + layer change / travel overhead
       if (s.cooling.slowDownEnabled && lt < s.cooling.slowDownLayerTime) lt = s.cooling.slowDownLayerTime;
-      subStart[L] = t; subTime[L] = lt;
+      subTime[L] = lt;
       const fan = layerFan(s, L, lt);
       const aux = hasAux && L >= s.cooling.closeFanFirstLayers ? s.cooling.auxFan : 0;
       slabFan[L] = fan; slabAux[L] = aux;
-      layers.push({ z: (L + 1) * lh, layerTime: lt, fan, aux, area: slabs[k].length * dx * dx });
+      layers.push({ z: (L + 1) * lh, layerTime: lt, fan, aux, area: count * dx * dx });
       t += lt;
     }
   }
@@ -257,8 +267,8 @@ export function runThermal(
   const implicit = new Uint8Array(n);
   for (let v = 0; v < n; v++) implicit[v] = dt * gMax[v] > 0.9 * C[v] ? 1 : 0;
   /** voxel v's temperature after a step, from its own, the net heat flow q into it and the sum gs of its conductances */
-  const step = (v: number, Tv: number, q: number, gs: number) =>
-    implicit[v] ? (C[v] * Tv + dt * (q + gs * Tv)) / (C[v] + dt * gs) : Tv + (dt * q) / C[v];
+  const step = (v: number, Tv: number, q: number, gs: number, seconds = dt) =>
+    implicit[v] ? (C[v] * Tv + seconds * (q + gs * Tv)) / (C[v] + seconds * gs) : Tv + (seconds * q) / C[v];
 
   // --- per-slab air temperature (hot bed warms the air near it; on an open frame drafts sweep most of that away)
   const tAir = new Float64Array(nz);
@@ -287,7 +297,8 @@ export function runThermal(
   const relaxTab = new Float64Array(Math.ceil((Ts - relaxCutoff) / RELAX_DT) + 2);
   for (let i = 0; i < relaxTab.length; i++) relaxTab[i] = 1 - Math.exp(-dt / (tau0 * Math.pow(10, (Ts - (relaxCutoff + i * RELAX_DT)) / decK)));
   const relaxHot = 1 - Math.exp(-dt / (tau0 * 0.2));
-  const relaxStep = (Tv: number) => {
+  const relaxStep = (Tv: number, seconds = dt) => {
+    if (seconds !== dt) return 1 - Math.exp(-seconds / (tau0 * (Tv >= Ts ? 0.2 : Math.pow(10, (Ts - Tv) / decK))));
     if (Tv >= Ts) return relaxHot;
     const x = (Tv - relaxCutoff) / RELAX_DT, i = x | 0;
     return relaxTab[i] + (x - i) * (relaxTab[i + 1] - relaxTab[i]);
@@ -317,7 +328,7 @@ export function runThermal(
   const end = printTime;
   let nextProgress = 0;
 
-  while (curSlab < nz || time < end) {
+  while (curSlab < nz) {
     // deposit everything due by `time`
     while (curSlab < nz) {
       const L0 = curSlab * subPerSlab + curSub;
@@ -326,10 +337,7 @@ export function runThermal(
         const v = slabOrder[ptr];
         const td = t0 + frac[v] * lt;
         if (td > time) break;
-        // A slab can extend past the part. Keep the layer clock and raster
-        // fractions, but never inject heat or count a pass with no plastic.
-        // Allow for Float32 roundoff at an exact layer boundary.
-        if (lf[per * v + curSub] <= 1e-6) {
+        if (lf[per * v + curSub] <= minFill) {
           ptr++;
           continue;
         }
@@ -343,7 +351,9 @@ export function runThermal(
         dep[v]++;
         ptr++;
       }
-      if (ptr < slabOrder.length) break;
+      // The last raster deposit can precede the boundary by nearly a full layer.
+      // Keep the current fan and let the layer cool before taking its snapshot.
+      if (time < t0 + lt) break;
       // sublayer finished
       ptr = 0; curSub++;
       if (curSub >= subPerSlab) {
@@ -359,10 +369,12 @@ export function runThermal(
         if (curSlab < nz) slabOrder = Array.from(slabs[curSlab]).sort((a, b) => frac[a] - frac[b]);
       }
     }
-    if (time >= end) break;
+    if (curSlab === nz) break;
 
     // conditions for this step
-    const Lnow = Math.min(nz * subPerSlab - 1, curSlab * subPerSlab + curSub);
+    const Lnow = curSlab * subPerSlab + curSub;
+    const boundary = subStart[Lnow] + subTime[Lnow];
+    const seconds = Math.min(dt, boundary - time);
     const fanH = hFan * (slabFan[Lnow] / 100);
     const auxH = hAuxM * (slabAux[Lnow] / 100);
     const topSlab = Math.min(curSlab, nz - 1);
@@ -382,7 +394,7 @@ export function runThermal(
         else { g = (hNat + hExh + fanH * wFan[d] * dk + auxH * wAux[d]) * faceArea[6 * v + d]; Tf = tAir[k]; }
         q += g * (Tf - Tv); gs += g;
       }
-      Tn[v] = step(v, Tv, q, gs);
+      Tn[v] = step(v, Tv, q, gs, seconds);
     }
     for (let a = 0; a < active.length; a++) {
       const v = active[a];
@@ -390,9 +402,9 @@ export function runThermal(
       T[v] = Tv;
       if (Tv < relaxCutoff) continue;
       const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
-      eps[v] += (target - eps[v]) * relaxStep(Tv);
+      eps[v] += (target - eps[v]) * relaxStep(Tv, seconds);
     }
-    time += dt;
+    time = seconds < dt ? boundary : time + dt;
     if (onProgress && time / end >= nextProgress) { onProgress(Math.min(1, time / end)); nextProgress += 0.02; }
   }
 

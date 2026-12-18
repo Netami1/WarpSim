@@ -6,18 +6,21 @@ import type { MeshData, WorkerRequest, WorkerResponse } from './types';
 import { WarpSession } from './warp';
 
 let session: WarpSession | null = null;
-let sessionMesh: MeshData | null = null;
 
 const post = (m: WorkerResponse, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer);
 
+function equalArray(a?: Float32Array | Uint32Array, b?: Float32Array | Uint32Array) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 function sessionFor(mesh: MeshData) {
-  if (!session || sessionMesh !== mesh) {
-    // meshes arrive as structured clones, so compare contents cheaply
-    if (!session || !sessionMesh || sessionMesh.positions.length !== mesh.positions.length || sessionMesh.positions[0] !== mesh.positions[0] || sessionMesh.positions[mesh.positions.length - 1] !== mesh.positions[mesh.positions.length - 1]) {
-      session = new WarpSession(mesh);
-    }
-    sessionMesh = mesh;
-  }
+  // Worker requests are structured clones. Topology and part boundaries matter too.
+  const prev = session?.mesh;
+  if (!session || !prev || !equalArray(prev.positions, mesh.positions) ||
+      !equalArray(prev.indices, mesh.indices) || !equalArray(prev.parts, mesh.parts)) session = new WarpSession(mesh);
   return session;
 }
 
