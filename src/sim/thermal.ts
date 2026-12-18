@@ -154,6 +154,8 @@ export function runThermal(
   // of each half of a voxel is that of its layers in series, not of their mean fill, or a coarse grid that
   // blends a plate's solid skins into its infill would let heat through the infill several times as easily.
   const { per, f: lf } = layerFill(vm, proc);
+  // Float32 coverage can leave a trace of plastic at an exact layer boundary.
+  const minFill = 1e-6;
   const halfR = (v: number, upper: boolean) => {
     let r = 0;
     for (let m = 0; m < per; m++) {
@@ -208,18 +210,26 @@ export function runThermal(
     for (let sub = 0; sub < subPerSlab; sub++) {
       const L = k * subPerSlab + sub;
       // this layer's own plastic (a slab can hold shell layers and infill ones, and a slow-down applies layer by layer)
-      let vol = 0;
-      for (const v of slabs[k]) vol += lf[per * v + sub] * dx * dx * lh;
+      subStart[L] = t;
+      let vol = 0, count = 0;
+      for (const v of slabs[k]) {
+        const fraction = lf[per * v + sub];
+        if (fraction <= minFill) continue;
+        vol += fraction * dx * dx * lh;
+        count++;
+      }
+      // Keep internal slab indexing, but charge no overhead or minimum time for padding.
+      if (!count) continue;
       const path = vol / (proc.lineWidth * lh);
       const flowT = vol / Math.max(1, 0.9 * proc.maxVolSpeed);
       const speedT = path / (L === 0 ? proc.firstLayerSpeed : proc.printSpeed);
       let lt = Math.max(speedT, flowT) + 1.5; // + layer change / travel overhead
       if (s.cooling.slowDownEnabled && lt < s.cooling.slowDownLayerTime) lt = s.cooling.slowDownLayerTime;
-      subStart[L] = t; subTime[L] = lt;
+      subTime[L] = lt;
       const fan = layerFan(s, L, lt);
       const aux = hasAux && L >= s.cooling.closeFanFirstLayers ? s.cooling.auxFan : 0;
       slabFan[L] = fan; slabAux[L] = aux;
-      layers.push({ z: (L + 1) * lh, layerTime: lt, fan, aux, area: slabs[k].length * dx * dx });
+      layers.push({ z: (L + 1) * lh, layerTime: lt, fan, aux, area: count * dx * dx });
       t += lt;
     }
   }
@@ -327,10 +337,7 @@ export function runThermal(
         const v = slabOrder[ptr];
         const td = t0 + frac[v] * lt;
         if (td > time) break;
-        // A slab can extend past the part. Keep the layer clock and raster
-        // fractions, but never inject heat or count a pass with no plastic.
-        // Allow for Float32 roundoff at an exact layer boundary.
-        if (lf[per * v + curSub] <= 1e-6) {
+        if (lf[per * v + curSub] <= minFill) {
           ptr++;
           continue;
         }
