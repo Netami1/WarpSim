@@ -257,8 +257,8 @@ export function runThermal(
   const implicit = new Uint8Array(n);
   for (let v = 0; v < n; v++) implicit[v] = dt * gMax[v] > 0.9 * C[v] ? 1 : 0;
   /** voxel v's temperature after a step, from its own, the net heat flow q into it and the sum gs of its conductances */
-  const step = (v: number, Tv: number, q: number, gs: number) =>
-    implicit[v] ? (C[v] * Tv + dt * (q + gs * Tv)) / (C[v] + dt * gs) : Tv + (dt * q) / C[v];
+  const step = (v: number, Tv: number, q: number, gs: number, seconds = dt) =>
+    implicit[v] ? (C[v] * Tv + seconds * (q + gs * Tv)) / (C[v] + seconds * gs) : Tv + (seconds * q) / C[v];
 
   // --- per-slab air temperature (hot bed warms the air near it; on an open frame drafts sweep most of that away)
   const tAir = new Float64Array(nz);
@@ -287,7 +287,8 @@ export function runThermal(
   const relaxTab = new Float64Array(Math.ceil((Ts - relaxCutoff) / RELAX_DT) + 2);
   for (let i = 0; i < relaxTab.length; i++) relaxTab[i] = 1 - Math.exp(-dt / (tau0 * Math.pow(10, (Ts - (relaxCutoff + i * RELAX_DT)) / decK)));
   const relaxHot = 1 - Math.exp(-dt / (tau0 * 0.2));
-  const relaxStep = (Tv: number) => {
+  const relaxStep = (Tv: number, seconds = dt) => {
+    if (seconds !== dt) return 1 - Math.exp(-seconds / (tau0 * (Tv >= Ts ? 0.2 : Math.pow(10, (Ts - Tv) / decK))));
     if (Tv >= Ts) return relaxHot;
     const x = (Tv - relaxCutoff) / RELAX_DT, i = x | 0;
     return relaxTab[i] + (x - i) * (relaxTab[i + 1] - relaxTab[i]);
@@ -317,7 +318,7 @@ export function runThermal(
   const end = printTime;
   let nextProgress = 0;
 
-  while (curSlab < nz || time < end) {
+  while (curSlab < nz) {
     // deposit everything due by `time`
     while (curSlab < nz) {
       const L0 = curSlab * subPerSlab + curSub;
@@ -343,7 +344,9 @@ export function runThermal(
         dep[v]++;
         ptr++;
       }
-      if (ptr < slabOrder.length) break;
+      // The last raster deposit can precede the boundary by nearly a full layer.
+      // Keep the current fan and let the layer cool before taking its snapshot.
+      if (time < t0 + lt) break;
       // sublayer finished
       ptr = 0; curSub++;
       if (curSub >= subPerSlab) {
@@ -359,10 +362,12 @@ export function runThermal(
         if (curSlab < nz) slabOrder = Array.from(slabs[curSlab]).sort((a, b) => frac[a] - frac[b]);
       }
     }
-    if (time >= end) break;
+    if (curSlab === nz) break;
 
     // conditions for this step
-    const Lnow = Math.min(nz * subPerSlab - 1, curSlab * subPerSlab + curSub);
+    const Lnow = curSlab * subPerSlab + curSub;
+    const boundary = subStart[Lnow] + subTime[Lnow];
+    const seconds = Math.min(dt, boundary - time);
     const fanH = hFan * (slabFan[Lnow] / 100);
     const auxH = hAuxM * (slabAux[Lnow] / 100);
     const topSlab = Math.min(curSlab, nz - 1);
@@ -382,7 +387,7 @@ export function runThermal(
         else { g = (hNat + hExh + fanH * wFan[d] * dk + auxH * wAux[d]) * faceArea[6 * v + d]; Tf = tAir[k]; }
         q += g * (Tf - Tv); gs += g;
       }
-      Tn[v] = step(v, Tv, q, gs);
+      Tn[v] = step(v, Tv, q, gs, seconds);
     }
     for (let a = 0; a < active.length; a++) {
       const v = active[a];
@@ -390,9 +395,9 @@ export function runThermal(
       T[v] = Tv;
       if (Tv < relaxCutoff) continue;
       const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
-      eps[v] += (target - eps[v]) * relaxStep(Tv);
+      eps[v] += (target - eps[v]) * relaxStep(Tv, seconds);
     }
-    time += dt;
+    time = seconds < dt ? boundary : time + dt;
     if (onProgress && time / end >= nextProgress) { onProgress(Math.min(1, time / end)); nextProgress += 0.02; }
   }
 
