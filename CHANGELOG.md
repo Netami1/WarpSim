@@ -4,6 +4,13 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.1.0](https://github.com/Netami1/WarpSim/compare/v1.0.3...v1.1.0) (2026-12-19)
+
+
+### Features
+
+* **fdm:** detect nozzle knock-over risk and respect 3MF object settings ([#11](https://github.com/Netami1/WarpSim/issues/11)) ([e0b5b37](https://github.com/Netami1/WarpSim/commit/e0b5b37634225aaf8b54fa66c5516a3c9ac62ff3))
+
 ## [1.0.3](https://github.com/Netami1/WarpSim/compare/v1.0.2...v1.0.3) (2026-12-19)
 
 
