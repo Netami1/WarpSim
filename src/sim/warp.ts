@@ -1,4 +1,4 @@
-import { assemble, BRIM_JOINT_MPA, bondTension, bottomFaceStrain, buildFEModel, elemPlaneStrain, peelUse, solveFree, solveOnBed, type FEModel } from './mechanics';
+import { assemble, BRIM_JOINT_MPA, bondPatches, bondTension, bottomFaceStrain, buildFEModel, elemPlaneStrain, peelUse, solveFree, solveOnBed, type FEModel } from './mechanics';
 import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
 import { exterior, partBrims, type PartBrim } from './autobrim';
 import type { MeshData, Metrics, PieceMetrics, QuickBed, SimResult, SimSettings } from './types';
@@ -353,7 +353,9 @@ export class WarpSession {
     progress?.('Warp on the bed', at(SPAN.onBed, 0.5));
     const on = assemble(fe, dx, dz, mat.poisson, Eon, eigOn, birthEnd);
     lap('assemble');
-    const rounds = full ? 8 : 1;
+    // Allow narrow peel fronts to settle before estimating the remaining grip.
+    // solveOnBed exits early as soon as contacts stop changing.
+    const rounds = full ? 24 : 1;
     const bed = solveOnBed(fe, on.A, on.load, capacity, kBond, rounds, (f) => progress?.('Warp on the bed', at(SPAN.onBed, 0.55 + 0.45 * f)), undefined, 1e-5);
     lap('solveOnBed');
 
@@ -385,7 +387,7 @@ export class WarpSession {
     for (let v = 0; v < n; v++) if (th.depositTime[v] > doneAt[vm.comp[v]]) doneAt[vm.comp[v]] = th.depositTime[v];
     const uzBottom = new Float64Array(nb);
     for (let b = 0; b < nb; b++) uzBottom[b] = bed.u[3 * fe.bottom[b] + 2];
-    const metrics = bedMetrics(fe, vm.grid.origin, capacity, s.calib.nozzleForce, { uz: uzBottom, state: bed.state, use: bed.use, useBonded: bed.useBonded, runaway: bed.runaway }, doneAt, {
+    const metrics = bedMetrics(fe, vm.grid.origin, capacity, s.calib.nozzleForce, { uz: uzBottom, state: bed.state, use: bed.use, useBonded: bed.useBonded, runaway: bed.runaway, full }, doneAt, {
       flatnessAfter: flat.pv, rockAfter: flat.edgeRise, maxDispAfter, printTime: th.printTime, chamberTemp: th.chamberTemp, coolTime: th.coolTime,
     });
     const detachedFraction = metrics.detachedFraction;
@@ -471,9 +473,8 @@ function bonds(vm: VoxelModel, fe: FEModel, s: SimSettings) {
 }
 
 /** The bed solve, node by node (FEModel.bottom order). */
-interface BedOutcome { uz: Float64Array; state: Uint8Array; use: Float64Array; useBonded: Float64Array; runaway: boolean }
+interface BedOutcome { uz: Float64Array; state: Uint8Array; use: Float64Array; useBonded: Float64Array; runaway: boolean; full?: boolean }
 
-/** A run's metrics from its bed solve, when each piece was done, and the figures from the rest of the run. */
 /**
  * Approximate the remaining contact by a rectangle with the same
  * total bond strength and weakest principal second moment. For a rectangle the RMS
@@ -481,7 +482,8 @@ interface BedOutcome { uz: Float64Array; state: Uint8Array; use: Float64Array; u
  * reaches the edge strength at moment = total strength * width / 6 (N mm).
  * Brim forces act at the joint, where they enter the part.
  */
-function resistingMoment(xy: Float64Array, capacity: Float64Array, nodes: number[]) {
+export function resistingMoment(fe: FEModel, capacity: Float64Array, nodes: number[], contact?: Pick<BedOutcome, 'state' | 'use'>) {
+  const xy = fe.bottomXY;
   let force = 0, sx = 0, sy = 0;
   for (const b of nodes) {
     force += capacity[b];
@@ -497,7 +499,29 @@ function resistingMoment(xy: Float64Array, capacity: Float64Array, nodes: number
     cross += capacity[b] * x * y;
   }
   const weak = (xx + yy - Math.hypot(xx - yy, 2 * cross)) / 2;
-  return Math.sqrt(force * Math.max(0, weak) / 3);
+  let limit = Math.sqrt(force * Math.max(0, weak) / 3);
+  const det = xx * yy - cross * cross;
+  if (!contact || det <= 0) return limit;
+
+  // A rigid base tilting under moment M adds linear bond traction. Inverting
+  // the centred second-moment matrix gives the traction per unit M in X/Y.
+  // Average over the same physical patches as peelUse, then choose the push
+  // direction that loads each patch most. A patch can only take the fraction
+  // of its strength not already used by thermal peel.
+  const hood = bondPatches(fe);
+  for (const b of nodes) {
+    let x = 0, y = 0, sum = 0;
+    for (let q = hood.ptr[b]; q < hood.ptr[b + 1]; q++) {
+      const i = hood.idx[q];
+      if (contact.state[i] !== 1) continue;
+      x += capacity[i] * (xy[2 * i] - sx / force);
+      y += capacity[i] * (xy[2 * i + 1] - sy / force);
+      sum += capacity[i];
+    }
+    const demand = Math.hypot(yy * x - cross * y, xx * y - cross * x);
+    if (demand > 0) limit = Math.min(limit, Math.max(0, 1 - contact.use[b]) * sum * det / demand);
+  }
+  return limit;
 }
 
 export const TOPPLE_CAUTION = 0.7;
@@ -544,7 +568,7 @@ function bedMetrics(fe: FEModel, origin: number[], capacity: Float64Array, nozzl
     if (!use.length || area <= 0) continue; // not standing on the bed
     const [ox, oy] = origin;
     const height = heights[c];
-    const toppleRisk = nozzleForce * height / Math.max(1e-6, resistingMoment(fe.bottomXY, capacity, nodes));
+    const toppleRisk = nozzleForce * height / Math.max(1e-6, resistingMoment(fe, capacity, nodes, bed.full ? bed : undefined));
     pieces.push({ at: [ox + sx / area, oy + sy / area], area, height, toppleRisk, peelRisk: topMean(use), maxLiftOnBed: lift, detachedFraction: det / area, doneTime: doneAt[c] });
   }
   pieces.sort((a, b) => b.area - a.area);

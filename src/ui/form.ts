@@ -20,22 +20,36 @@ document.body.appendChild(fieldTip);
 let tipLabel: HTMLElement | null = null, tipTimer = 0;
 export function hideFieldTip() { clearTimeout(tipTimer); tipLabel = null; fieldTip.hidden = true; }
 function showFieldTip(lab: HTMLElement) {
-  fieldTip.innerHTML = lab.dataset.tip ?? '';
+  if (lab.dataset.help) fieldTip.textContent = lab.dataset.help;
+  else fieldTip.innerHTML = lab.dataset.tip ?? '';
   fieldTip.hidden = false;
   const r = lab.getBoundingClientRect(), w = fieldTip.offsetWidth, h = fieldTip.offsetHeight;
   fieldTip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
-  fieldTip.style.top = `${r.bottom + 6 + h > innerHeight - 8 ? r.top - h - 6 : r.bottom + 6}px`;
+  fieldTip.style.top = `${Math.max(8, r.bottom + 6 + h > innerHeight - 8 ? r.top - h - 6 : r.bottom + 6)}px`;
 }
 /** Shows each setting's hint while the pointer rests on its label in `sb`. */
 export function initFieldTips(sb: HTMLElement) {
   sb.addEventListener('mouseover', (e) => {
-    const lab = (e.target as HTMLElement).closest<HTMLElement>('label.has-tip');
+    const lab = (e.target as HTMLElement).closest<HTMLElement>('.has-tip, [data-help]');
     if (lab === tipLabel) return;
     hideFieldTip();
     if (!lab) return;
     tipLabel = lab;
     tipTimer = window.setTimeout(() => showFieldTip(lab), 250);
   });
+  sb.addEventListener('focusin', e => {
+    const el = e.target as HTMLElement;
+    const lab = el.closest<HTMLElement>('[data-help]') ?? (el.matches(':focus-visible') ? el.closest('.field')?.querySelector<HTMLElement>('.has-tip') : null);
+    hideFieldTip();
+    if (lab) { tipLabel = lab; showFieldTip(lab); }
+  });
+  sb.addEventListener('focusout', hideFieldTip);
+  sb.addEventListener('click', e => {
+    const lab = (e.target as HTMLElement).closest<HTMLElement>('[data-help]');
+    if (lab) { hideFieldTip(); tipLabel = lab; showFieldTip(lab); }
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') hideFieldTip(); });
+  document.addEventListener('pointerdown', e => { if (!sb.contains(e.target as Node)) hideFieldTip(); });
   sb.addEventListener('mouseleave', hideFieldTip);
   sb.addEventListener('scroll', hideFieldTip);
 }
@@ -73,6 +87,10 @@ export function formSection(title: string, fields: Field[], open = true, extra =
     } else {
       const inp = document.createElement('input');
       inp.type = f.kind === 'check' ? 'checkbox' : f.kind === 'number' ? 'number' : 'text';
+      if (f.kind === 'number') {
+        inp.autocomplete = 'off';
+        inp.setAttribute('data-lpignore', 'true');
+      }
       if (f.kind === 'check') inp.checked = !!f.get();
       else inp.value = String(f.get());
       if (f.min !== undefined) inp.min = String(f.min);

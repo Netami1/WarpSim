@@ -232,13 +232,14 @@ export function solveOnBed(fe: FEModel, A: BlockOp, load: Float64Array, capacity
   return { u, state: out, use, useBonded, uBonded, iterations: iter + 1, runaway };
 }
 
-/**
- * Peel utilisation of each bonded bottom node (state 1): the bond tension around it over what the bonds
- * there can carry, both summed over the peel process zone (PEEL_LENGTH), so results don't depend on
- * voxel size. Nodes not bonded get 0.
- */
+/** Shared physical averaging area for thermal and nozzle loads. */
+export function bondPatches(fe: FEModel) {
+  return peelNeighbourhoods(fe, Math.max(PEEL_LENGTH, 1.01 * fe.spacing[0]));
+}
+
+/** Peel utilisation of each bonded patch, total tension divided by capacity. */
 export function peelUse(fe: FEModel, state: Uint8Array, tension: Float64Array, capacity: Float64Array, use: Float64Array) {
-  const hood = peelNeighbourhoods(fe, Math.max(PEEL_LENGTH, 1.01 * fe.spacing[0]));
+  const hood = bondPatches(fe);
   const nb = fe.bottom.length;
   for (let b = 0; b < nb; b++) {
     if (state[b] !== 1) { use[b] = 0; continue; }
@@ -312,6 +313,7 @@ function findNeighbourhoods(fe: FEModel, R: number) {
     const cx = Math.floor(xy[2 * b] / cell), cy = Math.floor(xy[2 * b + 1] / cell);
     for (let dy = -1; dy <= 1; dy++) for (let dxc = -1; dxc <= 1; dxc++) {
       for (const o of grid.get(`${cx + dxc},${cy + dy}`) ?? []) {
+        if (fe.nodeComp[fe.bottom[o]] !== fe.nodeComp[fe.bottom[b]]) continue;
         if ((xy[2 * o] - xy[2 * b]) ** 2 + (xy[2 * o + 1] - xy[2 * b + 1]) ** 2 <= R * R) idx.push(o);
       }
     }

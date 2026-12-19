@@ -12,6 +12,8 @@ export const PLATE_GAP = 0.2; // Bambu Studio LOGICAL_PART_PLATE_GAP
 /** A placed part: its mesh is centred on x/y = 0 and stands on z = 0; (x, y) is where that centre is. */
 export interface SceneObject {
   process?: ObjectProcess;
+  /** Original 3MF fields, kept separate from session edits. */
+  importedProcess?: Readonly<ObjectProcess>;
   id: number;
   name: string;
   mesh: MeshData;
@@ -74,7 +76,11 @@ export function toObject(m: MeshData, id: number, name: string, process?: Object
   for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { min[c] = Math.min(min[c], p[i + c]); max[c] = Math.max(max[c], p[i + c]); }
   const cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
   for (let i = 0; i < p.length; i += 3) { p[i] -= cx; p[i + 1] -= cy; p[i + 2] -= min[2]; }
-  return { id, name, process: process && { ...process }, mesh: { positions: p, indices: m.indices }, half: [(max[0] - min[0]) / 2, (max[1] - min[1]) / 2], height: max[2] - min[2], x: cx, y: cy, base: m, rot: IDENTITY.slice() };
+  return { id, name, process: process && { ...process }, importedProcess: process, mesh: { positions: p, indices: m.indices }, half: [(max[0] - min[0]) / 2, (max[1] - min[1]) / 2], height: max[2] - min[2], x: cx, y: cy, base: m, rot: IDENTITY.slice() };
+}
+
+export function resetObjectProcess(o: SceneObject, source: 'defaults' | 'file') {
+  o.process = source === 'file' && o.importedProcess ? { ...o.importedProcess } : undefined;
 }
 
 /** Resolve overrides in plateMesh order, leaving the project's defaults intact. */

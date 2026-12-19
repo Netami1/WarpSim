@@ -1,19 +1,35 @@
 import { expect, it } from 'vitest';
 import { block } from '../../src/io/samples';
 import { defaultParams, optimize, reusingEvaluate } from '../../src/sim/optimize';
-import { TOPPLE_CAUTION, WarpSession } from '../../src/sim/warp';
+import { resistingMoment, TOPPLE_CAUTION, WarpSession } from '../../src/sim/warp';
+import type { FEModel } from '../../src/sim/mechanics';
 import { pla } from './helpers';
 
 function settings() {
   const s = pla();
   s.resolution = 'fast';
-  // The intact footprint check is independent of intermediate creep solves.
+  // Skip intermediate creep solves to keep these geometry checks fast.
   s.calib.buildStep = 200;
   s.calib.creepSubsteps = 1;
   s.process.brimType = 'none';
   s.bed.glue = false;
   return s;
 }
+
+it('uses the remaining peel margin where a sideways push loads the base', () => {
+  // Four independent 1 N contacts at the corners of a 20 mm square.
+  const nodes = [0, 1, 2, 3];
+  const fe = { bottom: Int32Array.from(nodes), nodeComp: new Int32Array(4), spacing: [1, 1, 1],
+    bottomXY: Float64Array.of(0, 0, 20, 0, 0, 20, 20, 20) } as FEModel;
+  const capacity = new Float64Array(4).fill(1);
+  const state = new Uint8Array(4).fill(1), use = new Float64Array(4);
+  const free = resistingMoment(fe, capacity, nodes, { state, use });
+  expect(free).toBeCloseTo(40 / Math.sqrt(3));
+  // A diagonal push loads one corner by M * sqrt(2) / 40. Only 0.1 N remains.
+  use[0] = 0.9;
+  expect(resistingMoment(fe, capacity, nodes, { state, use })).toBeCloseTo(4 / Math.sqrt(2));
+  expect(resistingMoment(fe, capacity, nodes)).toBe(free);
+});
 
 it('distinguishes a tall post from a short post and a broader base', () => {
   const s = settings();

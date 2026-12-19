@@ -253,7 +253,6 @@ export function parse3MF(buf: Uint8Array, name: string): LoadedModel {
       const process = objectProcess(key => meta(o, key));
       if (process) overrides.set(id, process);
     }
-    if (overrides.size) notes.push('Imported object process settings. Select a part to see its values.');
     const pl = Array.from(md.getElementsByTagName('plate'));
     if (pl.length) plates = pl.length;
     pl.forEach((p, i) => {
@@ -280,13 +279,11 @@ export function parse3MF(buf: Uint8Array, name: string): LoadedModel {
     for (const k of idx) allIdx.push(k + base);
     parts.push({ name: names.get(oid) ?? `Part ${parts.length + 1}`, process: overrides.get(oid), mesh: { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, plate: plateOf.get(`${oid}#${inst}`) });
   }
-  if (plates > 1) notes.push(`${parts.length} parts on ${plates} plates. Only the selected plate is simulated: click a plate to select it.`);
-  else if (parts.length > 1) notes.push(`${parts.length} parts, simulated together as one print. Drag them to move them.`);
 
   let bambuConfig: Record<string, unknown> | undefined;
   const cfg = get('Metadata/project_settings.config');
   if (cfg) {
-    try { bambuConfig = JSON.parse(cfg); notes.push('Bambu Studio project settings found and applied.'); } catch { notes.push('Could not parse project_settings.config.'); }
+    try { bambuConfig = JSON.parse(cfg); } catch { notes.push('Could not parse project_settings.config.'); }
   }
   let layoutBed: LoadedModel['layoutBed'];
   const area = bambuConfig?.printable_area;
