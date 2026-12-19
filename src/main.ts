@@ -8,7 +8,7 @@ import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles
 import { buildLibrary, forget, permission, recall, remember, scanEntry, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
 import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type OrientResult } from './io/orient';
-import { buildFit, centreOnPlate, orientObject, placement, plateMarks, plateMesh, plateOrigin, plateSettings, relayout, scaledBase, scaleObject, SCALE_MAX, SCALE_MIN, toObject, type PlateLayout, type SceneObject } from './io/plates';
+import { buildFit, centreOnPlate, orientObject, placement, plateMarks, plateMesh, plateOrigin, plateSettings, relayout, resetObjectProcess, scaledBase, scaleObject, SCALE_MAX, SCALE_MIN, toObject, type PlateLayout, type SceneObject } from './io/plates';
 import { HOLDS_BELOW, liftKind, pieceKind, type LiftKind } from './sim/lift';
 import { TOPPLE_CAUTION } from './sim/warp';
 import { SAMPLES } from './io/samples';
@@ -1766,7 +1766,7 @@ function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
   rebuildSettings();
   imp.apply(st.settings);
   st.paramsOn = defaultOn(st.settings);
-  st.notes.push(`Imported from Bambu Studio: ${imp.summary.slice(0, 14).join(', ')}${imp.summary.length > 14 ? '…' : ''}`);
+  if (announce && !st.notes.includes('Bambu Studio settings applied.')) st.notes.push('Bambu Studio settings applied.');
   updateBed();
   if (announce) { renderSidebar(); markStale(); }
 }
@@ -1917,9 +1917,9 @@ function localPresetsHtml() {
       return `<option value="${x.id}" ${st.slicer === x.id ? 'selected' : ''}>${x.name}${found ? (found.found ? ' (found)' : ' (not installed)') : ''}</option>`;
     }),
   ].join('');
-  const select = `<div class="field choice"><label for="sel-slicer">Presets from</label><select id="sel-slicer">${options}</select></div>`;
+  const select = `<div class="field choice">${helpLabel('Presets from', 'Choose built-in profiles or load your own printer, filament and process presets from Bambu Studio or OrcaSlicer.', 'sel-slicer')}<select id="sel-slicer">${options}</select></div>`;
   if (!info) {
-    return `<div class="local-presets">${select}<div class="note">Pick Bambu Studio or OrcaSlicer to use the printers, filaments and processes you print with, including your own presets.</div></div>`;
+    return `<div class="local-presets">${select}</div>`;
   }
   const w = L?.lib.warnings.length ?? 0;
   const status = L
@@ -1935,10 +1935,14 @@ function localPresetsHtml() {
   // dragging the folder in asks nothing of the browser, so it comes first; the picker is the fallback
   const drop = auto ? '' : `<div class="preset-drop" id="preset-drop"><div>Drag your <b>${info.folder}</b> folder here${L ? ' to read it again' : ''}</div>`
     + `<span class="muted">Open <code>${esc(folderHint(info))}</code> in your file manager <button id="btn-copy-path" class="link">Copy path</button> and drag the folder itself onto this box. Only its preset files are read, in this page.</span></div>`;
-  const how = auto || L ? '' : `<div class="note">${st.server ? `${info.name} was not found in its usual place. ` : 'A web page cannot search your disk, so show it the folder once (what it reads is remembered in this browser). '}${st.server ? '' : 'Running WarpSim locally (<code>npm run dev</code>) finds it automatically.'}</div>`;
+  const how = auto || L ? '' : '<div class="note">Preset files are read locally and saved in this browser.</div>';
   const explain = auto || !st.pickExplain ? '' : `<div class="note pick-explain"><b>Your browser will ask “Upload … files to this site?”</b> That is its standard wording for letting a page read a folder, and it counts every file in it. Nothing is uploaded: WarpSim runs entirely in your browser and has no server to send files to. It reads only the printer, filament and process presets (.json) and keeps them in this browser. To skip the prompt, drag the folder onto the box above instead.`
     + `<div class="file-row" style="margin-top:6px"><button id="btn-pick-go">Open the folder picker</button><button id="btn-pick-cancel" class="link">Cancel</button></div></div>`;
-  return `<div class="local-presets">${select}${status}${drop}<div class="file-row">${buttons}</div>${explain}${how}${st.localMsg ? `<div class="note warn">${esc(st.localMsg)}</div>` : ''}<input id="dir-slicer" type="file" webkitdirectory hidden></div>`;
+  const manage = `${status}${drop}<div class="file-row">${buttons}</div>${explain}${how}`;
+  const summary = L ? `<details class="compact" id="preset-management" ${st.pickExplain ? 'open' : ''}>
+    <summary>Manage presets <span class="muted">${L.live ? 'Connected' : 'Saved copy'}${w ? ` · ⚠ ${w}` : ''}</span></summary>
+    <div class="compact-body">${manage}</div></details>` : manage;
+  return `<div class="local-presets">${select}${summary}${st.localMsg ? `<div class="note warn">${esc(st.localMsg)}</div>` : ''}<input id="dir-slicer" type="file" webkitdirectory hidden></div>`;
 }
 function wireLocalPresets() {
   const on = (id: string, fn: () => void) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
@@ -2041,7 +2045,7 @@ function autoBrimNote() {
   if (!parts.length) return rule;
   const fmt = (w: number) => (w > 0 ? `${w.toFixed(1)} mm` : 'none');
   if (parts.length === 1) return `${parts[0].width > 0 ? `${fmt(parts[0].width)} for this part.` : 'No brim for this part.'} ${rule}`;
-  const shown = parts.slice(0, 6).map((x) => `${x.name}: ${fmt(x.width)}`).join(' · ');
+  const shown = parts.slice(0, 6).map((x) => `${esc(x.name)}: ${fmt(x.width)}`).join(' · ');
   return `${shown}${parts.length > 6 ? ' · …' : ''}. ${rule}`;
 }
 
@@ -2058,9 +2062,24 @@ function bedLimitNote() {
   return '';
 }
 
+function helpLabel(text: string, help: string, control?: string) {
+  const label = control ? `<label for="${control}">${esc(text)}</label>` : `<span class="truncate">${esc(text)}</span>`;
+  return `<span class="help-label" data-help="${esc(help)}">${label}<button type="button" aria-label="Help for ${esc(text)}" aria-description="${esc(help)}">?</button></span>`;
+}
+
 function renderSidebar() {
   const s = st.settings;
   const sb = $('sidebar');
+  const previous = new Map(Array.from(sb.querySelectorAll<HTMLDetailsElement>('details.section, details.compact'),
+    d => [d.id || d.firstElementChild!.textContent, d.open]));
+  const restoreSections = () => {
+    for (const d of Array.from(sb.querySelectorAll<HTMLDetailsElement>('details.section, details.compact'))) {
+      const open = previous.get(d.id || d.firstElementChild!.textContent);
+      if (open !== undefined && !(d.id === 'orientation' && (rotateOn || st.faceMode || plateOn)) &&
+          !(d.id === 'preset-management' && st.pickExplain)) d.open = open;
+    }
+    sb.scrollTop = scroll;
+  };
   const scroll = sb.scrollTop;
   hideFieldTip();
   sb.innerHTML = '';
@@ -2072,14 +2091,14 @@ function renderSidebar() {
     <div class="file-row">
       <button id="btn-open">${st.mode === 'resin' ? 'Open model or slice…' : 'Open model…'}</button>
       <button id="btn-export" ${st.objects.length ? '' : 'disabled'} title="Save the plate as it is now: turned, raised, with Auto-fix's supports and holes. Each change can be left out.">Export…</button>
-      <button id="btn-import"${st.mode === 'resin' ? ' hidden' : ''}>Import Bambu settings…</button>
+      <button id="btn-import"${st.mode === 'resin' ? ' hidden' : ''} title="Import Bambu Studio settings from JSON or 3MF">Import settings…</button>
       <input id="file-model" type="file" accept="${st.mode === 'resin' ? '.stl,.3mf,.obj,.ply,.goo,.sl1,.sl1s' : '.stl,.3mf,.obj,.ply'}" hidden>
       <input id="file-cfg" type="file" accept=".json,.3mf,.config" hidden>
     </div>
-    ${st.modelName ? `<div class="note"><b>${st.modelName}</b>${modelSize()}</div>` : `<div class="note">${st.mode === 'resin' ? 'STL, 3MF, OBJ or PLY in millimetres, with the supports in it; or a sliced file (.goo, .sl1, .sl1s), checked layer by layer as it will print.' : 'STL, 3MF (Bambu projects bring their settings), OBJ or PLY, in millimetres.'}</div>`}
+    ${st.modelName ? helpLabel(st.modelName, st.modelName + modelSize()) : '<div class="note">Drop a model here or choose a sample.</div>'}
     ${plateNotes()}
-    ${st.notes.map((n) => `<div class="note">${n}</div>`).join('')}
-    ${orientHtml()}
+    ${st.notes.map((n) => `<div class="note${n.startsWith('⚠') ? ' warn' : ''}">${n}</div>`).join('')}
+    ${st.mode === 'fdm' && selectedPart() ? `<details class="compact" id="orientation" ${rotateOn || st.faceMode || plateOn ? 'open' : ''}><summary>Orient &amp; scale <span class="truncate muted">${esc(selectedPart()!.name)}</span></summary>${orientHtml()}</details>` : orientHtml()}
     ${expOpen && st.objects.length ? exportHtml() : ''}`);
   sb.appendChild(model);
   wireOrient(model);
@@ -2098,7 +2117,7 @@ function renderSidebar() {
   };
   if (st.mode === 'resin') {
     for (const el of resinSections(st.resin, (rebuild) => { markStale(); if (rebuild) { updateBed(); renderSidebar(); } })) sb.appendChild(el);
-    sb.scrollTop = scroll;
+    restoreSections();
     return;
   }
 
@@ -2173,23 +2192,70 @@ function renderSidebar() {
   ]));
 
   // Process
-  const part = selectedPart();
-  const local = part?.process;
-  const proc = local ? { ...s.process, ...local } : s.process;
-  const edit = local ?? s.process;
-  sb.appendChild(section('Part & process', [
+  const onPlate = st.objects.filter(o => placement(o, layout()).plate === st.plateSel);
+  const objectMode = /\.3mf$/i.test(st.modelName) || st.objects.some(o => o.importedProcess || o.process);
+  const part = onPlate.find(o => o.id === st.selId) ?? onPlate[0];
+  const processFields = (o?: SceneObject): Field[] => {
+    const proc = { ...s.process, ...o?.process };
+    const edit = () => o ? (o.process ??= {}) : s.process;
+    return [
+      {
+        label: 'Brim', kind: 'select', rebuild: true,
+        options: [{ value: 'auto', label: 'Auto' }, { value: 'outer', label: 'Outer brim' }, { value: 'inner', label: 'Inner brim' }, { value: 'both', label: 'Outer + inner' }, { value: 'none', label: 'None' }],
+        get: () => proc.brimType, set: (v: string) => { edit().brimType = v as BrimType; },
+        hint: proc.brimType === 'auto' ? autoBrimNote() : 'Choose None to simulate without a brim. Auto lets the slicer decide based on the shape.',
+      },
+      { label: 'Brim width (mm)', kind: 'number', min: 1, max: 30, step: 1, get: () => proc.brimWidth, set: (v) => { edit().brimWidth = v; }, show: proc.brimType !== 'none' && proc.brimType !== 'auto' },
+      { label: 'Sparse infill (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => Math.round(proc.infill * 100), set: (v) => { edit().infill = v / 100; } },
+      { label: 'Wall loops', kind: 'number', min: 1, max: 10, step: 1, get: () => proc.wallLoops, set: (v) => { edit().wallLoops = Math.round(v); } },
+      { label: 'Top / bottom shell layers', kind: 'text', get: () => `${proc.topLayers} / ${proc.bottomLayers}`, set: (v: string) => { const [a, b] = v.split('/').map((x) => parseInt(x, 10)); if (a >= 0) edit().topLayers = a; if (b >= 0) edit().bottomLayers = b; } },
+    ];
+  };
+  if (objectMode && part) {
+    const fromFile = part.importedProcess;
+    const original = JSON.stringify(part.process) === JSON.stringify(fromFile);
+    const scope = onPlate.length > 1
+      ? `<select id="object-select" aria-label="Object on this plate">${onPlate.map(o => `<option value="${o.id}" ${o === part ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`
+      : `<b class="truncate">${esc(part.name)}</b>`;
+    const status = part.process ? original ? '3MF' : 'Edited' : 'Defaults';
+    const object = formSection('Selected object settings', processFields(part), true, `
+      <div class="object-scope">${scope}
+        ${helpLabel(status, 'Edits apply only to this object for this session. Use defaults removes its overrides. Restore 3MF brings back the original values. Choose None under Brim to force it off.')}
+      </div>`, field => {
+        markStale();
+        if (field.rebuild || original || status === 'Defaults' || JSON.stringify(part.process) === JSON.stringify(fromFile)) renderSidebar();
+      });
+    const body = object.querySelector('.fields')!;
+    const more = document.createElement('details');
+    more.className = 'compact';
+    more.id = 'object-shells';
+    more.innerHTML = '<summary>Walls &amp; shells</summary>';
+    more.append(...Array.from(body.querySelectorAll('.field')).slice(-2));
+    body.appendChild(more);
+    body.insertAdjacentHTML('beforeend', `<div class="file-row object-actions">
+      <button class="link" id="object-defaults" ${part.process ? '' : 'disabled'}>Use defaults</button>
+      ${fromFile ? `<button class="link" id="object-restore" ${original ? 'disabled' : ''}>Restore 3MF</button>` : ''}
+    </div>`);
+    model.after(object);
+    const picker = object.querySelector<HTMLSelectElement>('#object-select');
+    if (picker) picker.onchange = () => {
+      st.selId = Number(picker.value);
+      viewer.select(st.selId);
+      st.orientMsg = '';
+      renderSidebar();
+    };
+    const reset = (source: 'defaults' | 'file') => {
+      resetObjectProcess(part, source);
+      markStale();
+      renderSidebar();
+    };
+    $('object-defaults').onclick = () => reset('defaults');
+    if (fromFile) $('object-restore').onclick = () => reset('file');
+  }
+  sb.appendChild(section(objectMode ? 'Process defaults' : 'Part & process', [
     { label: 'Layer height (mm)', kind: 'number', min: 0.04, max: 0.6, step: 0.02, get: () => s.process.layerHeight, set: (v) => { s.process.layerHeight = v; } },
-    { label: 'Wall loops', kind: 'number', min: 1, max: 10, step: 1, get: () => proc.wallLoops, set: (v) => { edit.wallLoops = Math.round(v); } },
-    { label: 'Sparse infill (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => Math.round(proc.infill * 100), set: (v) => { edit.infill = v / 100; } },
-    { label: 'Top / bottom shell layers', kind: 'text', get: () => `${proc.topLayers} / ${proc.bottomLayers}`, set: (v: string) => { const [a, b] = v.split('/').map((x) => parseInt(x, 10)); if (a >= 0) edit.topLayers = a; if (b >= 0) edit.bottomLayers = b; } },
-    {
-      label: 'Brim', kind: 'select', rebuild: true,
-      options: [{ value: 'auto', label: 'Auto (as Bambu Studio decides)' }, { value: 'outer', label: 'Outer brim' }, { value: 'inner', label: 'Inner brim' }, { value: 'both', label: 'Outer and inner brim' }, { value: 'none', label: 'None' }],
-      get: () => proc.brimType, set: (v: string) => { edit.brimType = v as BrimType; },
-      hint: proc.brimType === 'auto' ? autoBrimNote() : undefined,
-    },
-    { label: 'Brim width (mm)', kind: 'number', min: 1, max: 30, step: 1, get: () => proc.brimWidth, set: (v) => { edit.brimWidth = v; }, show: proc.brimType !== 'none' && proc.brimType !== 'auto' },
-  ], false, local ? `<p class="note">Brim, infill and shell settings for <b>${esc(part!.name)}</b> include 3MF overrides. Edits to these fields affect this object.</p>` : ''));
+    ...processFields().map(f => ({ ...f, rebuild: objectMode || f.rebuild })),
+  ], false));
 
   // Advanced
   const m = s.material, c = s.calib;
@@ -2220,7 +2286,7 @@ function renderSidebar() {
 
   ], false, `<div class="file-row"><button id="btn-cal-reset" class="link">Reset calibration</button></div>`));
   ($('btn-cal-reset') as HTMLButtonElement).onclick = () => { s.calib = { ...DEFAULT_CALIBRATION }; s.material = materialForType(s.filamentType); renderSidebar(); markStale(); };
-  sb.scrollTop = scroll;
+  restoreSections();
 }
 
 /**
@@ -2299,17 +2365,17 @@ function plateNotes() {
   const here = pl.filter((p) => p.plate === st.plateSel);
   const out: string[] = [];
   const parts = (n: number) => `${n} part${n === 1 ? '' : 's'}`;
-  if (st.plates > 1 || pl.length > 1) out.push(`<div class="note">Plate ${st.plateSel + 1}${st.plates > 1 ? ` of ${st.plates}` : ''}: ${parts(here.length)} simulated together.</div>`);
+  out.push(helpLabel(`Plate ${st.plateSel + 1} of ${st.plates} · ${parts(here.length)}`, 'Only the active plate is simulated. Click a plate to select it. Drag a part to move it, or press R to rotate it.'));
   if (!here.length) out.push('<div class="note warn">This plate is empty: drag parts onto it, or click another plate.</div>');
   const edge = here.filter((p) => !p.inside);
-  if (edge.length) out.push(`<div class="note warn">⚠ ${edge.map((p) => p.o.name).slice(0, 3).join(', ')}${edge.length > 3 ? '…' : ''} ${edge.length === 1 ? 'sticks' : 'stick'} out past the plate edge (shown in amber). ${st.mode === 'resin' ? 'It will not fit on the build plate.' : 'Bambu Studio would not slice this plate.'}</div>`);
+  if (edge.length) out.push(`<div class="note warn">⚠ ${edge.map((p) => esc(p.o.name)).slice(0, 3).join(', ')}${edge.length > 3 ? '…' : ''} ${edge.length === 1 ? 'sticks' : 'stick'} out past the plate edge (shown in amber). ${st.mode === 'resin' ? 'It will not fit on the build plate.' : 'Bambu Studio would not slice this plate.'}</div>`);
   const [, , bh] = buildVolume();
   const tall = here.filter((p) => p.inside && !buildFit(p.o, Infinity, Infinity, bh, st.mode === 'resin').fits);
   if (tall.length) out.push(`<div class="note warn">⚠ ${tall.map((p) => esc(p.o.name)).slice(0, 3).join(', ')}${tall.length > 3 ? '…' : ''} ${tall.length === 1 ? 'is' : 'are'} taller than the printer can build (${bh.toFixed(0)} mm): scale ${tall.length === 1 ? 'it' : 'them'} down or turn ${tall.length === 1 ? 'it' : 'them'}.</div>`);
   const off = pl.filter((p) => p.plate < 0).length;
-  if (off) out.push(`<div class="note">${parts(off)} off the plates, not simulated.</div>`);
+  if (off) out.push(`<div class="note warn">⚠ ${parts(off)} off plate · excluded</div>`);
   if (slicedNote) out.push(slicedNote);
-  out.push(`<div class="note">Drag a part to move it${pl.length > 1 ? ' (and pick it to orient)' : ''}; R shows rings to turn it${st.plates > 1 ? '; click a plate to select it' : ''}.</div>`);
+
   return out.join('');
 }
 function modelSize() {

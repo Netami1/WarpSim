@@ -134,7 +134,31 @@ details.section:not([open]) > summary::after { content: '▸'; }
 .field label { color: var(--text-secondary); }
 .field label.has-tip { cursor: help; text-decoration: underline dotted; text-decoration-color: color-mix(in srgb, var(--text-secondary) 60%, transparent); text-underline-offset: 3px; }
 .field .tip-warn { color: var(--text-primary); text-decoration: none; display: inline-block; }
-.tooltip.field-tip { position: fixed; white-space: normal; max-width: 320px; line-height: 1.4; z-index: 50; }
+.tooltip.field-tip { position: fixed; white-space: normal; overflow-wrap: anywhere; max-width: min(320px, 95vw); line-height: 1.4; z-index: 50; }
+.sidebar .file-row > button:not(.link) { padding: 5px 8px; }
+.sidebar .fields, .sidebar .fields > * { min-width: 0; }
+.sidebar .truncate { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.help-label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; color: var(--text-secondary); cursor: help; }
+.help-label label { cursor: help; }
+.help-label button {
+  flex: none; padding: 0; width: 16px; height: 16px; font-size: 11px; font-weight: 600;
+  border-radius: 50%; background: transparent; border-color: currentColor; color: inherit;
+}
+.help-label:is(:hover, :focus-within), .compact > summary:hover { color: var(--accent); }
+.fields > .help-label { justify-self: start; font-size: 12px; }
+.compact > summary { cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 3px 0; font-size: 12px; }
+.compact > summary::before { content: '▸'; color: var(--text-secondary); }
+.compact[open] > summary::before { content: '▾'; }
+.compact > summary .muted { margin-left: auto; }
+.compact-body, .compact[open] { display: grid; gap: 6px; min-width: 0; }
+#orientation .orient { border: 0; padding: 0; margin: 0; }
+#orientation .orient-title { display: none; }
+.object-scope { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.object-scope select { flex: 1; }
+.object-scope .help-label { flex: none; font-size: 12px; }
+.object-actions { gap: 12px; }
+.object-actions button.link { padding: 0; font-size: 12px; }
+.object-actions button:disabled { color: var(--text-secondary); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .field select, .field input[type='number'] { width: 100%; }
 .field.check { grid-template-columns: 1fr auto; }
@@ -252,7 +276,7 @@ table.fix-table .status-dot { vertical-align: 0; margin-right: 2px; }
 .warnings { margin: 0; padding-left: 18px; }
 .warnings li { margin: 2px 0; }
 .opt-table td.changed { font-weight: 650; }
-.local-presets { display: grid; gap: 6px; padding: 8px 10px; margin-bottom: 4px; background: var(--surface-2); border-radius: 8px; }
+.local-presets { display: grid; gap: 4px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
 .local-presets code { word-break: break-all; font-size: 11.5px; background: var(--surface-1); padding: 0 3px; border-radius: 3px; }
 .preset-drop { display: grid; gap: 4px; padding: 10px; border: 2px dashed var(--border, #555); border-radius: 8px; text-align: center; font-size: 13px; }
 .preset-drop .muted { font-size: 11.5px; line-height: 1.45; }

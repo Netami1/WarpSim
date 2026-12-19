@@ -3,7 +3,7 @@ import { strToU8, zipSync } from 'fflate';
 import { afterEach, expect, it, vi } from 'vitest';
 import { parseBambuConfig } from '../src/io/bambu';
 import { parse3MF } from '../src/io/loadMesh';
-import { plateMesh, plateSettings, toObject } from '../src/io/plates';
+import { plateMesh, plateSettings, resetObjectProcess, toObject } from '../src/io/plates';
 import { block } from '../src/io/samples';
 import { setParam } from '../src/sim/optimize';
 import { computeFill, voxelize } from '../src/sim/voxelize';
@@ -48,6 +48,23 @@ it('matches by build object ID, preserves zeroes and inherits missing fields acr
   expect(plateSettings(s, objs, 0, layout).process).toMatchObject({ brimType: 'both', brimWidth: 5, infill: 0, topLayers: 0 });
   expect(plateSettings(s, objs, 1, layout).process).toMatchObject({ brimType: 'none', wallLoops: 1, infill: 0.08 });
   expect(s.process).toMatchObject({ brimType: 'auto', infill: 0.08 });
+});
+
+it('disables just the selected brim, inherits defaults and restores the original import', () => {
+  const { s, objs } = project();
+  const session = new WarpSession(plateMesh(objs, 0, layout)!);
+  const active = () => plateSettings(s, objs, 0, layout);
+  const part = objs[0];
+  expect(session.partBrims(active())[0].type).toBe('both');
+  part.process!.brimType = 'none';
+  expect(session.partBrims(active())).toEqual([]);
+  expect(active().process.infill).toBe(0);
+  resetObjectProcess(part, 'defaults');
+  expect(active().process).toMatchObject({ brimType: 'auto', infill: 0.08 });
+  resetObjectProcess(part, 'file');
+  expect(active().process).toMatchObject({ brimType: 'both', infill: 0 });
+  expect(session.partBrims(active())[0].width).toBe(5);
+  expect(objs[1].process).toEqual({ brimType: 'none', wallLoops: 1 });
 });
 
 it('moves overrides with the object and keeps different infill and brims on a shared plate', () => {
