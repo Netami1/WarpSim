@@ -266,9 +266,13 @@ export function runThermal(
   const dt = Math.min(0.9 * dtc, 2.0, Math.max(0.05, printTime / 50));
   const implicit = new Uint8Array(n);
   for (let v = 0; v < n; v++) implicit[v] = dt * gMax[v] > 0.9 * C[v] ? 1 : 0;
-  /** voxel v's temperature after a step, from its own, the net heat flow q into it and the sum gs of its conductances */
+  // A neighbour in the finished mesh may not be printed yet. Forced convection on
+  // that exposed face can exceed conduction into sparse infill, so also check the
+  // actual conductance before taking an explicit step.
   const step = (v: number, Tv: number, q: number, gs: number, seconds = dt) =>
-    implicit[v] ? (C[v] * Tv + seconds * (q + gs * Tv)) / (C[v] + seconds * gs) : Tv + (seconds * q) / C[v];
+    implicit[v] || seconds * gs > 0.9 * C[v]
+      ? (C[v] * Tv + seconds * (q + gs * Tv)) / (C[v] + seconds * gs)
+      : Tv + (seconds * q) / C[v];
 
   // --- per-slab air temperature (hot bed warms the air near it; on an open frame drafts sweep most of that away)
   const tAir = new Float64Array(nz);

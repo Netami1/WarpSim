@@ -1176,7 +1176,8 @@ export class Viewer {
       }
     }
 
-    const geo = this.shapeGeometry(r, m, mode === 'temp' ? 'plain' : mode === 'fill' ? 'after' : 'onbed');
+    // Once the part comes off, the last solve can move it far outside the scene.
+    const geo = this.shapeGeometry(r, m, mode === 'temp' || r.metrics.offBed ? 'plain' : mode === 'fill' ? 'after' : 'onbed');
     const ca = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
     if (ca && ca.count === nv) { (ca.array as Float32Array).set(col); ca.needsUpdate = true; }
     else geo.setAttribute('color', new THREE.BufferAttribute(col, 3));

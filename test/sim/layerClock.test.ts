@@ -2,7 +2,20 @@ import { expect, it } from 'vitest';
 import { plate } from '../../src/io/samples';
 import { runThermal } from '../../src/sim/thermal';
 import { computeFill, voxelize } from '../../src/sim/voxelize';
-import { petg } from './helpers';
+import { petg, pla } from './helpers';
+
+it('keeps exposed sparse infill between ambient and nozzle temperatures during forced cooling', () => {
+  const s = pla();
+  s.process.infill = 0.08;
+  Object.assign(s.cooling, { fanMin: 80, fanMax: 80, auxFan: 75 });
+  const vm = voxelize(plate(50, 50, 6), 10, 1.2);
+  const th = runThermal(vm, computeFill(vm, s.process), s);
+  for (const { temp, slab } of th.snapshots) {
+    const printed = temp.filter((_, v) => vm.vk[v] <= slab);
+    expect(Math.min(...printed)).toBeGreaterThanOrEqual(s.temps.room);
+    expect(Math.max(...printed)).toBeLessThanOrEqual(Math.max(s.temps.nozzle, s.temps.nozzleFirst));
+  }
+});
 
 it('holds the first layer fan setting until its scheduled end and snapshots after cooling', () => {
   const s = petg();
