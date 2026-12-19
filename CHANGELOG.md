@@ -4,6 +4,13 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.0.3](https://github.com/Netami1/WarpSim/compare/v1.0.2...v1.0.3) (2026-12-19)
+
+
+### Fixes
+
+* **fdm:** stabilize sparse infill cooling and keep bed bond colors visible ([#9](https://github.com/Netami1/WarpSim/issues/9)) ([c23e1e3](https://github.com/Netami1/WarpSim/commit/c23e1e3d7cd213d8bd346f9bed85b9e988444fb5))
+
 ## [1.0.2](https://github.com/Netami1/WarpSim/compare/v1.0.1...v1.0.2) (2026-12-18)
 
 
