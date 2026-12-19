@@ -1,3 +1,4 @@
+import { formatMetric } from './metrics';
 import type { LayerStat, SensitivityEntry } from '../sim/types';
 
 // Small hand-rolled SVG charts with a hover layer. Colours come from CSS roles (--series-1/2).
@@ -140,7 +141,7 @@ export function renderTornado(host: HTMLElement, baseline: number, entries: Sens
   const c1 = css.getPropertyValue('--series-1').trim(), c2 = css.getPropertyValue('--series-2').trim();
   const wrap = document.createElement('div');
   wrap.className = 'chart';
-  wrap.innerHTML = `<h4>What moves the warp score (baseline ${baseline.toFixed(2)}, lower is better)</h4>
+  wrap.innerHTML = `<h4>What moves the warp score (baseline ${formatMetric(baseline)}, lower is better)</h4>
     <div class="chart-legend"><span style="--c:${c1}">Setting at its lowest</span><span style="--c:${c2}">Setting at its highest</span></div>`;
   host.appendChild(wrap);
   const plotHost = document.createElement('div');
@@ -148,7 +149,7 @@ export function renderTornado(host: HTMLElement, baseline: number, entries: Sens
   const tip = tooltip(wrap);
 
   const fmtV = (key: string, v: number) => { const u = units[key] ?? ''; return u === 'bool' ? (v ? 'on' : 'off') : `${v}${u}`; };
-  const fmtD = (d: number) => (Math.abs(d) < 0.005 ? '±0.00' : `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}`);
+  const fmtD = (d: number) => (Math.abs(d) < 0.005 ? '±0.00' : formatMetric(d, false, true));
   const rows = entries.map((e) => ({
     e,
     label: `${e.label} (now ${fmtV(e.key, e.base)})`,
@@ -191,7 +192,7 @@ export function renderTornado(host: HTMLElement, baseline: number, entries: Sens
         const hitR = el('rect', { x: 0, y: by - 1, width: w, height: bh + 2, fill: 'transparent' }, svg);
         hitR.addEventListener('pointermove', (ev) => {
           tip.hidden = false;
-          tip.innerHTML = `<b>${r.e.label} = ${fmtV(r.e.key, side.value)}</b><br>Warp score ${side.score.toFixed(2)} (${fmtD(d)})<br>Distortion after removal ${side.flat.toFixed(2)} mm`;
+          tip.innerHTML = `<b>${r.e.label} = ${fmtV(r.e.key, side.value)}</b><br>Warp score ${formatMetric(side.score)} (${fmtD(d)})<br>Distortion after removal ${side.flat.toFixed(2)} mm`;
           const b = wrap.getBoundingClientRect();
           placeTip(tip, wrap, ev.clientX - b.left, ev.clientY - b.top + 8);
         });
@@ -202,6 +203,6 @@ export function renderTornado(host: HTMLElement, baseline: number, entries: Sens
 
   // table view
   const det = document.createElement('details');
-  det.innerHTML = `<summary class="muted">Table view</summary><table class="data"><tr><th>Setting</th><th>Now</th><th>Lowest</th><th>Score</th><th>Highest</th><th>Score</th></tr>${entries.map((e) => `<tr><td>${e.label}</td><td>${e.base}</td><td>${e.low.value}</td><td>${e.low.score.toFixed(2)}</td><td>${e.high.value}</td><td>${e.high.score.toFixed(2)}</td></tr>`).join('')}</table>`;
+  det.innerHTML = `<summary class="muted">Table view</summary><table class="data"><tr><th>Setting</th><th>Now</th><th>Lowest</th><th>Score</th><th>Highest</th><th>Score</th></tr>${entries.map((e) => `<tr><td>${e.label}</td><td>${e.base}</td><td>${e.low.value}</td><td>${formatMetric(e.low.score)}</td><td>${e.high.value}</td><td>${formatMetric(e.high.score)}</td></tr>`).join('')}</table>`;
   wrap.appendChild(det);
 }

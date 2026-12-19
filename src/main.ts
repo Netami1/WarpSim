@@ -1,3 +1,4 @@
+import { formatMetric } from './ui/metrics';
 import { MATERIAL_FAMILIES, materialForType, materialNote } from './data/materials';
 import { issueUrl, RELEASE_URL, VERSION_LABEL, VERSION_REPORT } from './version';
 import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
@@ -363,10 +364,10 @@ function renderViewControls() {
   const host = $('view-controls');
   const snaps = r?.snapshots ?? [];
   host.innerHTML = `${overlayButton('view-controls', 'view controls')}
-    <label class="vc-keep">View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : r || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
+    <label class="vc-keep">View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : (r && !(r.metrics.offBed && isWarpMode(m.id))) || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
     ${st.mode === 'resin' && st.resinRun && isLayerView() ? `<label title="${viewer.mode === 'layer' ? 'Cuts the part away above this layer, its cut face coloured by issue; the top layer shows the whole part' : 'The layer shown'}">Layer <input id="vc-layer" type="range" min="1" max="${shownRun()!.grid.nLayers}" step="1" value="${st.resinLayer + 1}" style="width:180px"> <span id="vc-layerv">${resinLayerLabel()}</span></label>` : ''}
     ${st.mode === 'resin' && ((st.resinRun && viewer.mode === 'layer') || (viewer.mode === 'model' && st.objects.length)) ? `<label title="${viewer.mode === 'model' ? 'Show the part see-through, so a hollow and its walls show' : 'Show the part see-through, so the issues painted inside it show'}"><input id="vc-see" type="checkbox" ${viewer.seeThrough ? 'checked' : ''}> See-through</label>${viewer.seeThrough ? `<label title="How opaque the part is when see-through"><input id="vc-seeop" type="range" min="10" max="90" step="5" value="${Math.round(viewer.seeOpacity * 100)}" style="width:80px"> <span id="vc-seeopv">${Math.round(viewer.seeOpacity * 100)}%</span></label>` : ''}` : ''}
-    ${r && (isWarpMode(viewer.mode) || ['bed', 'strain'].includes(viewer.mode)) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
+    ${r && !r.metrics.offBed && (isWarpMode(viewer.mode) || ['bed', 'strain'].includes(viewer.mode)) ? `<label>Exaggerate <input id="vc-ex" type="range" min="1" max="50" step="1" value="${viewer.exaggeration}"> <span id="vc-exv">×${viewer.exaggeration}</span></label>` : ''}
     ${r && isWarpMode(viewer.mode) ? `<label title="Colour scale, ± mm. Empty fits it to the largest deviation.">Scale ± <input id="vc-range" type="number" min="0.001" step="0.05" placeholder="auto" style="width:64px" value="${viewer.devRange ?? ''}"> mm</label>
     <label title="Colours in steps, like a contour map"><input id="vc-steps" type="checkbox" ${viewer.devStepped ? 'checked' : ''}> Stepped</label>` : ''}
     ${r && viewer.mode === 'temp' && snaps.length ? `<label>Print progress <input id="vc-t" type="range" min="0" max="${snaps.length - 1}" step="1" value="${viewer.snapshot}" style="width:180px"> <span id="vc-tv">${fmtTime(snaps[viewer.snapshot]?.t ?? 0)}</span></label>` : ''}
@@ -386,7 +387,7 @@ function renderViewControls() {
     st.plateSel = st.plates - 1;
     updateBed(); sceneChanged(); viewer.frameSelected();
   };
-  $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; if (st.mode === 'resin') showResinLayer(); else viewer.refresh(); renderViewControls(); };
+  $('vc-mode').onchange = (e) => { viewer.mode = (e.target as HTMLSelectElement).value as ViewMode; if (st.mode === 'resin') showResinLayer(); else { viewer.refresh(); if (viewer.mode === 'bed') viewer.viewFromBelow(); } renderViewControls(); };
   const see = document.getElementById('vc-see') as HTMLInputElement | null;
   if (see) see.onchange = () => { viewer.seeThrough = see.checked; if (viewer.mode === 'model') viewer.refresh(); else showResinLayer(); renderViewControls(); };
   const seeOp = document.getElementById('vc-seeop') as HTMLInputElement | null;
@@ -657,6 +658,8 @@ async function simulate() {
     lastRun.sim = key;
     viewer.setResult(m.result, st.mesh);
     if (viewer.mode === 'model') viewer.mode = 'onbed';
+    if (m.result.metrics.offBed && isWarpMode(viewer.mode)) viewer.mode = 'bed';
+    if (viewer.mode === 'bed') viewer.viewFromBelow();
     viewer.refresh();
     renderViewControls();
     renderMetrics();
@@ -2371,9 +2374,9 @@ function renderMetrics() {
   const curl = m.rockAfter >= 0 ? 'edges curl up' : 'edges curl down';
   const byPart = partVerdicts(m);
   host.innerHTML = `
-    <div class="tile"><div class="k">Peel risk while printing${byPart.length > 1 ? ' (worst part)' : ''}</div><div class="v">${(m.peelRisk * 100).toFixed(0)}%</div>
+    <div class="tile"><div class="k">Peel risk while printing${byPart.length > 1 ? ' (worst part)' : ''}</div><div class="v">${formatMetric(m.peelRisk, true)}</div>
       <div class="s"><span class="status-dot" style="background:${sRisk.color}"></span>${sRisk.icon} ${sRisk.label}</div></div>
-    ${byPart.length > 1 ? `<div class="tile"><div class="k">By part</div>${byPart.map((p) => { const s = statusOf(p.kind); return `<div class="s"><span class="status-dot" style="background:${s.color}"></span>${s.icon} ${esc(p.name)}: ${s.label} (${(p.peelRisk * 100).toFixed(0)}%)</div>`; }).join('')}</div>` : ''}
+    ${byPart.length > 1 ? `<div class="tile"><div class="k">By part</div>${byPart.map((p) => { const s = statusOf(p.kind); return `<div class="s"><span class="status-dot" style="background:${s.color}"></span>${s.icon} ${esc(p.name)}: ${s.label} (${formatMetric(p.peelRisk, true)})</div>`; }).join('')}</div>` : ''}
     ${m.offBed
       ? `<div class="tile"><div class="k">Corner lift on bed</div><div class="v">Comes off</div>
       <div class="s muted">${(m.detachedFraction * 100).toFixed(0)}% of first layer let go</div></div>
@@ -2383,7 +2386,7 @@ function renderMetrics() {
       <div class="s muted">${(m.detachedFraction * 100).toFixed(0)}% of first layer let go${m.runaway ? ' · still peeling' : ''}</div></div>
     <div class="tile"><div class="k">Distortion after removal</div><div class="v">${m.flatnessAfter.toFixed(2)} mm</div>
       <div class="s muted">bottom flatness · ${curl}${st.settings.calib.removeBedC > 0 ? ` · off at ${+st.settings.calib.removeBedC.toFixed(1)} °C bed` : ''}</div></div>`}
-    <div class="tile"><div class="k">Warp score</div><div class="v">${m.score.toFixed(2)}</div><div class="s muted">lower is better</div></div>
+    <div class="tile"><div class="k">Warp score</div><div class="v">${formatMetric(m.score)}</div><div class="s muted">lower is better</div></div>
     <div class="tile"><div class="k">Chamber air</div><div class="v">${m.chamberTemp.toFixed(0)} °C</div><div class="s muted">${st.settings.printer.enclosed ? (st.settings.cooling.doorOpen ? 'door open' : 'enclosed') : 'open frame'}</div></div>
     <div class="tile"><div class="k">Print time (est.)</div><div class="v">${fmtTime(m.printTime)}</div><div class="s muted">${r.voxels.length.toLocaleString()} voxels · ${r.grid.dx.toFixed(1)}×${r.grid.dz.toFixed(1)} mm</div></div>
     ${st.stale ? '<div class="tile" style="align-self:center;border-style:dashed"><div class="k">Settings changed</div><div class="s">Press Simulate to update</div></div>' : ''}`;
@@ -2500,11 +2503,11 @@ function optSummary(o: OptimizeResult) {
   const better = changed > 0 && o.best.score < o.baseline.score - 1e-3;
   const pct = o.baseline.score > 0 ? Math.round((1 - o.best.score / o.baseline.score) * 100) : 0;
   const headline = better
-    ? `Warp score ${o.baseline.score.toFixed(2)} → ${o.best.score.toFixed(2)}`
+    ? `Warp score ${formatMetric(o.baseline.score)} → ${formatMetric(o.best.score)}`
     : 'Nothing better found';
   const detail = better
     ? `${pct}% lower · ${changed} setting${changed === 1 ? '' : 's'} changed`
-    : `than your current settings (warp score ${o.baseline.score.toFixed(2)})`;
+    : `than your current settings (warp score ${formatMetric(o.baseline.score)})`;
   return { better, headline, detail };
 }
 
@@ -2560,7 +2563,7 @@ function renderOpt(host: HTMLElement, o: OptimizeResult) {
   const effect = (k: ParamKey) => {
     const d = o.impact?.[k];
     if (d === undefined) return '–';
-    return Math.abs(d) < 0.005 ? 'small' : `${d > 0 ? '−' : '+'}${Math.abs(d).toFixed(2)}`;
+    return Math.abs(d) < 0.005 ? 'small' : formatMetric(-d, false, true);
   };
   const rows = changedKeys.map((key) => {
     const label = specs.find((p) => p.key === key)?.label ?? key;
@@ -2568,7 +2571,7 @@ function renderOpt(host: HTMLElement, o: OptimizeResult) {
   }).join('');
   const kept = all.length - changedKeys.length;
   const mrow = (label: string, a: number, b: number, unit: string, pct = false) =>
-    `<tr><td>${label}</td><td>${pct ? (a * 100).toFixed(0) + '%' : a.toFixed(2) + unit}</td><td class="${Math.abs(a - b) > 1e-3 ? 'changed' : ''}">${pct ? (b * 100).toFixed(0) + '%' : b.toFixed(2) + unit}</td></tr>`;
+    `<tr><td>${label}</td><td>${formatMetric(a, pct) + unit}</td><td class="${Math.abs(a - b) > 1e-3 ? 'changed' : ''}">${formatMetric(b, pct) + unit}</td></tr>`;
   const was = st.optState === 'applied' ? 'Before' : 'Current';
   host.innerHTML = `
     <div class="opt-head${sum.better ? ' better' : ''}">
@@ -2659,11 +2662,11 @@ function advice(r: SimResult): string[] {
   const { kind, worst: w } = liftKind(m);
   const parts = partVerdicts(m);
   const which = parts.length > 1 ? (() => { const p = parts.find((x) => x.kind === kind && x.peelRisk === w.peelRisk) ?? parts[0]; return `${esc(p.name)}: `; })() : '';
-  const peel = `peel load ${(w.peelRisk * 100).toFixed(0)}% of bond strength`;
+  const peel = `peel load ${formatMetric(w.peelRisk, true)} of bond strength`;
   const letGo = `${(w.detachedFraction * 100).toFixed(w.detachedFraction < 0.1 ? 1 : 0)}% of the first layer`;
   if (kind === 'eases') out.push(`${which}A few sharp corners pull slightly harder than the plate holds (${peel}), so they come loose by a hair and stop there: ${letGo}, lifting ${w.maxLiftOnBed.toFixed(2)} mm. Too little to see; the first layer holds.`);
   else if (kind === 'slight') out.push(`${which}The corners pull harder than the plate holds (${peel}) and come loose over ${letGo}, then stop: they lift about ${w.maxLiftOnBed.toFixed(2)} mm, which you may just see on the first layer.`);
-  else if (m.offBed) out.push(`The first layer lets go almost everywhere (${(m.detachedFraction * 100).toFixed(0)}% of it; peel load ${(m.peelRisk * 100).toFixed(0)}% of bond strength): expect the part to come off the bed partway through the print. The shape on the bed is where the simulation stopped with the part hanging on its last few bonds, not a real outcome, so no lift or distortion after removal is given.`);
+  else if (m.offBed) out.push(`The first layer lets go almost everywhere (${(m.detachedFraction * 100).toFixed(0)}% of it; peel load ${formatMetric(m.peelRisk, true)} of bond strength): expect the part to come off the bed partway through the print. Bed bond colours show the last simulated contacts on the original shape. Lift and distortion are unavailable.`);
   else if (w.peelRisk > 1) out.push(`${which}The first layer is overloaded at the edges (${peel}): corners will lift${w.runaway ? ' and the peel keeps spreading' : ''}.`);
   else if (w.peelRisk >= HOLDS_BELOW) out.push(`${which}Edges are close to letting go (${peel}). Parts at this load have both held and lifted in test prints: small changes in bed cleanliness or drafts may tip it over, so treat it as likely to lift.`);
   else out.push(`The first layer should hold (${peel}${parts.length > 1 ? ', worst part' : ''}).`);
