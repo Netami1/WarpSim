@@ -189,7 +189,11 @@ and bed temperatures within the profile limits.
 
 The default 1 N push is an uncalibrated assumption. Change **Sideways nozzle force** under
 **Material model & calibration**, or set it to zero to disable this check. Simulate counts only
-the bonds still attached after thermal peeling. Optimize and Sensitivity use the intact base
+the bonds still attached after thermal peeling. It checks both the overall footprint and
+how much more load each bonded area can take after thermal stress. The lower limit sets
+the percentage. A push at that limit can start more peeling without necessarily toppling
+the part. Hover over the assumed force for the estimated limit in newtons.
+Optimize and Sensitivity use the intact base
 and score thermal peel separately. Run Simulate to check the remaining margin. The model excludes
 toolpath collisions, dynamic impacts and supports absent from the mesh. The percentage does
 not predict failure probability.

@@ -2266,7 +2266,7 @@ function renderSidebar() {
     { label: 'Young’s modulus (MPa)', kind: 'number', min: 10, max: 20000, step: 50, get: () => m.E, set: (v) => { m.E = v; } },
     { label: 'Bed adhesion (MPa)', kind: 'number', min: 0.01, max: 5, step: 0.05, get: () => m.adhesion, set: (v) => { m.adhesion = v; } },
     { label: 'Adhesion scale', kind: 'number', min: 0.1, max: 10, step: 0.1, get: () => c.adhesionScale, set: (v) => { c.adhesionScale = v; } },
-    { label: 'Sideways nozzle force (N)', kind: 'number', min: 0, max: 20, step: 0.1, get: () => c.nozzleForce, set: (v) => { c.nozzleForce = v; }, hint: 'Assumed push at the top of each part. The 1 N default is an uncalibrated scenario. Set to 0 to disable the knock-over check.' },
+    { label: 'Sideways nozzle force (N)', kind: 'number', min: 0, max: 20, step: 0.1, get: () => c.nozzleForce, set: (v) => { c.nozzleForce = v; }, hint: 'A test push at the top of the part. 1 N is about the pull of a hanging 100 g weight redirected sideways. The default is uncalibrated. Double the force to double the load percentage, or use 0 to disable the check.' },
     { label: 'Shrinkage scale', kind: 'number', min: 0.1, max: 5, step: 0.1, get: () => c.shrinkScale, set: (v) => { c.shrinkScale = v; } },
     { label: 'Relaxation scale', kind: 'number', min: 0.01, max: 100, step: 0.1, get: () => c.relaxScale, set: (v) => { c.relaxScale = v; }, hint: 'Multiplies the time fresh material takes to relax its shrinkage near the stress-free temperature: higher = less relief.' },
     { label: 'Creep scale', kind: 'number', min: 0, max: 1000, step: 0.1, get: () => c.creepScale, set: (v) => { c.creepScale = v; }, hint: 'Multiplies the time warm material takes to give way under the stress the rest of the part puts on it, over the print: higher = less creep, 0 = none.' },
@@ -2454,13 +2454,15 @@ function renderMetrics() {
   const byPart = partVerdicts(m);
   const high = m.toppleRisk >= 1, caution = m.toppleRisk >= TOPPLE_CAUTION;
   const post = m.pieces.find(p => p.toppleRisk === m.toppleRisk);
+  const unstable = m.offBed || m.runaway;
+  const limit = m.toppleRisk > 0 ? m.nozzleForce / m.toppleRisk : 0;
   host.innerHTML = `
     <div class="tile"><div class="k">Peel risk while printing${byPart.length > 1 ? ' (worst part)' : ''}</div><div class="v">${formatMetric(m.peelRisk, true)}</div>
       <div class="s"><span class="status-dot" style="background:${sRisk.color}"></span>${sRisk.icon} ${sRisk.label}</div></div>
     ${m.nozzleForce && post ? `<div class="tile"><div class="k">Knock-over load${byPart.length > 1 ? ' (worst part)' : ''}</div>
-      <div class="v">${formatMetric(m.toppleRisk, true)}</div>
-      <div class="s" style="color:var(--${high ? 'critical' : caution ? 'warning' : 'good'})">${high ? 'High knock-over risk' : caution ? 'Limited margin' : 'Below caution level'}</div>
-      <div class="s muted" title="100% reaches the estimated tipping limit of the bonds still attached after thermal peeling.">Assumed ${m.nozzleForce} N at ${post.height.toFixed(1)} mm</div></div>` : ''}
+      <div class="v">${unstable ? '–' : formatMetric(m.toppleRisk, true)}</div>
+      <div class="s" style="color:var(--${unstable || high ? 'critical' : caution ? 'warning' : 'good'})">${m.offBed ? 'Base detached' : m.runaway ? 'Base still peeling' : high ? 'High knock-over risk' : caution ? 'Limited margin' : 'Below caution level'}</div>
+      <div class="s muted" title="${unstable ? 'No stable footprint for a force estimate.' : `Estimated limit ${+limit.toPrecision(2)} N. At 100% a push in the weakest direction could start more peeling. This is not a failure probability.`}">Assumed ${m.nozzleForce} N at ${post.height.toFixed(1)} mm</div></div>` : ''}
     ${byPart.length > 1 ? `<div class="tile"><div class="k">By part</div>${byPart.map((p) => { const s = statusOf(p.kind); return `<div class="s"><span class="status-dot" style="background:${s.color}"></span>${esc(p.name)} · Peel ${formatMetric(p.peelRisk, true)} (${s.label})${m.nozzleForce ? ` · Knock-over ${formatMetric(p.toppleRisk, true)}` : ''}</div>`; }).join('')}</div>` : ''}
     ${m.offBed
       ? `<div class="tile"><div class="k">Corner lift on bed</div><div class="v">Comes off</div>
@@ -2757,9 +2759,12 @@ function advice(r: SimResult): string[] {
   const out: string[] = [];
   const { kind, worst: w } = liftKind(m);
   const parts = partVerdicts(m);
-  if (m.toppleRisk >= TOPPLE_CAUTION) {
+  if (m.nozzleForce && (m.offBed || m.runaway)) {
+    out.push('The base has no stable grip estimate. Try a brim and run Simulate again to check the knock-over load.');
+  } else if (m.toppleRisk >= TOPPLE_CAUTION) {
     const name = parts.find(p => p.toppleRisk === m.toppleRisk)?.name;
-    out.push(`<b>${name ? esc(name) + ' · ' : ''}Knock-over risk.</b> A sideways nozzle push near the top could lever the base loose. Try <b>Optimize</b> with brim width and bed temperature enabled, or print on a wider face. The push is an assumption you can adjust under Material model &amp; calibration.`);
+    const limit = +(m.nozzleForce / m.toppleRisk).toPrecision(2);
+    out.push(`<b>${name ? esc(name) + ' · ' : ''}Knock-over risk.</b> After thermal stress, a sideways push of about ${limit} N near the top could start further peeling in the weakest direction. The test assumes ${m.nozzleForce} N. Try <b>Optimize</b> with brim width and bed temperature enabled, then simulate the suggested settings.`);
   }
   const which = parts.length > 1 ? (() => { const p = parts.find((x) => x.kind === kind && x.peelRisk === w.peelRisk) ?? parts[0]; return `${esc(p.name)}: `; })() : '';
   const peel = `peel load ${formatMetric(w.peelRisk, true)} of bond strength`;
