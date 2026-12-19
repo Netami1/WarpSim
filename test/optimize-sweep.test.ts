@@ -33,6 +33,14 @@ describe('the optimizer\'s early removal sweep', () => {
     };
   }
 
+  it('respects a plate limit between bed temperature steps', async () => {
+    const s = base();
+    s.bed.maxTemp = 98;
+    const params = defaultParams(s).filter(p => p.key === 'bedTemp');
+    const r = await optimize(ctx({ started: [], aborted: [] }), s, params, 12);
+    expect(r.values.bedTemp).toBe(98);
+  });
+
   it('ends with the sweep of the settings it suggests', async () => {
     const s = base(), log = { started: [] as number[], aborted: [] as number[] };
     const on = defaultOn(s);

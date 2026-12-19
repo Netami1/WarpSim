@@ -56,8 +56,8 @@ export const BRIM_JOINT_MPA = 8;
 // local corner offsets in the order used by brickMatrices
 const CORNER = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
 
-/** `brimAt(e)`: the brim width (mm) around bottom voxel e's part, 0 = none. */
-export function buildFEModel(vm: VoxelModel, brimAt: (e: number) => number): FEModel {
+/** Brim width (mm) on a bottom voxel's exposed edge, 0 = none. */
+export function buildFEModel(vm: VoxelModel, brimAt: (e: number, dir: number) => number): FEModel {
   const { nx, ny, dx } = vm.grid;
   const NX = nx + 1, NY = ny + 1;
   const n = vm.voxels.length;
@@ -94,20 +94,18 @@ export function buildFEModel(vm: VoxelModel, brimAt: (e: number) => number): FEM
     if (b === undefined) { b = bList.length; bottomIdx.set(node, b); bList.push(node); bArea.push(0); brim.push(0); brimEdge.push(0); }
     return b;
   };
+  const edges = [[0, 0, 3], [1, 1, 2], [2, 0, 1], [3, 3, 2]]; // -x,+x,-y,+y
   for (let e = 0; e < n; e++) {
     if (vm.vk[e] !== 0) continue;
     const ids = [0, 1, 2, 3].map((c) => addB(elemNodes[8 * e + c]));
     for (const b of ids) bArea[b] += (vm.occ[e] * dx * dx) / 4; // a voxel at the outline stands on its share
-    const brimWidth = brimAt(e);
-    if (brimWidth > 0) {
-      // edges of this bottom face that lie on the part outline get brim area
-      const edges: [number, number, number][] = [[0, 0, 3], [1, 1, 2], [2, 0, 1], [3, 3, 2]]; // dir -x,+x,-y,+y
-      for (const [d, c0, c1] of edges) {
-        if (vm.nbr[6 * e + d] >= 0) continue;
-        const a = brimHold(brimWidth) * dx / 2;
-        brim[ids[c0]] += a; brim[ids[c1]] += a;
-        brimEdge[ids[c0]] += dx / 2; brimEdge[ids[c1]] += dx / 2;
-      }
+    for (const [d, c0, c1] of edges) {
+      if (vm.nbr[6 * e + d] >= 0) continue;
+      const width = brimAt(e, d);
+      if (!(width > 0)) continue;
+      const a = brimHold(width) * dx / 2;
+      brim[ids[c0]] += a; brim[ids[c1]] += a;
+      brimEdge[ids[c0]] += dx / 2; brimEdge[ids[c1]] += dx / 2;
     }
   }
   const bottom = Int32Array.from(bList);

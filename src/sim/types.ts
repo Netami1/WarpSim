@@ -55,7 +55,12 @@ export interface PrinterSpec {
   nozzleMax?: number;
 }
 
+export type ObjectProcess = Partial<Pick<ProcessSettings,
+  'brimType' | 'brimWidth' | 'infill' | 'wallLoops' | 'topLayers' | 'bottomLayers'>>;
+
 export interface ProcessSettings {
+  /** Mixed plate, in the same order as MeshData.parts. */
+  byPart?: ObjectProcess[];
   layerHeight: number;
   firstLayerHeight: number;
   lineWidth: number;
@@ -64,9 +69,9 @@ export interface ProcessSettings {
   bottomLayers: number;
   /** 0..1 */
   infill: number;
-  /** auto = Bambu Studio's auto brim (per part, see autobrim.ts), outer = brimWidth around every part, none */
-  brimType: 'auto' | 'outer' | 'none';
-  /** mm: the brim width set in the process (used by 'outer') */
+  /** Auto uses Bambu Studio's per-part rule. Explicit types use brimWidth. */
+  brimType: 'auto' | 'outer' | 'inner' | 'both' | 'none';
+  /** mm */
   brimWidth: number;
   /** fastest print speed in the process, mm/s (the auto brim scales with it) */
   maxSpeed: number;
@@ -132,6 +137,8 @@ export interface Calibration {
   fanDecayMm: number; // how fast part-fan influence fades below the print height
   passiveChamberGain: number; // fraction of (bed - room) the closed enclosure reaches
   adhesionScale: number;
+  /** Assumed horizontal nozzle load in N, zero disables the check. */
+  nozzleForce: number;
   shrinkScale: number;
   relaxScale: number; // multiplies relaxation time constants
   /**
@@ -192,6 +199,9 @@ export interface LayerStat {
 
 /** One separate piece on the plate (a connected part that stands on the bed), judged on its own. */
 export interface PieceMetrics {
+  /** Height in mm and demand / capacity for a sideways push at the top. */
+  height: number;
+  toppleRisk: number;
   /** centre of its first layer, x, y mm (the simulated mesh's frame) */
   at: [number, number];
   /** first-layer area, mm² */
@@ -207,6 +217,9 @@ export interface PieceMetrics {
 }
 
 export interface Metrics {
+  /** Worst component's overturning moment ratio and the assumed push in N. */
+  toppleRisk: number;
+  nozzleForce: number;
   /** max lift of the first layer off the bed at the end of the print, mm */
   maxLiftOnBed: number;
   /** fraction of the first-layer area detached from the bed */
@@ -290,7 +303,7 @@ export interface QuickBed {
   uz: Float64Array;
   /** when each piece was done printing, s */
   doneAt: Float64Array;
-  /** the run's metrics: everything but the peel figures carries over */
+  /** The run's metrics before recalculating peel, knock-over load and score. */
   metrics: Metrics;
 }
 

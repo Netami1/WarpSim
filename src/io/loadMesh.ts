@@ -1,11 +1,13 @@
 import { unzipSync, strFromU8 } from 'fflate';
-import type { MeshData } from '../sim/types';
+import type { MeshData, ObjectProcess } from '../sim/types';
+import { objectProcess } from './bambu';
 
 // Mesh loaders: STL (binary/ASCII), OBJ, PLY (ASCII / binary little-endian), 3MF (incl. Bambu
 // projects with component files and Metadata/project_settings.config).
 
 export interface LoadedPart {
   name: string;
+  process?: ObjectProcess;
   /** in the file's coordinates */
   mesh: MeshData;
   /** the Bambu Studio plate it is on (0-based), if the file says */
@@ -236,13 +238,22 @@ export function parse3MF(buf: Uint8Array, name: string): LoadedModel {
 
   // Bambu Studio: part names and which plate each part (object id + instance number) is on
   const names = new Map<string, string>();
+  const overrides = new Map<string, ObjectProcess>();
   const plateOf = new Map<string, number>();
   let plates = 1;
   const ms = get('Metadata/model_settings.config');
   if (ms) {
     const md = parser.parseFromString(ms, 'application/xml');
     const meta = (el: Element, key: string) => Array.from(el.children).find((c) => c.tagName === 'metadata' && c.getAttribute('key') === key)?.getAttribute('value') ?? undefined;
-    for (const o of Array.from(md.getElementsByTagName('object'))) { const n = meta(o, 'name'); if (n && o.getAttribute('id')) names.set(o.getAttribute('id')!, n); }
+    for (const o of Array.from(md.getElementsByTagName('object'))) {
+      const id = o.getAttribute('id');
+      if (!id) continue;
+      const n = meta(o, 'name');
+      if (n) names.set(id, n);
+      const process = objectProcess(key => meta(o, key));
+      if (process) overrides.set(id, process);
+    }
+    if (overrides.size) notes.push('Imported object process settings. Select a part to see its values.');
     const pl = Array.from(md.getElementsByTagName('plate'));
     if (pl.length) plates = pl.length;
     pl.forEach((p, i) => {
@@ -267,7 +278,7 @@ export function parse3MF(buf: Uint8Array, name: string): LoadedModel {
     const base = allPos.length / 3;
     for (const v of pos) allPos.push(v);
     for (const k of idx) allIdx.push(k + base);
-    parts.push({ name: names.get(oid) ?? `Part ${parts.length + 1}`, mesh: { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, plate: plateOf.get(`${oid}#${inst}`) });
+    parts.push({ name: names.get(oid) ?? `Part ${parts.length + 1}`, process: overrides.get(oid), mesh: { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, plate: plateOf.get(`${oid}#${inst}`) });
   }
   if (plates > 1) notes.push(`${parts.length} parts on ${plates} plates. Only the selected plate is simulated: click a plate to select it.`);
   else if (parts.length > 1) notes.push(`${parts.length} parts, simulated together as one print. Drag them to move them.`);

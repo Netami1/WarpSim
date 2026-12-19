@@ -67,6 +67,7 @@ export const SAMPLES: { id: string; label: string; make: () => MeshData | Promis
   { id: 'tray', label: 'Open tray 160×100×30', make: () => tray() },
   { id: 'bar', label: 'Ribbed bar 200 mm', make: () => bar() },
   { id: 'block', label: 'Block 60 mm', make: () => block() },
+  { id: 'post', label: 'Tall post 8×8×120 mm', make: () => block(8, 8, 120) },
   { id: 'benchy', label: '3DBenchy (Creative Tools, CC0)', make: benchy },
   { id: 'benchy-supported', label: '3DBenchy on supports (Creative Tools, CC0)', make: supportedBenchy, resin: true },
 ];

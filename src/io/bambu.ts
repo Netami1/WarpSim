@@ -1,7 +1,7 @@
 import presetData from '../data/bambu-presets.json';
 import { materialForType } from '../data/materials';
 import { maxPrintSpeed, type BrimType } from '../sim/autobrim';
-import type { Calibration, ChamberFanMode, PlateType, SimSettings } from '../sim/types';
+import type { Calibration, ChamberFanMode, ObjectProcess, PlateType, SimSettings } from '../sim/types';
 import { first, num, printerLimits, type FilamentPreset, type PresetSet, type PrinterPreset } from './profiles';
 
 export type { FilamentPreset, PrinterPreset, ProcessPreset, PresetSet } from './profiles';
@@ -44,6 +44,7 @@ export const DEFAULT_CALIBRATION: Calibration = {
   fanDecayMm: 6,
   passiveChamberGain: 0.3,
   adhesionScale: 1,
+  nozzleForce: 1,
   shrinkScale: 1,
   relaxScale: 1,
   creepScale: 1.1,
@@ -120,11 +121,33 @@ export function chamberFanFor(
   return off('The slicer drives this fan only when the printer has “Support air filtration” and the filament “Activate air filtration”: neither applies here.');
 }
 
-/** Bambu's brim types as WarpSim models them: ears, painted and inner brims count as an outer brim of the set width. */
+/** Ears and painted brims are approximated by an outer brim. */
 export function brimTypeOf(t: string | undefined): BrimType {
   if (t === 'no_brim') return 'none';
+  if (t === 'outer_and_inner') return 'both';
+  if (t === 'inner_only') return 'inner';
   if (!t || t === 'auto_brim') return 'auto';
   return 'outer';
+}
+
+/** Only settings that can vary independently across objects in the same solve. */
+export function objectProcess(meta: (key: string) => string | undefined): ObjectProcess | undefined {
+  const out: ObjectProcess = {};
+  const type = meta('brim_type');
+  if (type && type !== 'default' && type !== 'inherit') out.brimType = brimTypeOf(type);
+  const number = (key: string) => {
+    const value = meta(key)?.trim();
+    return value ? Number(value) : NaN;
+  };
+  const width = number('brim_width');
+  if (Number.isFinite(width) && width >= 0) out.brimWidth = width;
+  const density = meta('sparse_infill_density')?.trim().replace(/%$/, '').trim();
+  if (density && +density >= 0 && +density <= 100) out.infill = +density / 100;
+  for (const [key, field] of [['wall_loops', 'wallLoops'], ['top_shell_layers', 'topLayers'], ['bottom_shell_layers', 'bottomLayers']] as const) {
+    const v = number(key);
+    if (Number.isInteger(v) && v >= 0) out[field] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 export function buildSettings(printerId: string, filamentName: string, processName: string, plate: PlateType): SimSettings {
