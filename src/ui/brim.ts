@@ -1,9 +1,9 @@
 // Draws the brim the slicer would print around a part: its first-layer outline grown outward by the brim
-// width, outer edge only (Bambu's auto and outer brims), as a flat sheet on the plate. Which width a part
+// width on the selected edges, as a flat sheet on the plate. Which width a part
 // gets (auto brim per part, a set width, or none) is decided in sim/autobrim.ts, the same as the simulation.
 
 import * as THREE from 'three';
-import { brimWidthFor, firstLayer } from '../sim/autobrim';
+import { brimWidthFor, exterior, firstLayer } from '../sim/autobrim';
 import type { MeshData, SimSettings } from '../sim/types';
 
 /** The brim as a mesh in the part's own coordinates, or null when the part gets none. */
@@ -15,18 +15,9 @@ export function brimMesh(mesh: MeshData, s: SimSettings, color: THREE.ColorRepre
   if (!fl) return null;
   const { inside, W, H, cell } = fl;
 
-  // close holes: anything empty that the outside can't reach belongs to the part (outer brim only)
-  const outside = new Uint8Array(W * H);
-  const stack: number[] = [];
-  const seed = (i: number) => { if (!inside[i] && !outside[i]) { outside[i] = 1; stack.push(i); } };
-  for (let c = 0; c < W; c++) { seed(c); seed((H - 1) * W + c); }
-  for (let r = 0; r < H; r++) { seed(r * W); seed(r * W + W - 1); }
-  while (stack.length) {
-    const i = stack.pop()!, c = i % W, r = (i - c) / W;
-    if (c > 0) seed(i - 1);
-    if (c < W - 1) seed(i + 1);
-    if (r > 0) seed(i - W);
-    if (r < H - 1) seed(i + W);
+  const outside = exterior(inside, W, H);
+  if (s.process.brimType === 'inner' || s.process.brimType === 'both') {
+    for (let i = 0; i < inside.length; i++) outside[i] = !inside[i] && (s.process.brimType === 'both' || !outside[i]) ? 1 : 0;
   }
 
   // distance from the part, in cells (exact Euclidean, Felzenszwalb & Huttenlocher)

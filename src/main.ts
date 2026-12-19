@@ -8,11 +8,12 @@ import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles
 import { buildLibrary, forget, permission, recall, remember, scanEntry, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
 import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type OrientResult } from './io/orient';
-import { buildFit, centreOnPlate, orientObject, placement, plateMarks, plateMesh, plateOrigin, relayout, scaledBase, scaleObject, SCALE_MAX, SCALE_MIN, toObject, type PlateLayout, type SceneObject } from './io/plates';
+import { buildFit, centreOnPlate, orientObject, placement, plateMarks, plateMesh, plateOrigin, plateSettings, relayout, scaledBase, scaleObject, SCALE_MAX, SCALE_MIN, toObject, type PlateLayout, type SceneObject } from './io/plates';
 import { HOLDS_BELOW, liftKind, pieceKind, type LiftKind } from './sim/lift';
+import { TOPPLE_CAUTION } from './sim/warp';
 import { SAMPLES } from './io/samples';
 import { MAX_DX } from './sim/voxelize';
-import { defaultOn, defaultParams, glueNotForPlate, optimize, removalAdvice, removalTemps, reusingEvaluate, sensitivity, setParam, type OptContext } from './sim/optimize';
+import { defaultOn, defaultParams, glueNotForPlate, optimize, removalAdvice, removalTemps, resizedBrim, reusingEvaluate, sensitivity, setParam, type OptContext } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, RemovalAdvice, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
@@ -503,7 +504,7 @@ function optContext(mesh: MeshData, creepSubsteps: number): OptContext {
   return {
     parallel: POOL_SIZE,
     autoBrimWidth(s) {
-      const p = s.process, k = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}`;
+      const p = s.process, k = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}|${JSON.stringify(p.byPart)}`;
       if (!brimWidths.has(k)) brimWidths.set(k, Math.max(0, ...partBrims(mesh, s).map((b) => b.width)));
       return brimWidths.get(k)!;
     },
@@ -571,10 +572,11 @@ const meshId = () => {
   if (!i) meshIds.set(st.mesh, (i = ++meshSeq));
   return i;
 };
-const simKey = () => `${meshId()}|${JSON.stringify(st.settings)}`;
+const activeSettings = () => plateSettings(st.settings, st.objects, st.plateSel, layout());
+const simKey = () => `${meshId()}|${JSON.stringify(activeSettings())}`;
 const resinKey = () => `${meshId()}|${JSON.stringify({ ...st.resin, printer: st.resin.printer.id, material: st.resin.material.id, layerExposures: st.resin.layerExposures?.length ?? 0 })}`;
 /** Sensitivity and Optimize run at their own resolution, over the ticked settings. */
-const searchKey = () => `${meshId()}|${JSON.stringify(optSettings(st.settings))}|${[...st.paramsOn].sort().join()}`;
+const searchKey = () => `${meshId()}|${JSON.stringify(optSettings(activeSettings()))}|${[...st.paramsOn].sort().join()}`;
 
 /** The next-step button's face in each mode: Optimize (FDM) or Auto-fix (resin). */
 const NEXT_STEP = {
@@ -643,7 +645,7 @@ async function simulate() {
   const key = simKey();
   // When to take it off: a second run beside the main one, in the pool, trying each bed temperature
   // at removal. The main result keeps the calibration's removal temperature.
-  const settings = st.settings, temps = removalTemps(settings);
+  const settings = activeSettings(), temps = removalTemps(settings);
   let sweepF = 0, mainDone = false;
   const sweepStage = 'Working out when to take it off';
   const sweep = temps.length < 2 ? Promise.resolve(null)
@@ -1117,7 +1119,7 @@ async function runSensitivity() {
   const sensNote = `Tries each setting at both ends of its range, ${POOL_SIZE > 1 ? `${POOL_SIZE} simulations at a time` : 'one simulation at a time'}: up to a minute or two for a large part.`;
   showProgress('Sensitivity sweep', 0, true, { detail: 'Starting', note: sensNote });
   try {
-    const m = await sensitivity(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), params, (f, detail) => showProgress('Sensitivity sweep', f, true, { detail, note: sensNote }));
+    const m = await sensitivity(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(activeSettings()), params, (f, detail) => showProgress('Sensitivity sweep', f, true, { detail, note: sensNote }));
     st.sens = { baseline: m.baseline, entries: m.entries };
     lastRun.sens = key;
     st.tab = 'sens';
@@ -1134,7 +1136,7 @@ async function runOptimize() {
   const optNote = 'This takes a few minutes. Large or tall parts take longest; you can keep using your computer meanwhile.';
   showProgress('Optimising', 0, true, { detail: 'Starting', note: optNote });
   try {
-    st.opt = await optimize(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(st.settings), activeParams(), OPT_MAX_EVALS, (f, detail) => showProgress('Optimising', f, true, { detail, note: optNote }));
+    st.opt = await optimize(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(activeSettings()), activeParams(), OPT_MAX_EVALS, (f, detail) => showProgress('Optimising', f, true, { detail, note: optNote }));
     st.optState = 'new';
     lastRun.opt = key;
     showTab('opt');
@@ -1282,7 +1284,7 @@ function setScene(lm: Pick<LoadedModel, 'name' | 'parts' | 'plates' | 'layoutBed
   st.modelName = lm.name;
   st.plates = Math.max(1, lm.plates);
   const L = layout();
-  const objs = lm.parts.map((p) => toObject(p.mesh, nextObjectId++, p.name));
+  const objs = lm.parts.map((p) => toObject(p.mesh, nextObjectId++, p.name, p.process));
   if (lm.layoutBed) {
     // a Bambu Studio project: parts are where the project put them, on its plates
     const b = lm.layoutBed;
@@ -2024,10 +2026,13 @@ function section(title: string, fields: Field[], open = true, extra = '') {
 /** The brim each part on the selected plate gets from the current settings (auto: per part, as the slicer decides). */
 function platePartBrims() {
   const s = st.settings, L = layout();
-  return st.objects.filter((o) => placement(o, L).plate === st.plateSel).map((o) => ({
-    name: o.name,
-    width: brimWidthFor(s.process.brimType === 'auto' ? firstLayer(o.mesh, s.process.firstLayerHeight, 0, 600) : null, s),
-  }));
+  return st.objects.filter((o) => placement(o, L).plate === st.plateSel).map((o) => {
+    const local = { ...s, process: { ...s.process, ...o.process } };
+    return {
+      name: o.name,
+      width: brimWidthFor(local.process.brimType === 'auto' ? firstLayer(o.mesh, local.process.firstLayerHeight, 0, 600) : null, local),
+    };
+  });
 }
 /** Under the Brim choice in auto mode: what auto gives each part, so it's clear why there is (or isn't) one. */
 function autoBrimNote() {
@@ -2168,19 +2173,23 @@ function renderSidebar() {
   ]));
 
   // Process
+  const part = selectedPart();
+  const local = part?.process;
+  const proc = local ? { ...s.process, ...local } : s.process;
+  const edit = local ?? s.process;
   sb.appendChild(section('Part & process', [
     { label: 'Layer height (mm)', kind: 'number', min: 0.04, max: 0.6, step: 0.02, get: () => s.process.layerHeight, set: (v) => { s.process.layerHeight = v; } },
-    { label: 'Wall loops', kind: 'number', min: 1, max: 10, step: 1, get: () => s.process.wallLoops, set: (v) => { s.process.wallLoops = Math.round(v); } },
-    { label: 'Sparse infill (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => Math.round(s.process.infill * 100), set: (v) => { s.process.infill = v / 100; } },
-    { label: 'Top / bottom shell layers', kind: 'text', get: () => `${s.process.topLayers} / ${s.process.bottomLayers}`, set: (v: string) => { const [a, b] = v.split('/').map((x) => parseInt(x, 10)); if (a >= 0) s.process.topLayers = a; if (b >= 0) s.process.bottomLayers = b; } },
+    { label: 'Wall loops', kind: 'number', min: 1, max: 10, step: 1, get: () => proc.wallLoops, set: (v) => { edit.wallLoops = Math.round(v); } },
+    { label: 'Sparse infill (%)', kind: 'number', min: 0, max: 100, step: 5, get: () => Math.round(proc.infill * 100), set: (v) => { edit.infill = v / 100; } },
+    { label: 'Top / bottom shell layers', kind: 'text', get: () => `${proc.topLayers} / ${proc.bottomLayers}`, set: (v: string) => { const [a, b] = v.split('/').map((x) => parseInt(x, 10)); if (a >= 0) edit.topLayers = a; if (b >= 0) edit.bottomLayers = b; } },
     {
       label: 'Brim', kind: 'select', rebuild: true,
-      options: [{ value: 'auto', label: 'Auto (as Bambu Studio decides)' }, { value: 'outer', label: 'Outer brim' }, { value: 'none', label: 'None' }],
-      get: () => s.process.brimType, set: (v: string) => { s.process.brimType = v as BrimType; },
-      hint: s.process.brimType === 'auto' ? autoBrimNote() : undefined,
+      options: [{ value: 'auto', label: 'Auto (as Bambu Studio decides)' }, { value: 'outer', label: 'Outer brim' }, { value: 'inner', label: 'Inner brim' }, { value: 'both', label: 'Outer and inner brim' }, { value: 'none', label: 'None' }],
+      get: () => proc.brimType, set: (v: string) => { edit.brimType = v as BrimType; },
+      hint: proc.brimType === 'auto' ? autoBrimNote() : undefined,
     },
-    { label: 'Brim width (mm)', kind: 'number', min: 1, max: 30, step: 1, get: () => s.process.brimWidth, set: (v) => { s.process.brimWidth = v; }, show: s.process.brimType === 'outer' },
-  ], false));
+    { label: 'Brim width (mm)', kind: 'number', min: 1, max: 30, step: 1, get: () => proc.brimWidth, set: (v) => { edit.brimWidth = v; }, show: proc.brimType !== 'none' && proc.brimType !== 'auto' },
+  ], false, local ? `<p class="note">Brim, infill and shell settings for <b>${esc(part!.name)}</b> include 3MF overrides. Edits to these fields affect this object.</p>` : ''));
 
   // Advanced
   const m = s.material, c = s.calib;
@@ -2191,6 +2200,7 @@ function renderSidebar() {
     { label: 'Young’s modulus (MPa)', kind: 'number', min: 10, max: 20000, step: 50, get: () => m.E, set: (v) => { m.E = v; } },
     { label: 'Bed adhesion (MPa)', kind: 'number', min: 0.01, max: 5, step: 0.05, get: () => m.adhesion, set: (v) => { m.adhesion = v; } },
     { label: 'Adhesion scale', kind: 'number', min: 0.1, max: 10, step: 0.1, get: () => c.adhesionScale, set: (v) => { c.adhesionScale = v; } },
+    { label: 'Sideways nozzle force (N)', kind: 'number', min: 0, max: 20, step: 0.1, get: () => c.nozzleForce, set: (v) => { c.nozzleForce = v; }, hint: 'Assumed push at the top of each part. The 1 N default is an uncalibrated scenario. Set to 0 to disable the knock-over check.' },
     { label: 'Shrinkage scale', kind: 'number', min: 0.1, max: 5, step: 0.1, get: () => c.shrinkScale, set: (v) => { c.shrinkScale = v; } },
     { label: 'Relaxation scale', kind: 'number', min: 0.01, max: 100, step: 0.1, get: () => c.relaxScale, set: (v) => { c.relaxScale = v; }, hint: 'Multiplies the time fresh material takes to relax its shrinkage near the stress-free temperature: higher = less relief.' },
     { label: 'Creep scale', kind: 'number', min: 0, max: 1000, step: 0.1, get: () => c.creepScale, set: (v) => { c.creepScale = v; }, hint: 'Multiplies the time warm material takes to give way under the stress the rest of the part puts on it, over the print: higher = less creep, 0 = none.' },
@@ -2328,13 +2338,13 @@ function statusOf(k: LiftKind) {
 }
 
 /** Each part on the simulated plate with its own verdict, worst first. Pieces are matched to the plate's parts by where they stand. */
-function partVerdicts(m: Metrics): { name: string; kind: LiftKind; peelRisk: number }[] {
+function partVerdicts(m: Metrics) {
   const ps = m.pieces ?? [];
   if (ps.length < 2) return [];
   const L = layout();
   const [ox, oy] = plateOrigin(st.plateSel, L);
   const on = st.objects.filter((o) => placement(o, L).plate === st.plateSel);
-  const byObj = new Map<string, { name: string; kind: LiftKind; peelRisk: number }>();
+  const byObj = new Map<string, { name: string; kind: LiftKind; peelRisk: number; toppleRisk: number }>();
   const rank: Record<LiftKind, number> = { holds: 0, eases: 1, marginal: 2, slight: 3, lifts: 4, off: 5 };
   ps.forEach((p, i) => {
     let o: SceneObject | null = null, best = Infinity;
@@ -2345,7 +2355,10 @@ function partVerdicts(m: Metrics): { name: string; kind: LiftKind; peelRisk: num
     }
     const key = o ? `o${o.id}` : `p${i}`;
     const k = pieceKind(p, m), prev = byObj.get(key);
-    if (!prev || rank[k] > rank[prev.kind] || (rank[k] === rank[prev.kind] && p.peelRisk > prev.peelRisk)) byObj.set(key, { name: o?.name ?? `Piece ${i + 1}`, kind: k, peelRisk: p.peelRisk });
+    const toppleRisk = Math.max(prev?.toppleRisk ?? 0, p.toppleRisk);
+    if (!prev || rank[k] > rank[prev.kind] || (rank[k] === rank[prev.kind] && p.peelRisk > prev.peelRisk)) {
+      byObj.set(key, { name: o?.name ?? `Piece ${i + 1}`, kind: k, peelRisk: p.peelRisk, toppleRisk });
+    } else prev.toppleRisk = toppleRisk;
   });
   return [...byObj.values()].sort((a, b) => rank[b.kind] - rank[a.kind] || b.peelRisk - a.peelRisk);
 }
@@ -2365,7 +2378,7 @@ function renderMetrics() {
   const r = st.result;
   if (!r) {
     host.innerHTML = st.mesh
-      ? `<p class="muted">Ready. Press <b>Simulate</b> to run the print. <b>Sensitivity</b> shows which settings matter for this part; <b>Optimize</b> searches for settings that minimise warping.</p>`
+      ? `<p class="muted">Ready. Press <b>Simulate</b> to check warping and knock-over risk. <b>Sensitivity</b> shows which settings matter. <b>Optimize</b> searches for settings that reduce both risks.</p>`
       : `<p class="muted">Load a model (or pick a sample part on the left), choose your printer and filament, then press <b>Simulate</b>.</p>`;
     return;
   }
@@ -2373,10 +2386,16 @@ function renderMetrics() {
   const sRisk = statusOf(liftKind(m).kind);
   const curl = m.rockAfter >= 0 ? 'edges curl up' : 'edges curl down';
   const byPart = partVerdicts(m);
+  const high = m.toppleRisk >= 1, caution = m.toppleRisk >= TOPPLE_CAUTION;
+  const post = m.pieces.find(p => p.toppleRisk === m.toppleRisk);
   host.innerHTML = `
     <div class="tile"><div class="k">Peel risk while printing${byPart.length > 1 ? ' (worst part)' : ''}</div><div class="v">${formatMetric(m.peelRisk, true)}</div>
       <div class="s"><span class="status-dot" style="background:${sRisk.color}"></span>${sRisk.icon} ${sRisk.label}</div></div>
-    ${byPart.length > 1 ? `<div class="tile"><div class="k">By part</div>${byPart.map((p) => { const s = statusOf(p.kind); return `<div class="s"><span class="status-dot" style="background:${s.color}"></span>${s.icon} ${esc(p.name)}: ${s.label} (${formatMetric(p.peelRisk, true)})</div>`; }).join('')}</div>` : ''}
+    ${m.nozzleForce && post ? `<div class="tile"><div class="k">Knock-over load${byPart.length > 1 ? ' (worst part)' : ''}</div>
+      <div class="v">${formatMetric(m.toppleRisk, true)}</div>
+      <div class="s" style="color:var(--${high ? 'critical' : caution ? 'warning' : 'good'})">${high ? 'High knock-over risk' : caution ? 'Limited margin' : 'Below caution level'}</div>
+      <div class="s muted" title="100% reaches the estimated tipping limit of the bonds still attached after thermal peeling.">Assumed ${m.nozzleForce} N at ${post.height.toFixed(1)} mm</div></div>` : ''}
+    ${byPart.length > 1 ? `<div class="tile"><div class="k">By part</div>${byPart.map((p) => { const s = statusOf(p.kind); return `<div class="s"><span class="status-dot" style="background:${s.color}"></span>${esc(p.name)} · Peel ${formatMetric(p.peelRisk, true)} (${s.label})${m.nozzleForce ? ` · Knock-over ${formatMetric(p.toppleRisk, true)}` : ''}</div>`; }).join('')}</div>` : ''}
     ${m.offBed
       ? `<div class="tile"><div class="k">Corner lift on bed</div><div class="v">Comes off</div>
       <div class="s muted">${(m.detachedFraction * 100).toFixed(0)}% of first layer let go</div></div>
@@ -2513,7 +2532,16 @@ function optSummary(o: OptimizeResult) {
 
 function applyOpt(o: OptimizeResult) {
   // only what the suggestion changes: an unchanged auto brim stays auto
-  for (const [k, v] of Object.entries(o.values)) if (v !== o.baseValues[k as ParamKey]) setParam(st.settings, k as ParamKey, v!);
+  for (const [k, v] of Object.entries(o.values)) {
+    if (v === o.baseValues[k as ParamKey]) continue;
+    if (k === 'brimWidth' && st.objects.some(obj => obj.process && placement(obj, layout()).plate === st.plateSel)) {
+      // The search tried a uniform brim on this plate. Preserve other plates' defaults.
+      for (const obj of st.objects) if (placement(obj, layout()).plate === st.plateSel) {
+        const brimType = resizedBrim(obj.process?.brimType ?? st.settings.process.brimType, v!);
+        obj.process = { ...obj.process, brimType, brimWidth: v || obj.process?.brimWidth || st.settings.process.brimWidth };
+      }
+    } else setParam(st.settings, k as ParamKey, v!);
+  }
   st.optState = 'applied';
   lastRun.applied = searchKey();
   renderOptBanner();
@@ -2585,11 +2613,13 @@ function renderOpt(host: HTMLElement, o: OptimizeResult) {
       </div>
       <table class="data opt-table"><tr><th>Result (fast resolution)</th><th>${was}</th><th>Suggested</th></tr>
         ${mrow('Peel risk', o.baseline.peelRisk, o.best.peelRisk, '', true)}
+        ${o.best.nozzleForce ? mrow(`Knock-over before peeling (${o.best.nozzleForce} N)`, o.baseline.toppleRisk, o.best.toppleRisk, '', true) : ''}
         ${mrow('Distortion after removal', o.baseline.flatnessAfter, o.best.flatnessAfter, ' mm')}
         ${mrow('Chamber air', o.baseline.chamberTemp, o.best.chamberTemp, ' °C')}
         ${mrow('Warp score', o.baseline.score, o.best.score, '')}
       </table>
     </div>
+    ${o.best.toppleRisk >= TOPPLE_CAUTION ? '<p class="note"><b>Knock-over risk remains.</b> Try a lower orientation or brace the part with supports. Check the sliced first layer before printing.</p>' : ''}
     ${o.removal ? removalHtml(o.removal, sum.better) : ''}
     <p class="note">${o.evaluations} simulations. Score effect is how much worse the suggestion gets without that one change; changes help each other, so the effects don't add up to the total. Suggested settings respect the material’s chamber limit; part-fan max is kept at ≥30% for overhangs and bridges; still check quality if fan speeds dropped a lot.</p>`;
   const apply = host.querySelector<HTMLButtonElement>('#btn-apply');
@@ -2661,6 +2691,10 @@ function advice(r: SimResult): string[] {
   const out: string[] = [];
   const { kind, worst: w } = liftKind(m);
   const parts = partVerdicts(m);
+  if (m.toppleRisk >= TOPPLE_CAUTION) {
+    const name = parts.find(p => p.toppleRisk === m.toppleRisk)?.name;
+    out.push(`<b>${name ? esc(name) + ' · ' : ''}Knock-over risk.</b> A sideways nozzle push near the top could lever the base loose. Try <b>Optimize</b> with brim width and bed temperature enabled, or print on a wider face. The push is an assumption you can adjust under Material model &amp; calibration.`);
+  }
   const which = parts.length > 1 ? (() => { const p = parts.find((x) => x.kind === kind && x.peelRisk === w.peelRisk) ?? parts[0]; return `${esc(p.name)}: `; })() : '';
   const peel = `peel load ${formatMetric(w.peelRisk, true)} of bond strength`;
   const letGo = `${(w.detachedFraction * 100).toFixed(w.detachedFraction < 0.1 ? 1 : 0)}% of the first layer`;
@@ -2669,7 +2703,7 @@ function advice(r: SimResult): string[] {
   else if (m.offBed) out.push(`The first layer lets go almost everywhere (${(m.detachedFraction * 100).toFixed(0)}% of it; peel load ${formatMetric(m.peelRisk, true)} of bond strength): expect the part to come off the bed partway through the print. Bed bond colours show the last simulated contacts on the original shape. Lift and distortion are unavailable.`);
   else if (w.peelRisk > 1) out.push(`${which}The first layer is overloaded at the edges (${peel}): corners will lift${w.runaway ? ' and the peel keeps spreading' : ''}.`);
   else if (w.peelRisk >= HOLDS_BELOW) out.push(`${which}Edges are close to letting go (${peel}). Parts at this load have both held and lifted in test prints: small changes in bed cleanliness or drafts may tip it over, so treat it as likely to lift.`);
-  else out.push(`The first layer should hold (${peel}${parts.length > 1 ? ', worst part' : ''}).`);
+  else out.push(`The first layer should resist thermal peel (${peel}${parts.length > 1 ? ', worst part' : ''}).`);
   if (!m.offBed) out.push(`After removal and cool-down the bottom deviates ${m.flatnessAfter.toFixed(2)} mm from flat (${m.rockAfter >= 0 ? 'edges curling up' : 'edges curling down'}).`);
   if (w.peelRisk >= HOLDS_BELOW && kind !== 'eases') {
     const ideas: string[] = [];

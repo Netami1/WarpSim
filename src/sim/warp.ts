@@ -1,6 +1,6 @@
 import { assemble, BRIM_JOINT_MPA, bondTension, bottomFaceStrain, buildFEModel, elemPlaneStrain, peelUse, solveFree, solveOnBed, type FEModel } from './mechanics';
 import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
-import { partBrims, type PartBrim } from './autobrim';
+import { exterior, partBrims, type PartBrim } from './autobrim';
 import type { MeshData, Metrics, PieceMetrics, QuickBed, SimResult, SimSettings } from './types';
 import { chooseResolution, computeFill, voxelize, type VoxelModel } from './voxelize';
 
@@ -39,7 +39,7 @@ export class WarpSession {
   /** The brim each part gets (auto brim per part, like the slicer); cached, the first layer takes a moment to fill. */
   partBrims(s: SimSettings) {
     const p = s.process;
-    const key = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}`;
+    const key = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}|${JSON.stringify(p.byPart)}`;
     if (key !== this.brimKey) { this.brims = partBrims(this.mesh, s); this.brimKey = key; }
     return this.brims;
   }
@@ -48,16 +48,18 @@ export class WarpSession {
     const brims = this.partBrims(s);
     const key = `${this.vmKey}|${JSON.stringify(brims)}`;
     if (key !== this.feKey || !this.fe) {
-      const { dx, origin } = vm.grid;
-      // a bottom voxel takes the brim of the part whose first layer it sits in (the smallest, where they overlap)
-      const brimAt = (e: number) => {
-        const x = origin[0] + (vm.vi[e] + 0.5) * dx, y = origin[1] + (vm.vj[e] + 0.5) * dx;
-        let w = 0, area = Infinity;
-        for (const b of brims) {
-          const a = (b.x1 - b.x0) * (b.y1 - b.y0);
-          if (x >= b.x0 - dx && x <= b.x1 + dx && y >= b.y0 - dx && y <= b.y1 + dx && a < area) { w = b.width; area = a; }
-        }
-        return w;
+      const byPart = new Map(brims.map(b => [b.part, b]));
+      const { nx, ny } = vm.grid;
+      const outside = brims.some(b => b.type !== 'both')
+        ? exterior(Uint8Array.from(vm.map.subarray(0, nx * ny), v => Number(v >= 0)), nx, ny) : null;
+      const brimAt = (e: number, dir: number) => {
+        const b = byPart.get(vm.part?.[e] ?? 0);
+        if (!b) return 0;
+        if (b.type === 'both') return b.width;
+        const x = vm.vi[e] + (dir === 0 ? -1 : dir === 1 ? 1 : 0);
+        const y = vm.vj[e] + (dir === 2 ? -1 : dir === 3 ? 1 : 0);
+        const outer = x < 0 || x >= nx || y < 0 || y >= ny || !!outside![x + y * nx];
+        return outer === (b.type !== 'inner') ? b.width : 0;
       };
       this.fe = buildFEModel(vm, brimAt);
       this.feKey = key;
@@ -383,7 +385,7 @@ export class WarpSession {
     for (let v = 0; v < n; v++) if (th.depositTime[v] > doneAt[vm.comp[v]]) doneAt[vm.comp[v]] = th.depositTime[v];
     const uzBottom = new Float64Array(nb);
     for (let b = 0; b < nb; b++) uzBottom[b] = bed.u[3 * fe.bottom[b] + 2];
-    const metrics = bedMetrics(fe, vm.grid.origin, { uz: uzBottom, state: bed.state, use: bed.use, useBonded: bed.useBonded, runaway: bed.runaway }, doneAt, {
+    const metrics = bedMetrics(fe, vm.grid.origin, capacity, s.calib.nozzleForce, { uz: uzBottom, state: bed.state, use: bed.use, useBonded: bed.useBonded, runaway: bed.runaway }, doneAt, {
       flatnessAfter: flat.pv, rockAfter: flat.edgeRise, maxDispAfter, printTime: th.printTime, chamberTemp: th.chamberTemp, coolTime: th.coolTime,
     });
     const detachedFraction = metrics.detachedFraction;
@@ -425,7 +427,7 @@ export class WarpSession {
    * The metrics of a quick run (full = false) of `s`, from the bed solve of a quick run of settings that
    * differ from `s` only in glue stick or brim (see mechanicsKey): exactly what run(s) would give.
    * Those only set how much the bonds hold. A quick run solves the part fully bonded, so it moves the
-   * same either way and only the peel figures, demand over capacity, change.
+   * same either way. Recalculate peel and knock-over load with the new capacities.
    */
   rescore(s: SimSettings, from: QuickBed): Metrics {
     const vm = this.voxels(s);
@@ -436,7 +438,7 @@ export class WarpSession {
     const state = new Uint8Array(nb).fill(1), tension = new Float64Array(nb), use = new Float64Array(nb);
     for (let b = 0; b < nb; b++) tension[b] = bondTension(kBond[b], from.uz[b]);
     peelUse(fe, state, tension, capacity, use);
-    return bedMetrics(fe, vm.grid.origin, { uz: from.uz, state, use, useBonded: use, runaway: false }, from.doneAt, from.metrics);
+    return bedMetrics(fe, vm.grid.origin, capacity, s.calib.nozzleForce, { uz: from.uz, state, use, useBonded: use, runaway: false }, from.doneAt, from.metrics);
   }
 }
 
@@ -445,7 +447,8 @@ export class WarpSession {
  * run but for how much the bonds hold, so one is scored from the other (WarpSession.rescore).
  */
 export function mechanicsKey(s: SimSettings): string {
-  return JSON.stringify({ ...s, bed: { ...s.bed, glue: false }, process: { ...s.process, brimType: 'none', brimWidth: 0 } });
+  const byPart = s.process.byPart?.map(({ brimType, brimWidth, ...rest }) => rest);
+  return JSON.stringify({ ...s, bed: { ...s.bed, glue: false }, process: { ...s.process, byPart, brimType: 'none', brimWidth: 0 } });
 }
 
 /** What each bottom node's bond can carry before it lets go (N), and its stiffness. */
@@ -471,7 +474,35 @@ function bonds(vm: VoxelModel, fe: FEModel, s: SimSettings) {
 interface BedOutcome { uz: Float64Array; state: Uint8Array; use: Float64Array; useBonded: Float64Array; runaway: boolean }
 
 /** A run's metrics from its bed solve, when each piece was done, and the figures from the rest of the run. */
-function bedMetrics(fe: FEModel, origin: number[], bed: BedOutcome, doneAt: Float64Array, rest: Pick<Metrics, 'flatnessAfter' | 'rockAfter' | 'maxDispAfter' | 'printTime' | 'chamberTemp' | 'coolTime'>): Metrics {
+/**
+ * Approximate the remaining contact by a rectangle with the same
+ * total bond strength and weakest principal second moment. For a rectangle the RMS
+ * distance from its centre line is width / sqrt(12), and a linear traction profile
+ * reaches the edge strength at moment = total strength * width / 6 (N mm).
+ * Brim forces act at the joint, where they enter the part.
+ */
+function resistingMoment(xy: Float64Array, capacity: Float64Array, nodes: number[]) {
+  let force = 0, sx = 0, sy = 0;
+  for (const b of nodes) {
+    force += capacity[b];
+    sx += capacity[b] * xy[2 * b];
+    sy += capacity[b] * xy[2 * b + 1];
+  }
+  if (force <= 0) return 0;
+  let xx = 0, yy = 0, cross = 0;
+  for (const b of nodes) {
+    const x = xy[2 * b] - sx / force, y = xy[2 * b + 1] - sy / force;
+    xx += capacity[b] * x * x;
+    yy += capacity[b] * y * y;
+    cross += capacity[b] * x * y;
+  }
+  const weak = (xx + yy - Math.hypot(xx - yy, 2 * cross)) / 2;
+  return Math.sqrt(force * Math.max(0, weak) / 3);
+}
+
+export const TOPPLE_CAUTION = 0.7;
+
+function bedMetrics(fe: FEModel, origin: number[], capacity: Float64Array, nozzleForce = 1, bed: BedOutcome, doneAt: Float64Array, rest: Pick<Metrics, 'flatnessAfter' | 'rockAfter' | 'maxDispAfter' | 'printTime' | 'chamberTemp' | 'coolTime'>): Metrics {
   const nb = fe.bottom.length;
   let maxLift = 0, aTot = 0, aDet = 0, peakUse = 0;
   for (let b = 0; b < nb; b++) {
@@ -490,24 +521,37 @@ function bedMetrics(fe: FEModel, origin: number[], bed: BedOutcome, doneAt: Floa
     return v.slice(0, k).reduce((a, b) => a + b, 0) / Math.min(k, Math.max(1, v.length));
   };
   const pieces: PieceMetrics[] = [];
+  const heights = new Float64Array(fe.nComp);
+  for (let i = 0; i < fe.nNodes; i++) {
+    const c = fe.nodeComp[i];
+    heights[c] = Math.max(heights[c], fe.nodeIJK[3 * i + 2] * fe.spacing[2]);
+  }
   for (let c = 0; c < fe.nComp; c++) {
+    const nodes: number[] = [];
     const use: number[] = [];
     let area = 0, det = 0, lift = 0, sx = 0, sy = 0;
     for (let b = 0; b < nb; b++) {
       if (fe.nodeComp[fe.bottom[b]] !== c) continue;
       const a = fe.bottomArea[b];
       use.push(bed.useBonded[b]);
+      // Only still-bonded contacts can resist an overturning moment. The quick
+      // solve stops before release, so its estimate describes the intact base.
+      if (bed.state[b] === 1) nodes.push(b);
       area += a; sx += a * fe.bottomXY[2 * b]; sy += a * fe.bottomXY[2 * b + 1];
       if (bed.state[b] === 2) det += a;
       lift = Math.max(lift, bed.uz[b]);
     }
     if (!use.length || area <= 0) continue; // not standing on the bed
     const [ox, oy] = origin;
-    pieces.push({ at: [ox + sx / area, oy + sy / area], area, peelRisk: topMean(use), maxLiftOnBed: lift, detachedFraction: det / area, doneTime: doneAt[c] });
+    const height = heights[c];
+    const toppleRisk = nozzleForce * height / Math.max(1e-6, resistingMoment(fe.bottomXY, capacity, nodes));
+    pieces.push({ at: [ox + sx / area, oy + sy / area], area, height, toppleRisk, peelRisk: topMean(use), maxLiftOnBed: lift, detachedFraction: det / area, doneTime: doneAt[c] });
   }
   pieces.sort((a, b) => b.area - a.area);
   const peelRisk = pieces.length ? Math.max(...pieces.map((p) => p.peelRisk)) : topMean(Array.from(bed.useBonded));
   const metrics: Metrics = {
+    nozzleForce,
+    toppleRisk: Math.max(0, ...pieces.map((p) => p.toppleRisk)),
     maxLiftOnBed: maxLift,
     detachedFraction,
     offBed: detachedFraction >= OFF_BED_FRACTION,
@@ -549,17 +593,15 @@ function pickStages(snaps: ThermalResult['snapshots'], nz: number, dz: number, s
   return out.sort((x, y) => x.slab - y.slab);
 }
 
-/**
- * Single number to minimise: distortion after removal (mm) plus the peel risk while printing, with a
- * steep extra cost once the edges would actually let go. The quick (optimizer) mode computes the same
- * quantities, except that full runs add the curl of edges that let go to the distortion, which only
- * raises the score of settings the peel risk already marks as bad, so both rank settings alike.
- */
 /** Let go over this much of the first layer and the part is taken to come off the bed (see Metrics.offBed). */
 export const OFF_BED_FRACTION = 0.9;
 
+/** Full runs include the curl and lost mechanical resistance of released contacts.
+ * Quick runs score thermal peel on the intact base before those effects occur. */
 export function scoreOf(m: Metrics): number {
-  return m.flatnessAfter + 2 * m.peelRisk + 4 * Math.max(0, m.peelRisk - 1);
+  // Leave ordinary prints alone. Seek a margin below overload on vulnerable parts.
+  const topple = 2 * Math.max(0, m.toppleRisk - TOPPLE_CAUTION) + 4 * Math.max(0, m.toppleRisk - 1);
+  return m.flatnessAfter + 2 * m.peelRisk + 4 * Math.max(0, m.peelRisk - 1) + topple;
 }
 
 /** Best-fit plane through one part's bottom face after removal: peak-to-valley and edge rise vs centre. */

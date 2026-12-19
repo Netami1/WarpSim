@@ -50,6 +50,13 @@ them. Drag a part to move it anywhere, onto another plate or off the plates. Cli
 the *Plate* menu, to select it. Only the selected plate is simulated, with all its parts together, as
 one print. Parts that stick out past a plate edge show in amber. A part belongs to the plate under
 its centre. *Add plate* adds an empty plate. Moving parts or switching plates clears the results.
+
+For Bambu Studio 3MF projects, object settings override the project defaults for brim type and
+width, sparse infill, wall loops and top and bottom shell layers. Select an object to see its
+effective settings in *Part & process*. These overrides follow the object between plates.
+Inner brims follow enclosed openings in the first layer. Outer brims follow its exterior.
+Optimize tries a common width across the selected plate and preserves inner and combined brim types.
+
 Drag the edge of the settings panel or of the results panel to resize it (double-click the edge to put it
 back); the sizes are remembered. In a narrow window the page becomes one column: the view, the results,
 then the settings.
@@ -169,9 +176,23 @@ and strips g-code and other unused keys.
      uniform shrinkage removed (the slicer's shrink compensation handles that). Curl from edges that
      let go on the bed is added on top: later layers were laid onto the lifted shape, so it stays.
 5. **Metrics**: peel risk (bond load / strength at the worst edges, fully bonded), corner lift and
-   detached area, bottom flatness after removal, and a single warp score used by the optimizer.
+   detached area, bottom flatness after removal, knock-over load, and a single warp score used by the optimizer.
    With several parts on the plate, each part's bottom flatness is measured against its own best-fit
    plane and the worst part is reported.
+
+**Knock-over load** checks each connected part separately. A horizontal push at its full height
+creates a turning moment. WarpSim estimates resistance along the weakest direction of the bonded
+footprint, including the strength of the brim joint. The percentage compares those moments.
+At 70% the app warns and Optimize starts penalizing the load. At 100% the assumed push reaches
+the estimated limit and the penalty increases. Optimize can try a brim, glue on compatible plates,
+and bed temperatures within the profile limits.
+
+The default 1 N push is an uncalibrated assumption. Change **Sideways nozzle force** under
+**Material model & calibration**, or set it to zero to disable this check. Simulate counts only
+the bonds still attached after thermal peeling. Optimize and Sensitivity use the intact base
+and score thermal peel separately. Run Simulate to check the remaining margin. The model excludes
+toolpath collisions, dynamic impacts and supports absent from the mesh. The percentage does
+not predict failure probability.
 
 The optimizer and sensitivity sweep use the fast resolution, the bonded-only solve ("quick mode") and
 at most 4 creep slices per build step, which rank settings as full runs do (ten setting changes on a

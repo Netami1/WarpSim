@@ -33,11 +33,22 @@ export function setParam(s: SimSettings, key: ParamKey, v: number) {
     case 'exhaustFan': s.cooling.exhaustFan = v; s.cooling.chamberFan = v > 0 ? 'fixed' : 'off'; break;
     case 'chamberAutoTemp': s.cooling.chamberAutoTemp = v; break;
     case 'closeFanFirstLayers': s.cooling.closeFanFirstLayers = Math.round(v); break;
-    // a set width (an outer brim); 0 = none. Auto brim is a type, not a width: see currentValue
-    case 'brimWidth': if (v > 0) { s.process.brimType = 'outer'; s.process.brimWidth = v; } else s.process.brimType = 'none'; break;
+    // A width change keeps explicit inner/combined edges. Auto and bare parts get an outer brim.
+    case 'brimWidth':
+      for (const p of s.process.byPart ?? []) {
+        p.brimType = resizedBrim(p.brimType ?? s.process.brimType, v);
+        delete p.brimWidth;
+      }
+      s.process.brimType = resizedBrim(s.process.brimType, v);
+      if (v > 0) s.process.brimWidth = v;
+      break;
     case 'infill': s.process.infill = v / 100; break;
     case 'glue': s.bed.glue = v >= 0.5; break;
   }
+}
+
+export function resizedBrim(type: SimSettings['process']['brimType'], width: number) {
+  return width <= 0 ? 'none' : type === 'inner' || type === 'both' ? type : 'outer';
 }
 
 /** Plates the maker says not to use glue stick on. */
@@ -119,7 +130,7 @@ export function reusingEvaluate(
 
 /** A setting's value as printed. With auto brim that's the widest brim auto gives a part on this plate. */
 function currentValue(ctx: OptContext, s: SimSettings, key: ParamKey) {
-  if (key === 'brimWidth' && s.process.brimType === 'auto') return ctx.autoBrimWidth(s);
+  if (key === 'brimWidth' && (s.process.brimType === 'auto' || s.process.byPart)) return ctx.autoBrimWidth(s);
   return getParam(s, key);
 }
 
@@ -209,10 +220,10 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   const steps = new Map<ParamKey, number>();
   for (const p of params) steps.set(p.key, p.boolean ? 1 : Math.max(p.step, (p.max - p.min) / 4));
   const clampQ = (p: ParamSpec, v: number) => {
-    v = Math.min(p.max, Math.max(p.min, v));
     if (p.boolean) return v >= 0.5 ? 1 : 0;
-    if (p.integer) return Math.round(v);
-    return Math.round(v / p.step) * p.step;
+    // A plate limit need not be a multiple of the search step.
+    const rounded = p.integer ? Math.round(v) : Math.round(v / p.step) * p.step;
+    return Math.min(p.max, Math.max(p.min, rounded));
   };
   const key = (v: Vals) => JSON.stringify(params.map((p) => v[p.key]));
   const seen = new Set<string>([key(bestV)]);

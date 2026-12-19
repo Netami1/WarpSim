@@ -8,7 +8,24 @@
 
 import type { MeshData, SimSettings } from './types';
 
-export type BrimType = 'auto' | 'outer' | 'none';
+export type BrimType = SimSettings['process']['brimType'];
+
+/** Empty cells reachable from the edge of the layer, excluding enclosed holes. */
+export function exterior(inside: Uint8Array, W: number, H: number) {
+  const outside = new Uint8Array(W * H);
+  const stack: number[] = [];
+  const seed = (i: number) => { if (!inside[i] && !outside[i]) { outside[i] = 1; stack.push(i); } };
+  for (let c = 0; c < W; c++) { seed(c); seed((H - 1) * W + c); }
+  for (let r = 0; r < H; r++) { seed(r * W); seed(r * W + W - 1); }
+  while (stack.length) {
+    const i = stack.pop()!, c = i % W, r = (i - c) / W;
+    if (c > 0) seed(i - 1);
+    if (c < W - 1) seed(i + 1);
+    if (r > 0) seed(i - W);
+    if (r < H - 1) seed(i + W);
+  }
+  return outside;
+}
 
 /** The first layer of a mesh, filled on a grid: a slice through the middle of the first layer. */
 export interface FirstLayer {
@@ -122,14 +139,14 @@ export function autoBrimWidth(props: { Ixx: number; Iyy: number; bboxX: number; 
 export function brimWidthFor(fl: FirstLayer | null, s: SimSettings): number {
   const t = s.process.brimType;
   if (t === 'none') return 0;
-  if (t === 'outer') return s.process.brimWidth;
+  if (t !== 'auto') return s.process.brimWidth;
   if (!fl) return 0;
   const props = sectionProps(fl);
   if (!props) return 0;
   return autoBrimWidth(props, fl.height, s.process.maxSpeed, adhesionCoeff(s.filamentType), s.process.lineWidth);
 }
 
-export interface PartBrim { width: number; x0: number; y0: number; x1: number; y1: number }
+export interface PartBrim { part: number; type: BrimType; width: number; x0: number; y0: number; x1: number; y1: number }
 
 /** Each part of a (plate) mesh with the brim it gets and its first-layer bounding box. */
 export function partBrims(mesh: MeshData, s: SimSettings): PartBrim[] {
@@ -141,8 +158,9 @@ export function partBrims(mesh: MeshData, s: SimSettings): PartBrim[] {
     const fl = firstLayer(mesh, s.process.firstLayerHeight, 0, 600, t0, t1);
     const props = fl && sectionProps(fl);
     if (!fl || !props) return;
-    const width = brimWidthFor(fl, s);
-    if (width > 0) out.push({ width, x0: props.x0, y0: props.y0, x1: props.x1, y1: props.y1 });
+    const local = s.process.byPart?.[i];
+    const width = brimWidthFor(fl, local ? { ...s, process: { ...s.process, ...local } } : s);
+    if (width > 0) out.push({ part: i, type: local?.brimType ?? s.process.brimType, width, x0: props.x0, y0: props.y0, x1: props.x1, y1: props.y1 });
   });
   return out;
 }

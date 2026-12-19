@@ -763,7 +763,8 @@ export class Viewer {
   /** Draws each part's brim from the settings: auto (per part, as Bambu Studio decides), a set width, or none. */
   setBrim(s: SimSettings) {
     const p = s.process;
-    const key = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}`;
+    const overrides = this.objects.map(o => [o.id, o.process?.brimType, o.process?.brimWidth]);
+    const key = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}|${this.lifted}|${JSON.stringify(overrides)}`;
     this.brimSettings = s;
     if (key === this.brimKey) return;
     this.brimKey = key;
@@ -772,8 +773,10 @@ export class Viewer {
 
   private attachBrim(m: THREE.Mesh) {
     this.disposeBrim(m);
-    if (!this.brimSettings) return;
-    const b = brimMesh(m.userData.mesh as MeshData, this.brimSettings, BRIM);
+    if (!this.brimSettings || this.lifted) return;
+    const s = this.brimSettings;
+    const local = this.objects.find(o => o.id === m.userData.id)?.process;
+    const b = brimMesh(m.userData.mesh as MeshData, local ? { ...s, process: { ...s.process, ...local } } : s, BRIM);
     if (b) m.add(b);
   }
   private disposeBrim(m: THREE.Mesh) {

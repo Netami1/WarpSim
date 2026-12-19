@@ -2,6 +2,8 @@ import { PEEL_LENGTH } from './mechanics';
 import type { GridInfo, MeshData, ProcessSettings, Resolution } from './types';
 
 export interface VoxelModel {
+  /** Source build item of each active voxel on a multi-object plate. */
+  part?: Uint32Array;
   grid: GridInfo;
   /** active voxel -> grid index */
   voxels: Int32Array;
@@ -142,6 +144,12 @@ export function voxelize(m: MeshData, dx: number, dz: number): VoxelModel {
   const cnt = new Uint16Array(total); // rays through some of the part in the voxel
   const lo = new Float32Array(total), hi = new Float32Array(total); // summed covered span (fractions of dz)
   const hits: number[] = [];
+  // Keep the source triangle of the entering intersection through the Z sort.
+  // A coarse cell shared by two parts takes the one covering most samples.
+  const starts = m.parts;
+  const owner = starts && starts.length > 1 ? new Uint32Array(total) : undefined;
+  const votes = owner && new Int16Array(total);
+  const source = owner && new Map<number, number>();
   // tiny irrational offsets so rays avoid passing exactly through shared edges/vertices
   const ex = dx * 1.37e-4, ey = dx * 0.91e-4;
   let leaky = false;
@@ -152,6 +160,7 @@ export function voxelize(m: MeshData, dx: number, dz: number): VoxelModel {
       for (let r = 0; r < rays; r++) {
         const px = ox + (i + ((r % S) + 0.5) / S) * dx + ex, py = oy + (j + (Math.floor(r / S) + 0.5) / S) * dx + ey;
         hits.length = 0;
+        source?.clear();
         for (const t of tris) {
           const a = idx[3 * t] * 3, b = idx[3 * t + 1] * 3, c = idx[3 * t + 2] * 3;
           const ax = p[a], ay = p[a + 1], bx = p[b], by = p[b + 1], cx = p[c], cy = p[c + 1];
@@ -161,19 +170,35 @@ export function voxelize(m: MeshData, dx: number, dz: number): VoxelModel {
           const l2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / d;
           const l3 = 1 - l1 - l2;
           if (l1 < 0 || l2 < 0 || l3 < 0) continue;
-          hits.push(l1 * p[a + 2] + l2 * p[b + 2] + l3 * p[c + 2]);
+          const z = l1 * p[a + 2] + l2 * p[b + 2] + l3 * p[c + 2];
+          hits.push(z);
+          source?.set(z, t);
         }
         if (hits.length < 2) continue;
         hits.sort((u, v) => u - v);
         if (hits.length % 2 === 1) leaky = true;
         // parity fill between pairs: each voxel the span passes through gets the length of it covered
         for (let h = 0; h + 1 < hits.length; h += 2) {
+          let part = 0;
+          if (source && starts) {
+            const t = source.get(hits[h])!;
+            let end = starts.length;
+            while (part + 1 < end) {
+              const mid = (part + end) >>> 1;
+              if (starts[mid] <= t) part = mid;
+              else end = mid;
+            }
+          }
           const z0 = (hits[h] - oz) / dz, z1 = (hits[h + 1] - oz) / dz;
           const k0 = Math.max(0, Math.floor(z0)), k1 = Math.min(nz - 1, Math.ceil(z1) - 1);
           for (let k = k0; k <= k1; k++) {
             const a0 = Math.max(z0, k) - k, a1 = Math.min(z1, k + 1) - k;
             if (a1 <= a0) continue;
             const g = i + nx * (j + ny * k);
+            if (owner && votes) {
+              if (!votes[g]) owner[g] = part;
+              votes[g] += owner[g] === part ? 1 : -1;
+            }
             vol[g] += (a1 - a0) / rays; cnt[g]++; lo[g] += a0; hi[g] += a1;
           }
         }
@@ -191,7 +216,9 @@ export function voxelize(m: MeshData, dx: number, dz: number): VoxelModel {
   }
 
   // keep only voxels face-connected to something touching the bed (floating islands would print on supports)
-  return voxelModel(solid, grid, warnings, true, cover);
+  const vm = voxelModel(solid, grid, warnings, true, cover);
+  if (owner) vm.part = Uint32Array.from(vm.voxels, g => owner[g]);
+  return vm;
 }
 
 /**
@@ -288,10 +315,7 @@ export function layerFill(vm: VoxelModel, proc: ProcessSettings): { per: number;
   const n = vm.voxels.length;
   const { dx, dz } = grid;
   const per = Math.max(1, Math.round(dz / proc.layerHeight));
-  const wall = proc.wallLoops * proc.lineWidth;
-  // shells as a count of voxel layers (each voxel holds `per` of them: dz is a multiple of the layer height)
-  const topL = (proc.topLayers * proc.layerHeight * per) / dz;
-  const bottomL = (proc.bottomLayers * proc.layerHeight * per) / dz;
+  const processes = proc.byPart?.map(p => ({ ...proc, ...p }));
   // horizontal depth from the slab boundary (4-neighbour BFS, in voxels)
   const depth = new Int32Array(n).fill(-1);
   for (const slab of slabs) {
@@ -326,6 +350,10 @@ export function layerFill(vm: VoxelModel, proc: ProcessSettings): { per: number;
   const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
   const f = new Float32Array(per * n);
   for (let v = 0; v < n; v++) {
+    const local = processes?.[vm.part?.[v] ?? 0] ?? proc;
+    const wall = local.wallLoops * proc.lineWidth;
+    const topL = (local.topLayers * proc.layerHeight * per) / dz;
+    const bottomL = (local.bottomLayers * proc.layerHeight * per) / dz;
     // a voxel at the outline holds the walls in as much of its width as the part fills
     const sh = depth[v] <= 0 ? clamp01(wall / (Math.max(occ[v], 1e-3) * dx)) : clamp01((wall - depth[v] * dx) / dx);
     const l0 = zLo[v] * per, l1 = zHi[v] * per;
@@ -335,7 +363,7 @@ export function layerFill(vm: VoxelModel, proc: ProcessSettings): { per: number;
       // layers of the part below this one in the column and above it: shell within the shell count (partly, for a fractional count)
       const below = down[v] + Math.max(0, m + 0.5 - l0) - 0.5, above = up[v] + Math.max(0, l1 - m - 0.5) - 0.5;
       const sv = Math.max(clamp01(bottomL - below), clamp01(topL - above));
-      f[per * v + m] = occ[v] * Math.min(1, there) * (1 - (1 - sh) * (1 - sv) * (1 - proc.infill));
+      f[per * v + m] = occ[v] * Math.min(1, there) * (1 - (1 - sh) * (1 - sv) * (1 - local.infill));
     }
   }
   return { per, f };

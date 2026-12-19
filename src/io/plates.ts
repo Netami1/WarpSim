@@ -3,7 +3,7 @@
 // towards −Y. Bambu project files store each part at its position in that layout.
 // Only the selected plate is simulated; parts belong to the plate their centre is over.
 
-import type { MeshData } from '../sim/types';
+import type { MeshData, ObjectProcess, SimSettings } from '../sim/types';
 import type { DrainHole, PartHollow } from '../resin/partcut';
 import { cleanRotation, IDENTITY, rotateMesh, type Mat3 } from './orient';
 
@@ -11,6 +11,7 @@ export const PLATE_GAP = 0.2; // Bambu Studio LOGICAL_PART_PLATE_GAP
 
 /** A placed part: its mesh is centred on x/y = 0 and stands on z = 0; (x, y) is where that centre is. */
 export interface SceneObject {
+  process?: ObjectProcess;
   id: number;
   name: string;
   mesh: MeshData;
@@ -67,13 +68,23 @@ export function placement(o: Pick<SceneObject, 'x' | 'y' | 'half'>, L: PlateLayo
 }
 
 /** Turns a mesh in world coordinates into a part (centred, dropped onto the bed) at its current position. */
-export function toObject(m: MeshData, id: number, name: string): SceneObject {
+export function toObject(m: MeshData, id: number, name: string, process?: ObjectProcess): SceneObject {
   const p = m.positions.slice();
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < p.length; i += 3) for (let c = 0; c < 3; c++) { min[c] = Math.min(min[c], p[i + c]); max[c] = Math.max(max[c], p[i + c]); }
   const cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
   for (let i = 0; i < p.length; i += 3) { p[i] -= cx; p[i + 1] -= cy; p[i + 2] -= min[2]; }
-  return { id, name, mesh: { positions: p, indices: m.indices }, half: [(max[0] - min[0]) / 2, (max[1] - min[1]) / 2], height: max[2] - min[2], x: cx, y: cy, base: m, rot: IDENTITY.slice() };
+  return { id, name, process: process && { ...process }, mesh: { positions: p, indices: m.indices }, half: [(max[0] - min[0]) / 2, (max[1] - min[1]) / 2], height: max[2] - min[2], x: cx, y: cy, base: m, rot: IDENTITY.slice() };
+}
+
+/** Resolve overrides in plateMesh order, leaving the project's defaults intact. */
+export function plateSettings(s: SimSettings, objs: SceneObject[], plate: number, L: PlateLayout): SimSettings {
+  const on = objs.filter(o => placement(o, L).plate === plate);
+  if (!on.some(o => o.process)) return s;
+  const process = { ...s.process };
+  if (on.length === 1) Object.assign(process, on[0].process);
+  else process.byPart = on.map(o => ({ ...o.process }));
+  return { ...s, process };
 }
 
 export const SCALE_MIN = 0.1, SCALE_MAX = 10;
