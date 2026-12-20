@@ -102,7 +102,7 @@ export function chooseResolution(m: MeshData, layerHeight: number, res: Resoluti
   return { dx, dz };
 }
 
-/** A voxel the part fills less of than this (by volume) is left empty; one it fills more of is kept, its fill scaled by how much. */
+/** Minimum volume fraction for a solid voxel, except for narrow contacts and unresolved parts. */
 export const MIN_OCCUPANCY = 0.2;
 
 /**
@@ -208,16 +208,53 @@ export function voxelize(m: MeshData, dx: number, dz: number): VoxelModel {
   if (leaky) warnings.push('Mesh does not look watertight; voxel fill may have gaps.');
   const solid = new Uint8Array(total);
   const cover = { occ: new Float32Array(total), lo: new Float32Array(total), hi: new Float32Array(total) };
-  for (let g = 0; g < total; g++) {
-    // a hair under the threshold still counts, so a face exactly on it can't flip voxels column by column
-    if (vol[g] < MIN_OCCUPANCY - 1e-4) continue;
+  const keepCell = (g: number) => {
     solid[g] = 1;
     cover.occ[g] = cnt[g] / rays; cover.lo[g] = lo[g] / cnt[g]; cover.hi[g] = hi[g] / cnt[g];
+  };
+  // A hair under the threshold still counts, so a face exactly on it can't flip voxels column by column.
+  for (let g = 0; g < total; g++) if (vol[g] >= MIN_OCCUPANCY - 1e-4) keepCell(g);
+
+  // A curved foot can fall below the cutoff in every bed cell. Only if the
+  // entire base vanished, restore continuous columns of measured partial
+  // fill from the bed to the first solid slab. Never bridge an empty cell.
+  const base = Math.floor(solid.indexOf(1) / nxy) * nxy;
+  if (base > 0) {
+    for (let i = 0; i < nxy; i++) {
+      if (!solid[base + i]) continue;
+      let g = base + i;
+      while (g >= nxy && vol[g - nxy] > 0) g -= nxy;
+      if (g === i) for (; g < base; g += nxy) keepCell(g);
+    }
+    if (solid.subarray(0, nxy).includes(1)) warnings.push('Small bed contacts are approximated. Try Fine resolution to check adhesion.');
   }
 
   // keep only voxels face-connected to something touching the bed (floating islands would print on supports)
-  const vm = voxelModel(solid, grid, warnings, true, cover);
-  if (owner) vm.part = Uint32Array.from(vm.voxels, g => owner[g]);
+  if (!owner || !starts) return voxelModel(solid, grid, warnings, true, cover);
+
+  // A shared grid can lose a bolt entirely, or leave just the base of a
+  // thin flap. Compare each item's bed-connected volume with its ray samples
+  // before thresholding. Retry only items that lost most of their volume.
+  let vm = voxelModel(solid, grid, warnings.slice(), true, cover);
+  const sampled = new Float64Array(starts.length), retained = new Float64Array(starts.length);
+  for (let g = 0; g < total; g++) sampled[owner[g]] += vol[g];
+  for (const g of vm.voxels) retained[owner[g]] += vol[g];
+  const retry = Uint8Array.from(sampled, (v, i) => Number(retained[i] < v / 2));
+  if (retry.includes(1)) {
+    // Keep measured partial fill down to one full ray on an 8x8 grid.
+    // Empty cells stay empty and the same bed connectivity check still applies.
+    const cutoff = 1 / 64;
+    for (let g = 0; g < total; g++) {
+      if (retry[owner[g]] && vol[g] >= cutoff) keepCell(g);
+    }
+    warnings.push('Thin or small parts use partial voxels. Check their shape and adhesion at Fine resolution.');
+    vm = voxelModel(solid, grid, warnings, true, cover);
+  }
+  vm.part = Uint32Array.from(vm.voxels, g => owner[g]);
+  const present = new Uint8Array(starts.length);
+  for (const part of vm.part) present[part] = 1;
+  const missing = Array.from(present.keys()).filter(i => !present[i]).map(i => i + 1);
+  if (missing.length) vm.warnings.push(`Plate items omitted from simulation: ${missing.join(', ')}. Try a finer resolution or simulate them separately.`);
   return vm;
 }
 

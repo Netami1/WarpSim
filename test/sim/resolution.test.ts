@@ -36,6 +36,53 @@ function bottomAt(r: SimResult, x: number, y: number) {
 }
 
 describe('resolution', () => {
+  it('keeps a small bolt and thin flaps beside a large part at their sampled volumes', () => {
+    const m = boxes([
+      [0, 0, 0, 8, 8, 4], [16, 0, 0, 18, 2, 4],
+      [32, 0, 0, 33, 8, 4], [55, 0, 0, 56, 8, 4],
+    ]);
+    m.parts = Uint32Array.of(0, 12, 24, 36);
+    const vm = voxelize(m, 8, 1);
+    expect(vm.nComp).toBe(4);
+    expect(Array.from(vm.slabs[0], v => vm.part![v])).toEqual([0, 1, 2, 3]);
+    const volumes = [0, 0, 0, 0];
+    for (const [v, part] of vm.part!.entries()) volumes[part] += vm.occ[v] * (vm.zHi[v] - vm.zLo[v]) * 64;
+    expect(volumes).toEqual([256, 16, 32, 32]);
+    expect(vm.warnings.join(' ')).toContain('partial voxels');
+  });
+
+  it('recovers the thin body of a flap even when its wider foot survives', () => {
+    const m = boxes([[0, 0, 0, 9, 8, 1], [20, 0, 0, 24, 8, 1], [23, 0, 1, 24, 8, 9]]);
+    m.parts = Uint32Array.of(0, 12);
+    const vm = voxelize(m, 8, 1);
+    expect(vm.part!.filter(p => p === 1)).toHaveLength(9);
+    // The adjacent part's below-threshold border was not expanded.
+    expect(vm.part!.filter(p => p === 0)).toHaveLength(1);
+  });
+
+  it('warns about a missing plate item without filling the air below it', () => {
+    const m = boxes([[0, 0, 0, 8, 8, 2], [16, 0, 2, 24, 8, 4]]);
+    m.parts = Uint32Array.of(0, 12);
+    const vm = voxelize(m, 8, 1);
+    expect(Array.from(vm.part!)).toEqual([0, 0]);
+    expect(vm.warnings.join(' ')).toContain('omitted from simulation: 2');
+  });
+
+  it('preserves a narrow foot at its sampled area when every bed cell falls below the cutoff', () => {
+    const m = boxes([[0, 0, 0, 1, 8, 2], [0, 0, 2, 16, 8, 4]]);
+    const vm = voxelize(m, 8, 1);
+    expect(vm.slabs.map(s => s.length)).toEqual([1, 1, 2, 2]);
+    expect(vm.occ[vm.slabs[0][0]]).toBeCloseTo(1 / 8);
+    expect(vm.warnings.join(' ')).toContain('Small bed contacts');
+  });
+
+  it('does not bridge an empty slab to anchor a floating part', () => {
+    const m = boxes([[0, 0, 0, 1, 8, 1], [0, 0, 2, 16, 8, 4]]);
+    const vm = voxelize(m, 8, 1);
+    expect(vm.voxels).toHaveLength(0);
+    expect(vm.warnings.join(' ')).toContain('not connected to the bed');
+  });
+
   it('keeps a rib narrower than a voxel at about its own volume, wherever the grid falls', () => {
     const volume = (m: MeshData, dx: number, dz: number) => {
       const vm = voxelize(m, dx, dz);
