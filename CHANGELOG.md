@@ -4,6 +4,13 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.3.0](https://github.com/Netami1/WarpSim/compare/v1.2.0...v1.3.0) (2026-12-20)
+
+
+### Features
+
+* **fdm:** accelerate mechanical solves with WebGPU and automatic CPU fallback ([#16](https://github.com/Netami1/WarpSim/issues/16)) ([ae87fe5](https://github.com/Netami1/WarpSim/commit/ae87fe5c9ee6c0832bf3d298da6aa7b58ab3aff7))
+
 ## [1.2.0](https://github.com/Netami1/WarpSim/compare/v1.1.0...v1.2.0) (2026-12-20)
 
 
