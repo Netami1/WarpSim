@@ -1,3 +1,4 @@
+import type { Accelerator } from './multigrid';
 import { assemble, BRIM_JOINT_MPA, bondPatches, bondTension, bottomFaceStrain, buildFEModel, elemPlaneStrain, peelUse, solveFree, solveOnBed, type FEModel } from './mechanics';
 import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
 import { exterior, partBrims, type PartBrim } from './autobrim';
@@ -70,6 +71,20 @@ export class WarpSession {
 
   /** With `removalAt` (bed temperatures), also how flat the part comes out if taken off at each (SimResult.removal); the main result is then at the coldest. */
   run(s: SimSettings, progress?: Progress, full = true, removalAt?: number[]): SimResult {
+    const step = this.steps(s, progress, full, removalAt).next();
+    if (!step.done) throw Error('Unexpected async CPU solve');
+    return step.value;
+  }
+
+  async runAccelerated(gpu: Accelerator, s: SimSettings, progress?: Progress, full = true, removalAt?: number[]) {
+    const steps = this.steps(s, progress, full, removalAt, gpu);
+    for (let step = steps.next(); ; step = steps.next()) {
+      if (step.done) return step.value;
+      await step.value;
+    }
+  }
+
+  private *steps(s: SimSettings, progress: Progress | undefined, full: boolean, removalAt?: number[], gpu?: Accelerator): Generator<Promise<void>, SimResult> {
     const timings: Record<string, number> = {};
     let t0 = performance.now();
     const lap = (name: string) => { const t = performance.now(); timings[name] = Math.round(t - t0); t0 = t; };
@@ -198,16 +213,16 @@ export class WarpSession {
     const subs = creepOn ? Math.max(1, Math.round(cal.creepSubsteps || 1)) : 1;
     const snaps = th.snapshots;
     /** Solve on the bed; with `ref`, the bonds hold the bottom in-plane at ref (not at where it was printed) with `shear` of their grip. */
-    const solveAt = (guess: Float64Array | null, shear = cal.bondShear, ref?: Float64Array) => {
+    const solveAt = function* (guess: Float64Array | null, shear = cal.bondShear, ref?: Float64Array) {
       const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
       if (ref) for (let b = 0; b < nb; b++) {
         const node = fe.bottom[b], ks = kBond[b] * shear;
         st.load[3 * node] += ks * ref[3 * node]; st.load[3 * node + 1] += ks * ref[3 * node + 1];
       }
-      return solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, guess ?? undefined, 1e-4, shear).u as Float64Array;
+      return (yield* solveOnBed(fe, st.A, st.load, capacity, kBond, 1, undefined, guess ?? undefined, 1e-4, shear, gpu)).u as Float64Array;
     };
     /** Creep from the last creep time to tEnd, ending at this state; returns the solve at that end state. */
-    const creepTo = (tEnd: number, upTo: number, temp: Float32Array, relaxedNow: Float32Array) => {
+    const creepTo = function* (tEnd: number, upTo: number, temp: Float32Array, relaxedNow: Float32Array) {
       const t0 = tCreep;
       let u: Float64Array | null = null;
       for (let j = 1; j <= subs; j++) {
@@ -222,7 +237,7 @@ export class WarpSession {
         bornTo = slab;
         setState(slab, T, rel);
         if (creepOn) { doseTo(tj); creepPrep(); }
-        u = solveAt(u ?? uPrev);
+        u = yield* solveAt(u ?? uPrev);
         if (creepOn) creepCommit(u);
       }
       bornTo = upTo;
@@ -236,7 +251,7 @@ export class WarpSession {
         if (uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
       }
       bornTo = snap.slab;
-      uPrev = creepTo(snap.t, snap.slab, snap.temp, snap.relaxed);
+      uPrev = yield* creepTo(snap.t, snap.slab, snap.temp, snap.relaxed);
       count('build.stageSlabSum', snap.slab + 1);
     }
     for (let v = 0; v < n0; v++) if (vk[v] > bornTo && uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
@@ -244,7 +259,7 @@ export class WarpSession {
     let uEnd: Float64Array | null = null;
     if (creepOn) {
       // the rest of the print, to its end (the whole print, for a part lower than one build step)
-      uEnd = creepTo(th.printTime, vm.grid.nz, th.tempEnd, th.relaxedStrain);
+      uEnd = yield* creepTo(th.printTime, vm.grid.nz, th.tempEnd, th.relaxedStrain);
     }
     // what crept is part of each voxel's stress-free in-plane state from here on, like its birth strain
     tB = perfLap('build.printEnd.ms', tB);
@@ -304,7 +319,7 @@ export class WarpSession {
         creepPrep();
         // once the print is done the first layer cools and may grip the plate, holding the bottom where it was
         const grip = cal.coolGrip > cal.bondShear && uEnd;
-        creepCommit(grip ? solveAt(uEnd, cal.coolGrip, uEnd!) : solveAt(uPrev));
+        creepCommit(yield* (grip ? solveAt(uEnd, cal.coolGrip, uEnd!) : solveAt(uPrev)));
         if (sl.end) noteRemoval(sl.end);
       }
     }
@@ -328,7 +343,7 @@ export class WarpSession {
       relaxed[v] = full < 0 ? Math.min(1, Math.max(0, th.relaxedRemoval[v] / full)) : 0;
     }
     /** The part's shape once off the plate and at room temperature, from its stress-free in-plane state and relaxed strain when it came off. */
-    const freeShape = (birthR: Float64Array, relaxedR: Float32Array, curl: Float64Array | null) => {
+    const freeShape = function* (birthR: Float64Array, relaxedR: Float32Array, curl: Float64Array | null) {
       const eigOff = new Float64Array(n);
       let wsum = 0, meanOff = 0, meanXX = 0, meanYY = 0;
       for (let v = 0; v < n; v++) {
@@ -341,7 +356,7 @@ export class WarpSession {
       const birthOff = birthR.slice();
       for (let v = 0; v < n; v++) { eigOff[v] -= meanOff; birthOff[3 * v] -= meanXX; birthOff[3 * v + 1] -= meanYY; }
       const off = assemble(fe, dx, dz, mat.poisson, Eoff, eigOff, birthOff);
-      const u = solveFree(fe, off.A, off.load);
+      const u = yield* solveFree(fe, off.A, off.load, gpu);
       // Curl from edges that let go stays in the part: later layers were laid onto the lifted shape.
       // (Held parts only distort by what creep relaxed; the bonded-only quick mode adds nothing here.)
       if (curl) for (let i = 0; i < u.length; i++) u[i] += curl[i];
@@ -363,7 +378,7 @@ export class WarpSession {
     // Allow narrow peel fronts to settle before estimating the remaining grip.
     // solveOnBed exits early as soon as contacts stop changing.
     const rounds = full ? 24 : 1;
-    const bed = solveOnBed(fe, on.A, on.load, capacity, kBond, rounds, (f) => progress?.('Warp on the bed', at(SPAN.onBed, 0.55 + 0.45 * f)), undefined, 1e-5);
+    const bed = yield* solveOnBed(fe, on.A, on.load, capacity, kBond, rounds, (f) => progress?.('Warp on the bed', at(SPAN.onBed, 0.55 + 0.45 * f)), undefined, 1e-5, 1, gpu);
     lap('solveOnBed');
 
     progress?.('Warp after removal', at(SPAN.free, 0));
@@ -374,13 +389,14 @@ export class WarpSession {
     // swung back. Every calibration piece scores the same either way (they're measured on their bottom's height).
     const curl = new Float64Array(bed.u.length);
     for (let i = 2; i < curl.length; i += 3) curl[i] = bed.u[i] - bed.uBonded[i];
-    const { u: uFree, flat, shift } = freeShape(birth, th.relaxedRemoval, curl);
+    const { u: uFree, flat, shift } = yield* freeShape(birth, th.relaxedRemoval, curl);
     lap('solveFree');
     // a removal sweep: the shape after removal at each bed temperature it reached
-    const removal = th.removals ? removedAt.map((r) => {
-      const f = freeShape(r.birth, r.relaxed, curl).flat;
-      return { bedC: r.bedC, coolTime: r.t, flatnessAfter: f.pv, rockAfter: f.edgeRise };
-    }) : undefined;
+    const removal: SimResult['removal'] = th.removals ? [] : undefined;
+    if (removal) for (const r of removedAt) {
+      const f = (yield* freeShape(r.birth, r.relaxed, curl)).flat;
+      removal.push({ bedC: r.bedC, coolTime: r.t, flatnessAfter: f.pv, rockAfter: f.edgeRise });
+    }
     if (removal) lap('removalSweep');
 
     // --- metrics

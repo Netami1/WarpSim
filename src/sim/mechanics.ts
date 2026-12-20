@@ -1,5 +1,5 @@
-import { brickMatrices, pcg } from './fem';
-import { addDiag, buildMultigrid, diagOf, type BlockOp } from './multigrid';
+import { brickMatrices, pcgSteps } from './fem';
+import { addDiag, buildMultigrid, diagOf, type Accelerator, type BlockOp } from './multigrid';
 import { count, lap, now } from './perf';
 import type { VoxelModel } from './voxelize';
 
@@ -183,7 +183,7 @@ export interface BedSolve {
  * With maxRounds = 1 only the fully bonded state is solved. A bond holds the part down with kBond
  * and against sliding with shear × kBond.
  */
-export function solveOnBed(fe: FEModel, A: BlockOp, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8, onRound?: (f: number) => void, guess?: Float64Array, tol = 1e-5, shear = 1): BedSolve {
+export function* solveOnBed(fe: FEModel, A: BlockOp, load: Float64Array, capacity: Float64Array, kBond: Float64Array, maxRounds = 8, onRound?: (f: number) => void, guess?: Float64Array, tol = 1e-5, shear = 1, gpu?: Accelerator): Generator<Promise<void>, BedSolve> {
   const nb = fe.bottom.length;
   const state = new Uint8Array(nb).fill(1); // 1 bonded, 2 free, 3 free-in-contact
   // the bonds go on the diagonal of the bottom nodes: keep it as assembled to start each round from
@@ -205,9 +205,10 @@ export function solveOnBed(fe: FEModel, A: BlockOp, load: Float64Array, capacity
     }
     // coarse levels must see the current bonds, so the hierarchy is rebuilt every round
     let tP = now();
-    const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
+    const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing, gpu);
     tP = lap('mg.build.ms', tP);
-    const cg = pcg(A.n, mg.mul, load, u, mg.apply, tol, 400);
+    const cg = yield* pcgSteps(A.n, mg.mul, load, u, mg.apply, tol, 400);
+    if (gpu) checkResidual(mg.mul, u, load, tol);
     lap('pcg.bed.ms', tP);
     count('pcg.bed.solves'); count('pcg.bed.iters', cg.iterations);
     if (cg.iterations >= 400) count('pcg.bed.capped');
@@ -331,7 +332,7 @@ function findNeighbourhoods(fe: FEModel, R: number) {
 }
 
 /** Free body after removal: 3-2-1 support per connected component (supports carry ~no load). */
-export function solveFree(fe: FEModel, A: BlockOp, load: Float64Array): Float64Array {
+export function* solveFree(fe: FEModel, A: BlockOp, load: Float64Array, gpu?: Accelerator): Generator<Promise<void>, Float64Array> {
   const kPen = (() => { let s = 0; for (let i = 0; i < A.n; i++) s += diagOf(A, i); return (10 * s) / A.n; })();
   for (let c = 0; c < fe.nComp; c++) {
     // pick three well-spread bottom nodes of this component
@@ -358,11 +359,21 @@ export function solveFree(fe: FEModel, A: BlockOp, load: Float64Array): Float64A
     addDiag(A, 3 * n2 + 2, kPen);
   }
   const u = new Float64Array(A.n);
-  const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
+  const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing, gpu);
   let tP = now();
-  const cg = pcg(A.n, mg.mul, load, u, mg.apply, 1e-6, 1000);
+  const cg = yield* pcgSteps(A.n, mg.mul, load, u, mg.apply, 1e-6, 1000);
+  if (gpu) checkResidual(mg.mul, u, load, 1e-6);
   tP = lap('pcg.free.ms', tP);
   count('pcg.free.solves'); count('pcg.free.iters', cg.iterations);
   if ((globalThis as any).WARP_DEBUG) console.log('free solve', cg);
   return u;
+}
+
+// Check the actual double-precision residual, including premature PCG exits.
+function checkResidual(mul: (x: Float64Array, y: Float64Array) => void, u: Float64Array, b: Float64Array, tol: number) {
+  const ax = new Float64Array(u.length);
+  mul(u, ax);
+  let err = 0, norm = 0;
+  for (let i = 0; i < u.length; i++) { err += (ax[i] - b[i]) ** 2; norm += b[i] ** 2; }
+  if (!(Math.sqrt(err) <= tol * (Math.sqrt(norm) || 1))) throw Error('GPU solve missed tolerance');
 }

@@ -116,13 +116,22 @@ function invert(A: Float64Array, n: number): Float64Array {
 }
 
 /** Preconditioned conjugate gradients for an SPD operator `mul` (y = A x) of size n; x is used as the initial guess and overwritten. */
-export function pcg(n: number, mul: (x: Float64Array, y: Float64Array) => void, b: Float64Array, x: Float64Array, prec: (r: Float64Array, z: Float64Array) => void, tol = 1e-7, maxIt = 4000) {
+export function pcg(...args: Parameters<typeof pcgSteps>) {
+  const step = pcgSteps(...args).next();
+  if (!step.done) throw Error('Synchronous solve cannot await a preconditioner');
+  return step.value;
+}
+
+// The CPU preconditioner finishes inline. A GPU preconditioner yields only
+// while waiting for a readback, keeping the reference arithmetic shared.
+export function* pcgSteps(n: number, mul: (x: Float64Array, y: Float64Array) => void, b: Float64Array, x: Float64Array, prec: (r: Float64Array, z: Float64Array) => void | Promise<void>, tol = 1e-7, maxIt = 4000) {
   const r = new Float64Array(n), z = new Float64Array(n), p = new Float64Array(n), Ap = new Float64Array(n);
   mul(x, Ap);
   let bn = 0;
   for (let i = 0; i < n; i++) { r[i] = b[i] - Ap[i]; bn += b[i] * b[i]; }
   bn = Math.sqrt(bn) || 1;
-  prec(r, z);
+  let wait = prec(r, z);
+  if (wait) yield wait;
   let rz = 0;
   for (let i = 0; i < n; i++) { p[i] = z[i]; rz += r[i] * z[i]; }
   let it = 0, rn = 0;
@@ -135,7 +144,8 @@ export function pcg(n: number, mul: (x: Float64Array, y: Float64Array) => void, 
     rn = 0;
     for (let i = 0; i < n; i++) { x[i] += alpha * p[i]; r[i] -= alpha * Ap[i]; rn += r[i] * r[i]; }
     if (Math.sqrt(rn) < tol * bn) { it++; break; }
-    prec(r, z);
+    wait = prec(r, z);
+    if (wait) yield wait;
     let rz2 = 0;
     for (let i = 0; i < n; i++) rz2 += r[i] * z[i];
     const beta = rz2 / rz;

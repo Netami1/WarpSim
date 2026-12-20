@@ -32,3 +32,25 @@ keys as JSON for it, so the browser runs the search the harness runs:
 ```sh
 npx vite-node scripts/perf/export-case.ts -- --case leg-nobrim --out leg-nobrim.json
 ```
+
+## WebGPU comparison
+
+Run the actual FDM worker in an isolated Chrome profile served on localhost. No cross-origin
+isolation or special GPU flags are needed. Set CHROME to the executable path outside the
+default Windows installation. A hardware adapter is needed to measure acceleration.
+
+```powershell
+$env:GPU_NORMAL = "1"
+node node_modules/vite-node/vite-node.mjs scripts/perf/gpu/benchmark.ts
+```
+
+The default cases cover a 120 mm post, a broad flat plate and a mixed two-part plate.
+GPU_CASES takes a comma-separated list of the case IDs above. Simulate defaults to Normal
+resolution in this harness. Set GPU_NORMAL=0 to use the case default. GPU_OPTIMIZE=1 runs the full search at Fast resolution.
+GPU_AUTO_ONLY=1 skips the CPU reference. GPU_LOSS=1 destroys the worker's test device
+after the first submission to exercise CPU recovery. Unset it for normal comparisons.
+
+Check the gpu (preconditioner builds), cpu (CPU runs) and fallback (retries) counters
+to see which path ran. Compare contact states and maximum absolute displacement
+component differences in mm. Times include worker startup and GPU setup. Simulate
+measures the main job alone. Optimize includes its removal sweep and uses eight workers.
