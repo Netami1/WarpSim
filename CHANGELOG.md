@@ -4,6 +4,18 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.2.0](https://github.com/Netami1/WarpSim/compare/v1.1.0...v1.2.0) (2026-12-20)
+
+
+### Features
+
+* **fdm:** simplify the sidebar, edit object settings and refine knock-over estimates ([#13](https://github.com/Netami1/WarpSim/issues/13)) ([f2c34bf](https://github.com/Netami1/WarpSim/commit/f2c34bf188c6fadc40f1659207bae2a23c4c640d))
+
+
+### Performance
+
+* **fdm:** keep the optimizer's removal sweep through -R Netami1/WarpSim brim and glue changes ([#15](https://github.com/Netami1/WarpSim/issues/15)) ([5984b04](https://github.com/Netami1/WarpSim/commit/5984b04130ea2c74a25a76981e2dd8f58a340df4))
+
 ## [1.1.0](https://github.com/Netami1/WarpSim/compare/v1.0.3...v1.1.0) (2026-12-19)
 
 
