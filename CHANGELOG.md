@@ -4,6 +4,13 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.3.1](https://github.com/Netami1/WarpSim/compare/v1.3.0...v1.3.1) (2026-12-20)
+
+
+### Fixes
+
+* **fdm:** preserve narrow bed contacts and small parts on shared voxel grids ([#18](https://github.com/Netami1/WarpSim/issues/18)) ([4b9b6fe](https://github.com/Netami1/WarpSim/commit/4b9b6fe2efb824284d21bd22aa980a3b4f40478e))
+
 ## [1.3.0](https://github.com/Netami1/WarpSim/compare/v1.2.0...v1.3.0) (2026-12-20)
 
 
