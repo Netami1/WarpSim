@@ -180,6 +180,8 @@ export interface SimSettings {
   bed: BedSettings;
   calib: Calibration;
   resolution: Resolution;
+  /** Worker compute preference. Omitted = automatic. */
+  compute?: 'auto' | 'cpu';
 }
 
 export interface MeshData {
@@ -259,6 +261,7 @@ export interface GridInfo {
 }
 
 export interface SimResult {
+  backend?: 'CPU' | 'WebGPU';
   grid: GridInfo;
   /** grid index (i + nx*(j + ny*k)) per active voxel */
   voxels: Int32Array;

@@ -60,7 +60,7 @@ export function blockMul(A: BlockOp, x: Float64Array, y: Float64Array) {
 }
 
 /** One level's shape: its nodes, their neighbours, and how it hands down to the next coarser level. */
-interface Shape {
+export interface Shape {
   nN: number;
   nbr: Int32Array;
   /** grid coordinates (3 per node) */
@@ -204,8 +204,10 @@ function packedMul(L: Shape, x: Float64Array, y: Float64Array, f32 = false) {
 const slotOf = (ijk: Int32Array, I: number, J: number) =>
   (ijk[3 * J] - ijk[3 * I] + 1) + 3 * (ijk[3 * J + 1] - ijk[3 * I + 1] + 1) + 9 * (ijk[3 * J + 2] - ijk[3 * I + 2] + 1);
 
+export type Accelerator = (levels: Shape[], coarse: Float64Array) => (r: Float64Array, z: Float64Array) => Promise<void>;
+
 export interface Multigrid {
-  apply: (r: Float64Array, z: Float64Array) => void;
+  apply: (r: Float64Array, z: Float64Array) => void | Promise<void>;
   /** y = A x, as blockMul(A, x, y) gives it, from the packed copy of A */
   mul: (x: Float64Array, y: Float64Array) => void;
 }
@@ -217,7 +219,7 @@ export interface Multigrid {
  * @param dims node-grid dimensions [NX, NY, NZ]
  * @param h spacing [hx, hy, hz]
  */
-export function buildMultigrid(A: BlockOp, nodeIJK: Int32Array, dims: number[], h: number[]): Multigrid {
+export function buildMultigrid(A: BlockOp, nodeIJK: Int32Array, dims: number[], h: number[], accelerate?: Accelerator): Multigrid {
   let t = now();
   const levels = hierarchyShape(A.nbr, nodeIJK, dims, h);
   t = lap('mg.shape.ms', t);
@@ -235,7 +237,7 @@ export function buildMultigrid(A: BlockOp, nodeIJK: Int32Array, dims: number[], 
   for (let l = 0; l < levels.length; l++) { maxOf(`mg.L${l}.nN`, levels[l].nN); maxOf(`mg.L${l}.nnzBlocks`, levels[l].col.length); }
   count('mg.builds'); maxOf('mg.levels', levels.length); maxOf('mg.coarseDof', 3 * last.nN); maxOf('mg.fineDof', 3 * levels[0].nN);
   const fine = levels[0];
-  return { apply: (r, z) => vcycle(levels, coarseL, 0, r, z), mul: (x, y) => packedMul(fine, x, y) };
+  return { apply: accelerate?.(levels, coarseL) ?? ((r, z) => vcycle(levels, coarseL, 0, r, z)), mul: (x, y) => packedMul(fine, x, y) };
 }
 
 /** C = Pᵀ A P into the coarse level's blocks */

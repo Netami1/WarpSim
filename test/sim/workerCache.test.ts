@@ -5,29 +5,33 @@ import type { MeshData } from '../../src/sim/types';
 vi.mock('../../src/sim/warp', () => ({
   WarpSession: class {
     constructor(public mesh: MeshData) {}
-    run() { return this.mesh; }
+    run() { return { mesh: this.mesh }; }
   },
 }));
 
 it('reuses identical clones but invalidates a worker session on any mesh change', async () => {
-  let result: MeshData | undefined;
-  const worker = { postMessage: (m: { result: MeshData }) => { result = m.result; } };
+  const replies = new Map<number, (mesh: MeshData) => void>();
+  const worker = { postMessage: (m: { id: number; type: string; result: { mesh: MeshData } }) => {
+    if (m.type === 'simulate') replies.get(m.id)!(m.result.mesh);
+  } };
   vi.stubGlobal('self', worker);
   try {
     await import('../../src/sim/worker');
-    const simulate = (mesh: MeshData) => {
-      self.onmessage!({ data: { type: 'simulate', mesh: structuredClone(mesh) } } as MessageEvent);
-      return result;
-    };
-    const first = simulate(plate(24, 12, 2));
+    let id = 0;
+    const simulate = (mesh: MeshData) => new Promise<MeshData>(resolve => {
+      replies.set(++id, resolve);
+      self.onmessage!({ data: { id, type: 'simulate', settings: { compute: 'cpu' }, mesh: structuredClone(mesh) } } as MessageEvent);
+    });
+    // Submit both before either reply to exercise the asynchronous worker queue.
+    const [first, clone] = await Promise.all([simulate(plate(24, 12, 2)), simulate(plate(24, 12, 2))]);
     expect(first).toBeDefined();
-    expect(simulate(plate(24, 12, 2))).toBe(first);
+    expect(clone).toBe(first);
     const mesh = plate(24, 24, 2);
-    const second = simulate(mesh);
+    const second = await simulate(mesh);
     expect(second).toEqual(mesh);
     mesh.indices.reverse();
-    expect(simulate(mesh)).toEqual(mesh);
+    expect(await simulate(mesh)).toEqual(mesh);
     mesh.parts = new Uint32Array([0, 4]);
-    expect(simulate(mesh)).toEqual(mesh);
+    expect(await simulate(mesh)).toEqual(mesh);
   } finally { vi.unstubAllGlobals(); }
 });

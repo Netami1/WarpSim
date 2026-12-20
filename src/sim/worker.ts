@@ -4,6 +4,7 @@ import { hollowMesh } from '../resin/hollow';
 import { meshScores, orientCandidates, partScale, sliceScore } from '../resin/orient';
 import type { MeshData, WorkerRequest, WorkerResponse } from './types';
 import { count, perf, perfReset } from './perf';
+import { compute } from './compute';
 import { WarpSession } from './warp';
 
 let session: WarpSession | null = null;
@@ -30,7 +31,13 @@ function sessionFor(mesh: MeshData) {
   return session;
 }
 
+// One request at a time: async GPU readbacks must not interleave two
+// simulations sharing a session, hierarchy or performance counters.
+let pending = Promise.resolve();
 self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
+  pending = pending.then(() => handle(ev));
+};
+async function handle(ev: MessageEvent<WorkerRequest>) {
   const req = ev.data;
   perf.on = !!(req as { perf?: boolean }).perf;
   if (perf.on) perfReset();
@@ -50,21 +57,21 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
     }
     const s = sessionFor(req.mesh);
     if (req.type === 'simulate') {
-      const result = s.run(req.settings, progress, true);
+      const result = await compute(s, req.settings, progress, true);
       post({ id: req.id, type: 'simulate', result });
     } else if (req.type === 'evaluate') {
       // the optimizer's runs: one of a pool of workers, each with the part loaded (src/main.ts)
-      const r = s.run(req.settings, undefined, false);
+      const r = await compute(s, req.settings, undefined, false);
       if (perf.on) for (const [k, v] of Object.entries(r.timings)) count(`run.${k}.ms`, v);
       post({ id: req.id, type: 'evaluate', metrics: r.metrics, quickBed: r.quickBed });
     } else if (req.type === 'rescore') {
       post({ id: req.id, type: 'evaluate', metrics: s.rescore(req.settings, req.from) });
     } else if (req.type === 'sweep') {
-      const r = s.run(req.settings, progress, false, req.temps);
+      const r = await compute(s, req.settings, progress, false, req.temps);
       if (perf.on) for (const [k, v] of Object.entries(r.timings)) count(`run.${k}.ms`, v);
       post({ id: req.id, type: 'sweep', points: r.removal });
     }
   } catch (e) {
     post({ id: req.id, type: 'error', message: e instanceof Error ? e.message : String(e) });
   }
-};
+}

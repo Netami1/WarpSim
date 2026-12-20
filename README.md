@@ -17,6 +17,14 @@ top of the page:
 Everything runs client-side (Web Workers do the simulation): models and presets never leave your
 computer, and it can be hosted as a static site.
 
+**FDM acceleration.** Under **Material model & calibration ? Compute**, Auto tries hardware WebGPU
+for mechanical solves on meshes with at least 6,000 voxels, including Optimize and Sensitivity.
+Smaller jobs and browsers without WebGPU use the CPU. If GPU setup fails, a device is lost or a solve
+misses its tolerance, the worker restarts that job on CPU. The simulation summary shows which backend
+completed the main solve. Choose **CPU only** to reproduce the reference solver. GPU rounding and
+sweep order can change results slightly, especially near a lift or knock-over threshold.
+Speed depends on the model and hardware. WebGPU needs HTTPS or localhost.
+
 > **Calibration coverage.** FDM mode is fitted to test prints from one printer (a Bambu Lab H2D) on a Textured PEI
 > plate, resin mode to three calibration plates on one resin printer (a HeyGears Reflex RS). See
 > *FDM calibration status* and *Resin calibration status* below for how well each does and where it
