@@ -3,7 +3,7 @@ import { MATERIAL_FAMILIES, materialForType, materialNote } from './data/materia
 import { issueUrl, RELEASE_URL, VERSION_LABEL, VERSION_REPORT } from './version';
 import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
 import { printerLimits, type LocalLibrary } from './io/profiles';
-import { brimWidthFor, firstLayer, partBrims, type BrimType } from './sim/autobrim';
+import { brimWidthFor, firstLayer, type BrimType } from './sim/autobrim';
 import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
 import { buildLibrary, forget, permission, recall, remember, scanEntry, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
@@ -13,8 +13,9 @@ import { HOLDS_BELOW, liftKind, pieceKind, type LiftKind } from './sim/lift';
 import { TOPPLE_CAUTION } from './sim/warp';
 import { SAMPLES } from './io/samples';
 import { MAX_DX } from './sim/voxelize';
-import { defaultOn, defaultParams, glueNotForPlate, optimize, removalAdvice, removalTemps, resizedBrim, reusingEvaluate, sensitivity, setParam, type OptContext } from './sim/optimize';
+import { defaultOn, defaultParams, earlySweep, glueNotForPlate, optimize, removalAdvice, removalTemps, resizedBrim, sensitivity, setParam, type OptContext } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
+import { createPool, poolOptContext, type DistOmit, type WorkerLike } from './sim/pool';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, RemovalAdvice, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
 import { renderLayerCharts, renderTornado } from './ui/charts';
 import { initSplitters, LAYOUT_KEY } from './ui/splitters';
@@ -432,7 +433,6 @@ function startWorker() {
   worker.onerror = (e) => { for (const p of pending.values()) p.reject(new Error(e.message || 'Worker crashed')); pending.clear(); };
 }
 startWorker();
-type DistOmit<T, K extends keyof any> = T extends any ? Omit<T, K> : never;
 function call(req: DistOmit<WorkerRequest, 'id'>): Promise<WorkerResponse> {
   const id = ++reqId;
   return new Promise((resolve, reject) => {
@@ -448,79 +448,53 @@ function cancel() {
   poolStop();
 }
 
-// The optimizer's and the sensitivity sweep's runs are independent of each other, so they go to a
-// pool of workers, each keeping the part loaded between its runs. One per core, not per thread: on
-// an 8-core, 16-thread CPU, 8 at once ran 25 simulations a minute and 12 only 26, while leaving the
-// computer slow to use. The pool is started for one optimisation or sweep and stopped after it.
+// The optimizer's and the sensitivity sweep's runs go to a pool of workers (src/sim/pool.ts). One per
+// core, not per thread: on an 8-core, 16-thread CPU, 8 at once ran 25 simulations a minute and 12 only
+// 26, while leaving the computer slow to use.
 const POOL_SIZE = Math.max(1, Math.min(8, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
-interface PoolJob { req: DistOmit<WorkerRequest, 'id'>; resolve: (m: WorkerResponse) => void; reject: (e: Error) => void; onProgress?: (f: number) => void }
-let pool: { w: Worker; job: PoolJob | null }[] = [];
-const poolQueue: PoolJob[] = [];
-function poolNext() {
-  for (const slot of pool) {
-    if (slot.job || !poolQueue.length) continue;
-    slot.job = poolQueue.shift()!;
-    slot.w.postMessage({ ...slot.job.req, id: ++reqId });
-  }
-}
-function poolAdd() {
-  const slot: { w: Worker; job: PoolJob | null } = { w: new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' }), job: null };
-  slot.w.onmessage = (ev: MessageEvent<WorkerResponse>) => {
-    const m = ev.data, j = slot.job;
-    if (m.type === 'progress') { j?.onProgress?.(m.fraction); return; }
-    slot.job = null;
-    if (j) { if (m.type === 'error') j.reject(new Error(m.message)); else j.resolve(m); }
-    poolNext();
-  };
-  slot.w.onerror = (e) => { const j = slot.job; slot.job = null; j?.reject(new Error(e.message || 'Worker crashed')); poolNext(); };
-  pool.push(slot);
-}
-/** `first`: ahead of the runs already waiting (a rescore takes milliseconds); `signal` drops the job, stopping its worker if it has started */
-function poolCall(req: DistOmit<WorkerRequest, 'id'>, onProgress?: (f: number) => void, first = false, signal?: AbortSignal): Promise<WorkerResponse> {
-  while (pool.length < POOL_SIZE) poolAdd();
-  return new Promise((resolve, reject) => {
-    const j: PoolJob = { req, resolve, reject, onProgress };
-    if (first) poolQueue.unshift(j); else poolQueue.push(j);
-    signal?.addEventListener('abort', () => {
-      const q = poolQueue.indexOf(j);
-      if (q >= 0) poolQueue.splice(q, 1);
-      const i = pool.findIndex((slot) => slot.job === j);
-      if (q < 0 && i < 0) return; // done already
-      if (i >= 0) { pool[i].w.terminate(); pool.splice(i, 1); poolAdd(); }
-      j.reject(new Error('Cancelled'));
-      poolNext();
-    }, { once: true });
-    poolNext();
-  });
-}
-function poolStop() {
-  for (const slot of pool) { slot.w.terminate(); slot.job?.reject(new Error('Cancelled')); }
-  pool = [];
-  for (const j of poolQueue.splice(0)) j.reject(new Error('Cancelled'));
-}
-/** The optimizer's view of the part: its runs go to the pool. The removal sweep runs at `creepSubsteps`. */
-function optContext(mesh: MeshData, creepSubsteps: number): OptContext {
-  const brimWidths = new Map<string, number>();
-  return {
-    parallel: POOL_SIZE,
-    autoBrimWidth(s) {
-      const p = s.process, k = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}|${JSON.stringify(p.byPart)}`;
-      if (!brimWidths.has(k)) brimWidths.set(k, Math.max(0, ...partBrims(mesh, s).map((b) => b.width)));
-      return brimWidths.get(k)!;
+const pool = createPool(POOL_SIZE, () => new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike, () => ++reqId);
+// Development only: `?perf` in the address records every pool job's queue and worker times
+// (window.__warpsimPerf; see scripts/perf/README.md).
+if (import.meta.env.DEV || new URLSearchParams(location.search).has('perf')) {
+  pool.trace = [];
+  (window as unknown as { __warpsimPerf: unknown }).__warpsimPerf = {
+    trace: () => pool.trace,
+    clear: () => { pool.trace = []; },
+    settings: () => activeSettings(),
+    optSettings: () => optSettings(activeSettings()),
+    params: () => activeParams(),
+    mesh: () => st.mesh,
+    /** the switch back for A/B timings: false drops the early removal sweep on any change, as before */
+    earlySweep,
+    /**
+     * Optimize on the loaded plate as the button runs it (the page's pool), for given settings and
+     * ticked keys, timing what the user waits for: seconds to the first round, the best settings, the
+     * ranked changes and the finished advice.
+     */
+    async optimize(settings: SimSettings, keys: ParamKey[], byMechanics = true, only?: string) {
+      // `only`: just the object of that name on the selected plate, as if it stood there alone
+      const mesh = only ? plateMesh(st.objects.filter((o) => o.name === only), st.plateSel, layout()) : st.mesh;
+      if (!mesh || st.busy) throw new Error('load a part first, and wait for the page to be idle');
+      earlySweep.byMechanics = byMechanics;
+      const t0 = performance.now(), at = () => +((performance.now() - t0) / 1000).toFixed(2);
+      const marks: Record<string, number> = {};
+      const mark = (k: string) => { marks[k] ??= at(); };
+      const params = defaultParams(settings).filter((p) => keys.includes(p.key));
+      try {
+        const r = await optimize(optContext(mesh, settings.calib.creepSubsteps), optSettings(settings), params, OPT_MAX_EVALS, (_f, status) => {
+          if (/simulations done · search round [2-9]/.test(status)) mark('round1');
+          if (status.startsWith('Ranking')) mark('bestFound');
+          if (status.startsWith('Last step')) { mark('bestFound'); mark('ranked'); }
+        });
+        mark('done');
+        return { marks, triangles: mesh.indices.length / 3, values: r.values, best: r.best, baseline: r.baseline, impact: r.impact, removal: r.removal };
+      } finally { poolStop(); earlySweep.byMechanics = true; }
     },
-    evaluate: reusingEvaluate(
-      (settings) => poolCall({ type: 'evaluate', mesh, settings }).then((m) => {
-        if (m.type !== 'evaluate') throw new Error(`unexpected reply ${m.type}`);
-        return m;
-      }),
-      (settings, from) => poolCall({ type: 'rescore', mesh, settings, from }, undefined, true).then((m) => {
-        if (m.type !== 'evaluate') throw new Error(`unexpected reply ${m.type}`);
-        return m.metrics;
-      }),
-    ),
-    sweep: (settings, temps, onProgress, signal) => poolCall({ type: 'sweep', mesh, settings: { ...settings, calib: { ...settings.calib, creepSubsteps } }, temps }, onProgress, false, signal).then((m) => (m.type === 'sweep' ? m.points : undefined)),
   };
 }
+const poolCall = pool.call;
+const poolStop = pool.stop;
+const optContext = (mesh: MeshData, creepSubsteps: number): OptContext => poolOptContext(pool, mesh, creepSubsteps);
 /**
  * The optimizer and the sensitivity sweep run at the fast resolution, with creep cut into at most 4
  * slices per build step: on a helmet shell and the open tray, ten setting changes each ranked the same

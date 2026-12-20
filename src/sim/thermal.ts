@@ -1,4 +1,5 @@
 import type { LayerStat, SimSettings } from './types';
+import { count, lap, maxOf, now } from './perf';
 import { layerFill, type VoxelModel } from './voxelize';
 
 // Layer-by-layer transient heat conduction on the voxel grid (explicit finite volume), with
@@ -331,6 +332,7 @@ export function runThermal(
   let time = 0;
   const end = printTime;
   let nextProgress = 0;
+  let nSteps = 0, nUpdates = 0, tPrint = now();
 
   while (curSlab < nz) {
     // deposit everything due by `time`
@@ -383,6 +385,7 @@ export function runThermal(
     const auxH = hAuxM * (slabAux[Lnow] / 100);
     const topSlab = Math.min(curSlab, nz - 1);
     if (topSlab !== reachSlab) setReach(topSlab);
+    nSteps++; nUpdates += active.length;
 
     for (let a = 0; a < active.length; a++) {
       const v = active[a];
@@ -412,6 +415,8 @@ export function runThermal(
     if (onProgress && time / end >= nextProgress) { onProgress(Math.min(1, time / end)); nextProgress += 0.02; }
   }
 
+  tPrint = lap('thermal.print.ms', tPrint);
+  count('thermal.printSteps', nSteps); count('thermal.printVoxelUpdates', nUpdates); count('thermal.snapshots', snapshots.length); maxOf('thermal.dt.ms', dt * 1000);
   const tempEnd = new Float32Array(n);
   const relaxedStrain = new Float32Array(n);
   for (let v = 0; v < n; v++) {
@@ -440,6 +445,7 @@ export function runThermal(
     while (passed()) removals.push({ bedC: sweep![removals.length], t: tc, cool: cool.length - 1, relaxed: Float32Array.from(eps) });
   };
   notePassed();
+  nSteps = 0;
   while (tc < coolS && !(byBed && bedNow <= byBed)) {
     const ch = room + (tCh - room) * Math.exp(-tc / tauAir);
     const bed = ch + (tBed - tCh) * Math.exp(-tc / (60 * (s.calib.bedCoolMin > 0 ? s.calib.bedCoolMin : COOL_TAU_BED / 60)));
@@ -468,11 +474,13 @@ export function runThermal(
       const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
       eps[v] += (target - eps[v]) * relaxStep(Tv);
     }
-    tc += dt;
+    tc += dt; nSteps++;
     const due = tc >= nextSnap;
     if (due || tc >= coolS || (byBed && bedNow <= byBed) || passed()) { cool.push({ t: tc, temp: Float32Array.from(T) }); if (due) nextSnap += COOL_SNAP_S; }
     notePassed();
   }
+  lap('thermal.cool.ms', tPrint);
+  count('thermal.coolSteps', nSteps); count('thermal.coolSnapshots', cool.length);
   const tempRemoval = Float32Array.from(T);
   const relaxedRemoval = Float32Array.from(eps);
   return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh, cool, tempRemoval, relaxedRemoval, coolTime: tc, ...(sweep ? { removals } : {}) };

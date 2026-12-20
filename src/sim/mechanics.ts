@@ -1,5 +1,6 @@
 import { brickMatrices, pcg } from './fem';
 import { addDiag, buildMultigrid, diagOf, type BlockOp } from './multigrid';
+import { count, lap, now } from './perf';
 import type { VoxelModel } from './voxelize';
 
 // Builds the FE system on the voxel grid and solves
@@ -136,6 +137,7 @@ export function buildFEModel(vm: VoxelModel, brimAt: (e: number, dir: number) =>
  * and, optionally, an in-plane eigenstrain (εxx, εyy, γxy per element) on top of it.
  */
 export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Float64Array, eig: Float64Array, plane?: Float64Array) {
+  const tA = now();
   const { K: Ke, f: fe0, fPlane } = brickMatrices(dx, dx, dz, nu);
   const nN = fe.nNodes;
   const blocks = new Float64Array(27 * 9 * nN);
@@ -158,6 +160,7 @@ export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Flo
     }
   }
   const A: BlockOp = { n: 3 * nN, nN, nbr: fe.slotNbr, blk: blocks };
+  count('assemble.n'); lap('assemble.ms', tA);
   return { A, load };
 }
 
@@ -201,8 +204,13 @@ export function solveOnBed(fe: FEModel, A: BlockOp, load: Float64Array, capacity
       for (let c = 0; c < 3; c++) addDiag(A, 3 * node + c, base[3 * b + c] - diagOf(A, 3 * node + c) + (c < 2 ? sx : sz));
     }
     // coarse levels must see the current bonds, so the hierarchy is rebuilt every round
+    let tP = now();
     const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
+    tP = lap('mg.build.ms', tP);
     const cg = pcg(A.n, mg.mul, load, u, mg.apply, tol, 400);
+    lap('pcg.bed.ms', tP);
+    count('pcg.bed.solves'); count('pcg.bed.iters', cg.iterations);
+    if (cg.iterations >= 400) count('pcg.bed.capped');
     if ((globalThis as any).WARP_DEBUG) console.log('contact round', iter, cg, 'bonded', state.filter((x) => x === 1).length);
     let changed = 0;
     // bond tension, averaged over a fixed physical length so results don't depend on voxel size
@@ -351,7 +359,10 @@ export function solveFree(fe: FEModel, A: BlockOp, load: Float64Array): Float64A
   }
   const u = new Float64Array(A.n);
   const mg = buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
+  let tP = now();
   const cg = pcg(A.n, mg.mul, load, u, mg.apply, 1e-6, 1000);
+  tP = lap('pcg.free.ms', tP);
+  count('pcg.free.solves'); count('pcg.free.iters', cg.iterations);
   if ((globalThis as any).WARP_DEBUG) console.log('free solve', cg);
   return u;
 }

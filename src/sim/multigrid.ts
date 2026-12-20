@@ -1,3 +1,5 @@
+import { count, lap, maxOf, now } from './perf';
+
 // Geometric multigrid V-cycle preconditioner for the voxel FE system.
 // Every level is a 3×3-block operator on a structured node grid in which a node couples only to its
 // 27 grid neighbours (Galerkin coarsening with trilinear interpolation keeps that stencil), so a level
@@ -216,7 +218,9 @@ export interface Multigrid {
  * @param h spacing [hx, hy, hz]
  */
 export function buildMultigrid(A: BlockOp, nodeIJK: Int32Array, dims: number[], h: number[]): Multigrid {
+  let t = now();
   const levels = hierarchyShape(A.nbr, nodeIJK, dims, h);
+  t = lap('mg.shape.ms', t);
   levels[0].blk = A.blk;
   for (let l = 0; l < levels.length; l++) {
     const L = levels[l];
@@ -224,8 +228,12 @@ export function buildMultigrid(A: BlockOp, nodeIJK: Int32Array, dims: number[], 
     pack(L);
     invertDiagonal(L);
   }
+  t = lap('mg.galerkin.ms', t);
   const last = levels[levels.length - 1];
   const coarseL = denseCholesky(last);
+  lap('mg.cholesky.ms', t);
+  for (let l = 0; l < levels.length; l++) { maxOf(`mg.L${l}.nN`, levels[l].nN); maxOf(`mg.L${l}.nnzBlocks`, levels[l].col.length); }
+  count('mg.builds'); maxOf('mg.levels', levels.length); maxOf('mg.coarseDof', 3 * last.nN); maxOf('mg.fineDof', 3 * levels[0].nN);
   const fine = levels[0];
   return { apply: (r, z) => vcycle(levels, coarseL, 0, r, z), mul: (x, y) => packedMul(fine, x, y) };
 }
