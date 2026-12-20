@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { block } from '../../src/io/samples';
-import { reusingEvaluate } from '../../src/sim/optimize';
+import { removalTemps, reusingEvaluate } from '../../src/sim/optimize';
 import type { Metrics, SimSettings } from '../../src/sim/types';
 import { mechanicsKey, WarpSession } from '../../src/sim/warp';
 import { abs } from './helpers';
@@ -36,6 +36,23 @@ describe('rescoring a quick run for other glue and brim', () => {
       expect(ses.rescore(s, from)).toEqual(direct);
     });
   }
+
+  // The optimizer keeps its early removal sweep through rounds that only change glue or brim: the sweep
+  // is a quick run with removal points, and must come out the same to the last bit for either.
+  it('gives the same removal sweep for any glue and brim', () => {
+    const s0 = structuredClone(base);
+    s0.calib.creepSubsteps = 4;
+    const s1 = structuredClone(s0);
+    s1.bed.glue = true; s1.process.brimType = 'outer'; s1.process.brimWidth = 12;
+    expect(mechanicsKey(s1)).toBe(mechanicsKey(s0));
+    const temps = removalTemps(s0);
+    expect(temps.length).toBeGreaterThan(1);
+    expect(removalTemps(s1)).toEqual(temps);
+    const a = new WarpSession(mesh).run(s0, undefined, false, temps).removal;
+    const b = new WarpSession(mesh).run(s1, undefined, false, temps).removal;
+    expect(a?.length).toBe(temps.length);
+    expect(b).toEqual(a);
+  });
 
   it('runs each glue/brim-free configuration once and rescores the rest', async () => {
     let runs = 0, rescores = 0;

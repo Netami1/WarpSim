@@ -3,6 +3,7 @@ import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
 import { exterior, partBrims, type PartBrim } from './autobrim';
 import type { MeshData, Metrics, PieceMetrics, QuickBed, SimResult, SimSettings } from './types';
 import { chooseResolution, computeFill, voxelize, type VoxelModel } from './voxelize';
+import { count, lap as perfLap, now } from './perf';
 
 /** stage name and the fraction of the whole run done (one figure from 0 to 1, never per stage) */
 export type Progress = (stage: string, fraction: number) => void;
@@ -105,6 +106,8 @@ export class WarpSession {
     const vk = vm.vk;
     const stages = pickStages(th.snapshots, vm.grid.nz, dz, cal.buildStep > 0 ? cal.buildStep : 10, full ? 32 : 8);
     let uPrev: Float64Array | null = null, bornTo = -1;
+    count('build.stages', stages.length);
+    let tB = now();
     const Es = new Float64Array(n0), eigS = new Float64Array(n0), planeS = new Float64Array(3 * n0);
     // --- creep (Maxwell): over each step the in-plane stress in every printed voxel relaxes at a rate
     // set by its temperature over that time (from the thermal snapshots); what relaxes becomes part of
@@ -234,14 +237,17 @@ export class WarpSession {
       }
       bornTo = snap.slab;
       uPrev = creepTo(snap.t, snap.slab, snap.temp, snap.relaxed);
+      count('build.stageSlabSum', snap.slab + 1);
     }
     for (let v = 0; v < n0; v++) if (vk[v] > bornTo && uPrev) bottomFaceStrain(fe, uPrev, v, dx, birth, 3 * v);
+    tB = perfLap('build.stages.ms', tB);
     let uEnd: Float64Array | null = null;
     if (creepOn) {
       // the rest of the print, to its end (the whole print, for a part lower than one build step)
       uEnd = creepTo(th.printTime, vm.grid.nz, th.tempEnd, th.relaxedStrain);
     }
     // what crept is part of each voxel's stress-free in-plane state from here on, like its birth strain
+    tB = perfLap('build.printEnd.ms', tB);
     const birthEnd = birth.slice();
     for (let i = 0; i < 3 * n0; i++) birthEnd[i] += creep[i];
     // The cool-down on the plate before removal: the part still slides on the bed and creeps, walked
@@ -302,6 +308,7 @@ export class WarpSession {
         if (sl.end) noteRemoval(sl.end);
       }
     }
+    perfLap('build.cooling.ms', tB); count('build.coolSlices', slices.length);
     // birth: the stress-free in-plane state when the part comes off; birthEnd: at the end of the print
     for (let i = 0; i < 3 * n0; i++) birth[i] += creep[i];
     lap('build');

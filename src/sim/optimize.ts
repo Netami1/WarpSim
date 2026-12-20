@@ -169,6 +169,13 @@ export const BRIM_COST_PER_MM = 0.05;
  */
 export const BED_COST_PER_C = 0.02;
 
+/**
+ * `byMechanics`: the optimizer's early removal sweep is kept through rounds that only change glue stick
+ * or brim (it comes out the same for those). false drops it on any change, as before: the switch back
+ * for comparisons (scripts/perf).
+ */
+export const earlySweep = { byMechanics: true };
+
 /** Progress: the fraction done, and a line saying what is running ("12 of 21 simulations done"). */
 export type OptProgress = (f: number, status: string) => void;
 
@@ -234,10 +241,14 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   // round or two before it ends: the rounds after that only check smaller steps. So from the second
   // round on, each round queues the sweep of the best so far behind its own runs (it takes a worker they
   // leave free) unless it is already running, and a round that finds better settings drops it.
+  // A sweep is a quick run, so like one it comes out the same for any glue stick or brim (they only set
+  // how much the bonds hold, and a quick run's part stays bonded: see mechanicsKey). A round that only
+  // changes those keeps the sweep running: the search's last rounds often only narrow the brim.
   type SweepRun = { key: string; s: SimSettings; run: Promise<RemovalPoint[] | undefined>; abort: AbortController; f: number; onF?: () => void };
+  const sweepKey = (v: Vals) => (earlySweep.byMechanics ? mechanicsKey(settingsWith(ctx, base, v)) : key(v));
   const startSweep = (v: Vals): SweepRun => {
     const s = settingsWith(ctx, base, v), abort = new AbortController();
-    const sw: SweepRun = { key: key(v), s, abort, f: 0, run: Promise.resolve(undefined) };
+    const sw: SweepRun = { key: sweepKey(v), s, abort, f: 0, run: Promise.resolve(undefined) };
     sw.run = ctx.sweep(s, removalTemps(s), (f) => { sw.f = f; sw.onF?.(); }, abort.signal);
     sw.run.catch(() => {}); // dropped, or cancelled: whoever awaits it hears of a cancel
     return sw;
@@ -262,7 +273,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     const room = maxEvals - evals - (baseline ? 0 : 1);
     if (moves.length > room) moves.length = Math.max(0, room);
     const batch = run([...(baseline ? [] : [{}]), ...moves.map((m) => m.v)]);
-    if (round > 1 && early?.key !== key(bestV)) { dropEarly(); early = startSweep(bestV); }
+    if (round > 1 && early?.key !== sweepKey(bestV)) { dropEarly(); early = startSweep(bestV); }
     const ms = await batch;
     if (!baseline) {
       baseline = best = ms.shift()!;
@@ -299,7 +310,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     if (roundBest) {
       best = roundBest.m; bestV = roundBest.v;
       history.push({ score: best.score, values: { ...bestV } });
-      if (early && early.key !== key(bestV)) dropEarly();
+      if (early && early.key !== sweepKey(bestV)) dropEarly();
       continue;
     }
     // nothing helped: refine the steps and keep going while any can still shrink
@@ -321,9 +332,9 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   // and with those settings, when to take the part off the plate: one long run that needs nothing from
   // the ranking, so it goes to the pool first (if it isn't running already) and the ranking's runs share
   // the other workers meanwhile
-  if (early && early.key !== key(bestV)) dropEarly();
+  if (early && early.key !== sweepKey(bestV)) dropEarly();
   const sw = early ?? startSweep(bestV);
-  const sBest = sw.s;
+  const sBest = settingsWith(ctx, base, bestV);
   const sweepStatus = 'Last step: when to take it off (one full simulation)';
   let rankingDone = !changed.length;
   const sweepProgress = () => onProgress?.(0.8 + 0.2 * sw.f, sweepStatus);
