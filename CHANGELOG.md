@@ -4,6 +4,13 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.3.2](https://github.com/Netami1/WarpSim/compare/v1.3.1...v1.3.2) (2026-12-21)
+
+
+### Fixes
+
+* **fdm:** keep separate parts from fusing on coarse simulation grids ([#20](https://github.com/Netami1/WarpSim/issues/20)) ([c71322d](https://github.com/Netami1/WarpSim/commit/c71322d559f661672644296d13d47d0f41898f45))
+
 ## [1.3.1](https://github.com/Netami1/WarpSim/compare/v1.3.0...v1.3.1) (2026-12-20)
 
 
