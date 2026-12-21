@@ -184,9 +184,14 @@ function validateSelection() {
   // a library from another slicer (PrusaSlicer) may not have the built-in default printer: its first one
   if (!findPrinter(st.printerId)) st.printerId = findPrinter(defPrinter.id)?.id ?? (LIB.printers.find((x) => x.source !== 'user') ?? LIB.printers[0]).id;
   const p = findPrinter(st.printerId)!;
-  const fils = filamentsFor(st.printerId), procs = processesFor(st.printerId);
-  if (!fils.some((f) => f.name === st.filamentName)) st.filamentName = (fils.find((f) => f.name === p.defaultFilament) ?? fils[0])?.name ?? st.filamentName;
+  const procs = processesFor(st.printerId);
   if (!procs.some((x) => x.name === st.processName)) st.processName = (procs.find((x) => x.name === p.defaultProcess) ?? procs[0])?.name ?? st.processName;
+  // the process first: a PrusaSlicer 3 filament may exist under some processes only
+  const fils = filamentsFor(st.printerId, st.processName);
+  if (!fils.some((f) => f.name === st.filamentName)) {
+    const stem = st.filamentName.replace(/ @.*$/, '');
+    st.filamentName = (fils.find((f) => f.name.replace(/ @.*$/, '') === stem) ?? fils.find((f) => f.name === p.defaultFilament) ?? fils[0])?.name ?? st.filamentName;
+  }
 }
 function saveSelection() {
   try { localStorage.setItem(SEL_KEY, JSON.stringify({ printerId: st.printerId, filamentName: st.filamentName, processName: st.processName, plate: st.plate, plateMax: st.plateMax })); } catch { /* private mode */ }
@@ -2107,7 +2112,7 @@ function renderSidebar() {
   }
 
   // Printer & materials
-  const fils = filamentsFor(st.printerId);
+  const fils = filamentsFor(st.printerId, st.processName);
   const procs = processesFor(st.printerId);
   sb.appendChild(section('Printer & profile', [
     {
@@ -2129,7 +2134,7 @@ function renderSidebar() {
       options: filamentOptions(fils), hint: [presetHint(findFilament(st.filamentName)), esc(materialNote(s.material))].filter(Boolean).join(' '),
       get: () => st.filamentName, set: (v: string) => { st.filamentName = v; rebuildSettings(); },
     },
-    { label: 'Process', kind: 'select', rebuild: true, options: processOptions(procs), get: () => st.processName, set: (v: string) => { st.processName = v; rebuildSettings(); }, hint: presetHint(LIB.processes.find((p) => p.name === st.processName)) },
+    { label: 'Process', kind: 'select', rebuild: true, options: processOptions(procs), get: () => st.processName, set: (v: string) => { st.processName = v; validateSelection(); rebuildSettings(); }, hint: presetHint(LIB.processes.find((p) => p.name === st.processName)) },
     {
       label: 'Build plate', kind: 'select', rebuild: true, options: PLATES.map((p) => ({ value: p.id, label: p.label })), get: () => st.plate,
       set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = currentFilament(); if (f) followPrinterFan(() => { s.temps.bed = Math.min(plateTemp(f, v), s.printer.bedMax ?? Infinity); }); saveSelection(); },

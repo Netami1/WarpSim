@@ -19,7 +19,7 @@
 import { parseAllDocuments } from 'yaml';
 import type { PresetKind, RawFile } from '../profiles';
 import { test, type Value, type Vars } from './expr';
-import { BY_PRINT, DIALECT } from './keys';
+import { BY_PRINT, DIALECT, PROCESSES } from './keys';
 
 type Raw = Record<string, unknown>;
 interface PNode {
@@ -343,31 +343,46 @@ function evaluateBundle(key: string, b: Bundle, slim: (d: Raw) => Raw): RawFile[
       return out;
     };
     const main = filamentsUnder(printVarsOf(print));
-    const others: { print: string; list: ReturnType<typeof filamentsUnder> }[] = [];
-    if (b.filamentPrintVars.length) {
-      // prints that agree on every print value the filaments test give the same filaments
+    // with filament conditions on print values: every print preset's filaments (prints that agree on
+    // every print value tested share one evaluation), the default print first
+    const under: { print: string; list: ReturnType<typeof filamentsUnder> }[] = [];
+    if (b.filamentPrintVars.length && prints.length > 1) {
       const byKey = new Map<string, ReturnType<typeof filamentsUnder>>();
       const keyOf = (m: Map<string, Value>) => JSON.stringify(b.filamentPrintVars.map((n) => m.get(n) ?? null));
-      const mainVars = printVarsOf(print);
-      byKey.set(keyOf(mainVars), main);
-      for (const x of prints) {
-        if (x === print) continue;
+      byKey.set(keyOf(printVarsOf(print)), main);
+      for (const x of [print, ...prints.filter((p) => p !== print)]) {
         const vars = printVarsOf(x);
         const k = keyOf(vars);
         if (!byKey.has(k)) byKey.set(k, filamentsUnder(vars));
-        if (byKey.get(k) !== main) others.push({ print: shortName(x.name), list: byKey.get(k)! });
+        under.push({ print: shortName(x.name), list: byKey.get(k)! });
       }
     }
-    for (const [id, { x, values }] of main) {
-      const by: Record<string, Raw> = {};
-      for (const o of others) {
-        const v = o.list.get(id)?.values;
-        if (!v) continue;
-        const diff = Object.fromEntries(Object.entries(v).filter(([k, y]) => JSON.stringify(y) !== JSON.stringify(values[k])));
-        if (Object.keys(diff).length) by[o.print] = diff;
-      }
-      if (Object.keys(by).length) values[BY_PRINT] = by;
+    const push = (x: { name: string; origin: Root['origin'] }, values: Raw) =>
       found.filament.push({ printer: printerName, model: modelId, values, origin: x.origin, short: shortName(x.name) });
+    if (!under.length) for (const { x, values } of main.values()) push(x, values);
+    else {
+      const ids = new Set<string>();
+      for (const u of under) for (const id of u.list.keys()) ids.add(id);
+      for (const id of ids) {
+        // the values under the default print (or the first print it exists under) give the preset;
+        // the other prints' differences are kept by print name (null: not set there), and a filament
+        // missing under some prints lists the ones it exists under
+        const where = under.filter((u) => u.list.has(id));
+        const { x, values: first } = where[0].list.get(id)!;
+        const values: Raw = { ...first };
+        const by: Record<string, Raw> = {};
+        for (const u of where.slice(1)) {
+          const v = u.list.get(id)!.values;
+          const diff: Raw = {};
+          for (const k of new Set([...Object.keys(first), ...Object.keys(v)])) {
+            if (JSON.stringify(v[k]) !== JSON.stringify(first[k])) diff[k] = v[k] === undefined ? null : v[k];
+          }
+          if (Object.keys(diff).length) by[u.print] = diff;
+        }
+        if (Object.keys(by).length) values[BY_PRINT] = by;
+        if (where.length < under.length) values[PROCESSES] = [...new Set(where.map((u) => u.print))];
+        push(x, values);
+      }
     }
   }
 

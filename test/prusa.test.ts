@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { DOMParser } from '@xmldom/xmldom';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildSettings, findPrinter, findProcess, parseBambuConfig, PRESETS, setLibrary } from '../src/io/bambu';
+import { buildSettings, filamentsFor, findPrinter, findProcess, parseBambuConfig, PRESETS, setLibrary } from '../src/io/bambu';
 import { parse3MF } from '../src/io/loadMesh';
 import { buildLocalLibrary, systemPresets, type RawFile } from '../src/io/profiles';
 import { evaluate, test as cond } from '../src/io/prusa/expr';
@@ -230,6 +230,25 @@ compatible_printers_condition = printer_model=="MK9"
     const got = Object.fromEntries(lib.set.processes.filter((p) => p.source === 'user').map((p) => [p.name, p.printers]));
     expect(got).toEqual({ 'Fine 0.4': ['MK9'], 'Inherits SPEED': ['MK9'], Open: [] });
   });
+
+  it('leaves out user presets whose printer list names none of the printers', () => {
+    const print = (name: string, body: string) => userPreset(`PrusaSlicer/print/${name}.ini`, body, id);
+    const filament = (name: string, body: string) => userPreset(`PrusaSlicer/filament/${name}.ini`, body, id);
+    const user: RawFile[] = [
+      ...print('Open', 'inherits = 0.20mm SPEED @MK9\ncompatible_printers =\ncompatible_printers_condition =\n'),
+      ...print('Other', 'inherits = Open\ncompatible_printers = "Other Printer"\ncompatible_printers_condition =\n'),
+      ...print('Mixed', 'inherits = Open\ncompatible_printers = "Other Printer";"Original Prusa MK9 0.4 nozzle"\n'),
+      ...print('Match', 'inherits = Open\ncompatible_printers = "Original Prusa MK9 0.4 nozzle"\n'),
+      ...print('Inherits Other', 'inherits = Other\n'),
+      ...filament('Other PLA', 'inherits = Test PLA\ncompatible_printers = "Other Printer"\n'),
+      ...filament('Mixed PLA', 'inherits = Test PLA\ncompatible_printers = "Other Printer";"Original Prusa MK9 0.4 nozzle"\n'),
+    ];
+    const lib = buildLocalLibrary([...files(), ...user], PRESETS);
+    expect(lib.warnings).toEqual([]);
+    const got = (l: { name: string; printers: string[]; source?: string }[]) => Object.fromEntries(l.filter((p) => p.source === 'user').map((p) => [p.name, p.printers]));
+    expect(got(lib.set.processes)).toEqual({ Match: ['MK9'], Mixed: ['MK9'], Open: [] });
+    expect(got(lib.set.filaments)).toEqual({ 'Mixed PLA': ['MK9'] });
+  });
 });
 
 describe('PrusaSlicer 3 presets', () => {
@@ -412,6 +431,39 @@ variants:
 - id: lh2
   values:
     temperature: 220
+---
+kind: filament
+id: Fine Only
+name: Fine Only
+inherits:
+- '*PLA*'
+condition: 'print.layer_height < 0.15'
+values:
+  temperature: 210
+---
+kind: filament
+id: Normal Only
+name: Normal Only
+inherits:
+- '*PLA*'
+condition: 'print.layer_height >= 0.15'
+values:
+  temperature: 225
+---
+kind: filament
+id: Test PLA2
+name: Test PLA2
+inherits:
+- '*PLA*'
+variants:
+- condition: 'print.layer_height < 0.15'
+  id: p2a
+  values:
+    temperature: 205
+- id: p2b
+  values:
+    temperature: 220
+    bed_temperature: 75
 `;
   const userPla = `kind: filament
 id: u1
@@ -422,11 +474,11 @@ values:
   temperature: 205
 `;
   const dir = 'PrusaSlicer3-dev/presets/local/test-fff/Test';
-  const read = async () => {
+  const read = async (defaultPrint = '0.20mm FAST') => {
     const raw: RawFile[] = [];
     const add = (path: string, text: string) => raw.push(...filesFrom('prusa3', path, strToU8(text)));
     add(`${dir}/vendor.yaml`, vendor);
-    add(`${dir}/preset-printer-a.yaml`, printers);
+    add(`${dir}/preset-printer-a.yaml`, printers.replace('default_print: 0.20mm FAST', `default_print: ${defaultPrint}`));
     add(`${dir}/preset-print-a.yaml`, prints);
     add(`${dir}/preset-filament-a.yaml`, filaments);
     add('PrusaSlicer3-dev/presets/user/test-fff/Test/filament-My PLA.yaml', userPla);
@@ -471,6 +523,33 @@ values:
     expect(temps(lib.set)).toEqual([[220, 65], [205, 65], [220, 65]]);
     // as cached (IndexedDB stores a structured clone of the library)
     expect(temps(structuredClone(lib.set))).toEqual([[220, 65], [205, 65], [220, 65]]);
+  });
+
+  it.each(['0.20mm FAST', '0.10mm FINE'])('keeps per-process availability and unset values (default print %s)', async (def) => {
+    const lib = buildLocalLibrary(await read(def), PRESETS);
+    const FAST = '0.20mm FAST @ALPHA', FINE = '0.10mm FINE';
+    const check = (set: typeof lib.set) => {
+      setLibrary(set);
+      try {
+        const offered = (proc: string) => filamentsFor('ALPHA', proc).map((f) => f.name);
+        expect(offered(FINE)).toContain('Fine Only');
+        expect(offered(FINE)).not.toContain('Normal Only');
+        expect(offered(FAST)).toContain('Normal Only');
+        expect(offered(FAST)).not.toContain('Fine Only');
+        // without a process (as before): every filament for the printer
+        expect(filamentsFor('ALPHA').map((f) => f.name)).toEqual(expect.arrayContaining(['Fine Only', 'Normal Only']));
+        // Normal -> Fine -> Normal; Fine sets no bed temperature: the default (60 °C), not Normal's 75
+        const run = (proc: string, fil: string) => { const s = buildSettings('ALPHA', fil, proc, 'textured_pei'); return [s.temps.nozzle, s.temps.bed]; };
+        expect([run(FAST, 'Test PLA2'), run(FINE, 'Test PLA2'), run(FAST, 'Test PLA2')]).toEqual([[220, 75], [205, 60], [220, 75]]);
+        expect(run(FINE, 'Fine Only')).toEqual([210, 60]);
+        expect(run(FAST, 'Normal Only')).toEqual([225, 60]);
+        // the sheet-dependent filament is unchanged
+        expect(run(FINE, 'Test LH')).toEqual([205, 65]);
+        expect(run(FAST, 'Test LH')).toEqual([220, 65]);
+      } finally { setLibrary(null); }
+    };
+    check(lib.set);
+    check(structuredClone(lib.set));
   });
 
   it('reads a 3.x project configuration', () => {

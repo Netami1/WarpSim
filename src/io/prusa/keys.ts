@@ -9,10 +9,12 @@ export const DIALECT = '__dialect';
 export const isPrusa = (r: Raw | undefined) => r?.[DIALECT] === 'prusa';
 /** PrusaSlicer 3 filaments: the values that differ under other print presets, by print short name */
 export const BY_PRINT = '__by_print';
+/** PrusaSlicer 3 filaments that exist under only some print presets: those prints' short names */
+export const PROCESSES = '__processes';
 
 /** The PrusaSlicer keys WarpSim reads (everything else, g-code included, is dropped early). */
 export const PRUSA_KEEP = [
-  DIALECT, BY_PRINT,
+  DIALECT, BY_PRINT, PROCESSES,
   // printer: also what the 2.x compatibility conditions test
   'printer_model', 'printer_variant', 'printer_notes', 'printer_technology', 'nozzle_diameter', 'nozzle_high_flow',
   'single_extruder_multi_material', 'bed_shape', 'max_print_height', 'default_print_profile', 'default_filament_profile',

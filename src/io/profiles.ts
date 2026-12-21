@@ -14,7 +14,7 @@
 
 import type { PrinterSpec } from '../sim/types';
 import { test, varsOf } from './prusa/expr';
-import { BY_PRINT, fromPrusa, isPrusa, PRUSA_KEEP, prusaLimits } from './prusa/keys';
+import { BY_PRINT, fromPrusa, isPrusa, PROCESSES, PRUSA_KEEP, prusaLimits } from './prusa/keys';
 
 export type Raw = Record<string, unknown>;
 export type PresetKind = 'machine' | 'filament' | 'process';
@@ -33,8 +33,13 @@ export interface FilamentPreset {
   /** activate_air_filtration: Bambu Studio applies exhaustFan only when this is on and the printer supports air filtration */
   airFiltration?: number;
   chamberTemp?: number; exhaustFan?: number; maxVolSpeed?: number; density?: number; vitrification?: number; overhangFan?: number;
-  /** PrusaSlicer 3: values that differ under other print presets, by process short name (before " @") */
+  /**
+   * PrusaSlicer 3: values that differ under other print presets, by process short name (before " @");
+   * a key set to undefined is not set under that process
+   */
   byProcess?: Record<string, Partial<Omit<FilamentPreset, 'byProcess'>>>;
+  /** PrusaSlicer 3: the process short names it exists under, when not all of them */
+  processes?: string[];
 }
 export interface ProcessPreset {
   name: string; printers: string[]; brimType?: string;
@@ -130,11 +135,16 @@ export function filamentFields(r: Raw): Partial<FilamentPreset> {
     const out: Record<string, Partial<FilamentPreset>> = {};
     for (const [print, v] of Object.entries(by as Record<string, Raw>)) {
       const full = filamentFields({ ...src, [BY_PRINT]: undefined, ...v }) as Record<string, unknown>;
-      const diff = Object.fromEntries(Object.entries(full).filter(([k, x]) => x !== (base as Record<string, unknown>)[k]));
+      const b = base as Record<string, unknown>;
+      // a key the base sets and this print doesn't stays in, as undefined (not set there)
+      const diff = Object.fromEntries([...new Set([...Object.keys(b), ...Object.keys(full)])]
+        .filter((k) => full[k] !== b[k]).map((k) => [k, full[k]]));
       if (Object.keys(diff).length) out[print] = diff as Partial<FilamentPreset>;
     }
     if (Object.keys(out).length) o.byProcess = out;
   }
+  const only = src[PROCESSES];
+  if (Array.isArray(only)) o.processes = only.map(String);
   for (const [k, nk] of Object.entries(FKEYS)) {
     const v = num(r[k]);
     if (v !== undefined) o[nk] = v;
@@ -420,12 +430,12 @@ export function buildLocalLibrary(files: RawFile[], bundled: PresetSet): LocalLi
     kind: 'filament' | 'process', fields: (r: Raw) => Partial<T>, systemList: T[], defaults: Partial<T>,
   ) => {
     const out = new Map<string, T>();
-    // presets whose own compatibility condition (or a parent's, when they set none) admits no printer:
-    // kept for their children to inherit from, never offered. A printer list naming no known printer
-    // leaves a preset open, as before (those printers may simply not be installed).
+    // presets whose own printer list or condition (or a parent's, when they set neither) admits no
+    // printer: kept for their children to inherit from, never offered. A Bambu Studio/OrcaSlicer list
+    // naming no known printer leaves the preset open, as before (those printers may not be installed).
     const unmatched = new Set<string>();
     const hasCompat = (r: Raw) => compatNames(r).length > 0 || !!String(first(r.compatible_printers_condition) ?? '').trim();
-    const ruledOut = (r: Raw, c: { ok: boolean }) => !c.ok && !compatNames(r).length;
+    const ruledOut = (r: Raw, c: { ok: boolean }) => !c.ok && (isPrusa(r) || !compatNames(r).length);
     const resolve = (name: string, depth = 0): T | undefined => {
       if (out.has(name)) return out.get(name);
       const d = usr[kind].get(name);

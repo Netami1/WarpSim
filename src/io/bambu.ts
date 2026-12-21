@@ -60,10 +60,16 @@ export const DEFAULT_CALIBRATION: Calibration = {
 };
 
 const modelOf = (printerId: string) => findPrinter(printerId)?.model ?? printerId;
-/** Presets offered for a printer; presets that list no compatible printers fit all of them. */
-export function filamentsFor(printerId: string) {
+/** A process name without its " @printer" part: what PrusaSlicer 3 filaments key per-process values on. */
+export const processStem = (name: string) => name.replace(/\s*@.*$/, '');
+/**
+ * Presets offered for a printer (and process); presets that list no compatible printers fit all of
+ * them, and only PrusaSlicer 3 filaments may exist under some processes alone.
+ */
+export function filamentsFor(printerId: string, processName?: string) {
   const m = modelOf(printerId);
-  return LIB.filaments.filter((f) => f.printers.length === 0 || f.printers.includes(m));
+  const stem = processName ? processStem(processName) : undefined;
+  return LIB.filaments.filter((f) => (f.printers.length === 0 || f.printers.includes(m)) && (!stem || !f.processes || f.processes.includes(stem)));
 }
 export function processesFor(printerId: string) {
   const m = modelOf(printerId);
@@ -158,14 +164,14 @@ export const effectivePrintSpeed = (outer = 200, inner = 300, infill = 270) => 0
  * preset (e.g. `print.layer_height`); those differences are kept per process short name.
  */
 export function filamentForProcess<T extends FilamentPreset | undefined>(f: T, processName: string | undefined): T {
-  const o = f && processName ? f.byProcess?.[processName.replace(/\s*@.*$/, '')] : undefined;
+  const o = f && processName ? f.byProcess?.[processStem(processName)] : undefined;
   return o ? { ...f, ...o } : f;
 }
 
 export function buildSettings(printerId: string, filamentName: string, processName: string, plate: PlateType): SimSettings {
   const p = findPrinter(printerId) ?? LIB.printers[0];
   const pr = findProcess(processName) ?? processesFor(p.id)[0];
-  const f = filamentForProcess(findFilament(filamentName) ?? filamentsFor(p.id)[0], pr?.name);
+  const f = filamentForProcess(findFilament(filamentName) ?? filamentsFor(p.id, pr?.name)[0], pr?.name);
   const type = f?.type ?? 'PLA';
   const material = materialForType(type);
   const lim = printerLimits(p.model);
