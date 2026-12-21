@@ -1,4 +1,5 @@
 import { gunzipSync } from 'fflate';
+import { ShapeUtils, Vector2 } from 'three';
 import type { MeshData } from '../sim/types';
 import { parseSTL } from './loadMesh';
 
@@ -28,6 +29,76 @@ export function tray(w = 160, d = 100, h = 30, wall = 2.4, floor = 2): MeshData 
     [-w / 2, -d / 2 + wall, floor, -w / 2 + wall, d / 2 - wall, h],
     [w / 2 - wall, -d / 2 + wall, floor, w / 2, d / 2 - wall, h],
   ]);
+}
+
+/** Lipless 4×2×4U Gridfinity bin, with eight tapered feet on a 42 mm pitch. */
+export function gridfinityBin(): MeshData {
+  const positions: number[] = [], indices: number[] = [];
+  const pitch = 42, width = 4 * pitch - 0.5, depth = 2 * pitch - 0.5;
+  const height = 4 * 7, baseHeight = 4.75, wall = 2, floor = baseHeight + 2;
+
+  // Counterclockwise rounded rectangle with matching vertices at each height.
+  function ring(x: number, y: number, w: number, d: number, r: number, z: number): number[] {
+    const ids: number[] = [];
+    for (let corner = 0; corner < 4; corner++) {
+      const cx = x + (corner === 0 || corner === 3 ? 1 : -1) * (w / 2 - r);
+      const cy = y + (corner < 2 ? 1 : -1) * (d / 2 - r);
+      for (let step = 0; step <= 6; step++) {
+        const a = (corner + step / 6) * Math.PI / 2;
+        ids.push(positions.length / 3);
+        positions.push(cx + r * Math.cos(a), cy + r * Math.sin(a), z);
+      }
+    }
+    return ids;
+  }
+
+  function sides(lo: number[], hi: number[]) {
+    for (let i = 0; i < lo.length; i++) {
+      const j = (i + 1) % lo.length;
+      indices.push(lo[i], lo[j], hi[j], lo[i], hi[j], hi[i]);
+    }
+  }
+
+  function cap(outer: number[], holes: number[][], up: boolean) {
+    const points = (ids: number[]) => ids.map((i) => new Vector2(positions[3 * i], positions[3 * i + 1]));
+    const outline = points(outer), openings = holes.map(points);
+    const all = [...outer, ...holes.flat()], vertices = [...outline, ...openings.flat()];
+    for (const [a, b, c] of ShapeUtils.triangulateShape(outline, openings)) {
+      const cross = vertices[b].clone().sub(vertices[a]).cross(vertices[c].clone().sub(vertices[a]));
+      indices.push(all[a], ...((cross > 0) === up ? [all[b], all[c]] : [all[c], all[b]]));
+    }
+  }
+
+  const feet: number[][] = [];
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 2; j++) {
+      const x = (i - 1.5) * pitch, y = (j - 0.5) * pitch;
+      // 0.8 mm lower chamfer, 1.8 mm straight section, 2.15 mm upper chamfer.
+      // A 0.25 mm inset per side leaves clearance at the top of each foot.
+      const bottom = ring(x, y, 35.1, 35.1, 0.55, 0);
+      const lower = ring(x, y, 36.7, 36.7, 1.35, 0.8);
+      const upper = ring(x, y, 36.7, 36.7, 1.35, 2.6);
+      const top = ring(x, y, 41, 41, 3.5, baseHeight);
+      cap(bottom, [], false);
+      sides(bottom, lower);
+      sides(lower, upper);
+      sides(upper, top);
+      feet.push(top);
+    }
+  }
+
+  const underside = ring(0, 0, width, depth, 3.75, baseHeight);
+  const rim = ring(0, 0, width, depth, 3.75, height);
+  const innerRim = ring(0, 0, width - 2 * wall, depth - 2 * wall, 3.75 - wall, height);
+  const innerFloor = ring(0, 0, width - 2 * wall, depth - 2 * wall, 3.75 - wall, floor);
+  // Close only the recessed lands between the feet. Their top rings are holes
+  // in this cap, leaving the full tapered profile exposed below the bin floor.
+  cap(underside, feet, false);
+  sides(underside, rim);
+  cap(rim, [innerRim], true);
+  sides(innerRim, innerFloor);
+  cap(innerFloor, [], true);
+  return { positions: Float32Array.from(positions), indices: Uint32Array.from(indices) };
 }
 
 /** Long rib-stiffened bar. */
@@ -64,7 +135,7 @@ async function gzSample(file: string): Promise<MeshData> {
 /** `resin`: listed in resin mode only */
 export const SAMPLES: { id: string; label: string; make: () => MeshData | Promise<MeshData>; resin?: boolean }[] = [
   { id: 'plate', label: 'Flat plate 150×150×3', make: () => plate() },
-  { id: 'tray', label: 'Open tray 160×100×30', make: () => tray() },
+  { id: 'tray', label: 'Gridfinity bin 4×2×4U (167.5×83.5×28 mm)', make: gridfinityBin },
   { id: 'bar', label: 'Ribbed bar 200 mm', make: () => bar() },
   { id: 'block', label: 'Block 60 mm', make: () => block() },
   { id: 'post', label: 'Tall post 8×8×120 mm', make: () => block(8, 8, 120) },
