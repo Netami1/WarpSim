@@ -1,7 +1,7 @@
 import { formatMetric } from './ui/metrics';
 import { MATERIAL_FAMILIES, materialForType, materialNote } from './data/materials';
 import { issueUrl, RELEASE_URL, VERSION_LABEL, VERSION_REPORT } from './version';
-import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
+import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentForProcess, filamentsFor, findFilament, findPrinter, findProcess, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
 import { printerLimits, type LocalLibrary } from './io/profiles';
 import { brimWidthFor, firstLayer, type BrimType } from './sim/autobrim';
 import { prusaIniConfig } from './io/prusa/project';
@@ -1740,7 +1740,7 @@ function applyBambuConfig(cfg: Record<string, unknown>, announce = true, from = 
   validateSelection();
   if (imp.plate) st.plate = imp.plate;
   rebuildSettings();
-  imp.apply(st.settings);
+  imp.apply(st.settings, findProcess(st.processName));
   st.paramsOn = defaultOn(st.settings);
   if (announce && !st.notes.includes(`${from} settings applied.`)) st.notes.push(`${from} settings applied.`);
   updateBed();
@@ -2031,11 +2031,14 @@ function autoBrimNote() {
   return `${shown}${parts.length > 6 ? ' · …' : ''}. ${rule}`;
 }
 
+/** The selected filament preset with the values it takes for the selected process. */
+const currentFilament = () => filamentForProcess(findFilament(st.filamentName), st.processName);
+
 /** Under the bed field: says so when the filament asks for more than this printer's bed can give. */
 function bedLimitNote() {
   const s = st.settings, max = s.printer.bedMax;
   if (max === undefined) return '';
-  const f = findFilament(st.filamentName);
+  const f = currentFilament();
   const want = f ? plateTemp(f, st.plate) : undefined;
   const note = printerLimits(findPrinter(st.printerId)?.model).note;
   if (want !== undefined && want > max) return ` The filament profile asks for ${want} °C on this plate; this printer's bed tops out at ${max} °C${note ? ` (${note})` : ''}.`;
@@ -2129,7 +2132,7 @@ function renderSidebar() {
     { label: 'Process', kind: 'select', rebuild: true, options: processOptions(procs), get: () => st.processName, set: (v: string) => { st.processName = v; rebuildSettings(); }, hint: presetHint(LIB.processes.find((p) => p.name === st.processName)) },
     {
       label: 'Build plate', kind: 'select', rebuild: true, options: PLATES.map((p) => ({ value: p.id, label: p.label })), get: () => st.plate,
-      set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = findFilament(st.filamentName); if (f) followPrinterFan(() => { s.temps.bed = Math.min(plateTemp(f, v), s.printer.bedMax ?? Infinity); }); saveSelection(); },
+      set: (v: PlateType) => { st.plate = v; s.bed.plate = v; const f = currentFilament(); if (f) followPrinterFan(() => { s.temps.bed = Math.min(plateTemp(f, v), s.printer.bedMax ?? Infinity); }); saveSelection(); },
       hint: plateHint(), warn: true,
     },
     {
@@ -2312,7 +2315,7 @@ function heaterBack() {
 function printerFan() {
   const s = st.settings;
   const p = findPrinter(st.printerId);
-  const f = findFilament(st.filamentName) ?? { type: s.filamentType, vendor: undefined, airFiltration: 0, exhaustFan: 0, vitrification: undefined };
+  const f = currentFilament() ?? { type: s.filamentType, vendor: undefined, airFiltration: 0, exhaustFan: 0, vitrification: undefined };
   return chamberFanFor({ model: p?.model ?? '', enclosed: s.printer.enclosed, airFiltration: p?.airFiltration }, f, s.temps.chamberTarget, s.temps.bed);
 }
 const sameFan = (a: Pick<SimSettings['cooling'], 'chamberFan' | 'chamberAutoTemp' | 'exhaustFan'>, b: typeof a) =>
@@ -2332,7 +2335,7 @@ function chamberFanHint() {
 }
 
 function plateHint() {
-  const f = findFilament(st.filamentName);
+  const f = currentFilament();
   const key = PLATES.find((p) => p.id === st.plate)!.key;
   if (f && !((f[key] as number) > 0)) return 'This filament profile does not support this plate (bed temperature 0); using the textured PEI temperature.';
   return undefined;

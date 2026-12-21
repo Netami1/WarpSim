@@ -2,14 +2,14 @@ import fs from 'node:fs';
 import { DOMParser } from '@xmldom/xmldom';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildSettings, findPrinter, parseBambuConfig, PRESETS, setLibrary } from '../src/io/bambu';
+import { buildSettings, findPrinter, findProcess, parseBambuConfig, PRESETS, setLibrary } from '../src/io/bambu';
 import { parse3MF } from '../src/io/loadMesh';
 import { buildLocalLibrary, systemPresets, type RawFile } from '../src/io/profiles';
 import { evaluate, test as cond } from '../src/io/prusa/expr';
 import { bundlePresets, userPreset } from '../src/io/prusa/ini';
 import { fromPrusa } from '../src/io/prusa/keys';
 import { deriveName, shortName } from '../src/io/prusa/presets3';
-import { prusa3ProjectConfig } from '../src/io/prusa/project';
+import { prusa3ProjectConfig, prusaIniConfig } from '../src/io/prusa/project';
 import { block } from '../src/io/samples';
 import { filesFrom, finishScan } from '../src/io/slicerFiles';
 import { scanSlicer, slicerDir } from '../server/slicers';
@@ -173,6 +173,63 @@ compatible_printers_condition = printer_model=="MK9"
     const r = fromPrusa({ perimeter_speed: '60', external_perimeter_speed: '50%', first_layer_height: '150%', layer_height: '0.2', extrusion_width: '0', brim_width: '3' });
     expect(r).toMatchObject({ inner_wall_speed: '60', outer_wall_speed: '30', initial_layer_print_height: '0.3', line_width: '0.45', brim_type: 'outer_only' });
   });
+
+  it('works out percentage widths against the layer height, as PrusaSlicer does', () => {
+    const w = (r: Record<string, string>) => Number(fromPrusa({ nozzle_diameter: '0.4', ...r }).line_width);
+    expect(w({ layer_height: '0.2', extrusion_width: '225%' })).toBeCloseTo(0.45);
+    expect(w({ layer_height: '0.16', extrusion_width: '225%' })).toBeCloseTo(0.36);
+    expect(w({ layer_height: '0.16', perimeter_extrusion_width: '225%', extrusion_width: '0.5' })).toBeCloseTo(0.36);
+    // 0 falls back to the general width, then to auto (1.125 x nozzle); absolute widths stay
+    expect(w({ layer_height: '0.2', perimeter_extrusion_width: '0', extrusion_width: '225%' })).toBeCloseTo(0.45);
+    expect(w({ layer_height: '0.2', perimeter_extrusion_width: '0', extrusion_width: '0' })).toBeCloseTo(0.45);
+    expect(w({ layer_height: '0.2', perimeter_extrusion_width: '0.42' })).toBeCloseTo(0.42);
+  });
+
+  it('applies imported speeds to the layer timing as a selected process would', () => {
+    const ini = 'first_layer_speed = 12\nperimeter_speed = 40\nexternal_perimeter_speed = 30\ninfill_speed = 50\n';
+    const s = buildSettings('X1 Carbon', '', '', 'smooth_pei');
+    parseBambuConfig(prusaIniConfig(ini)!).apply(s);
+    expect(s.process.firstLayerSpeed).toBe(12);
+    expect(s.process.printSpeed).toBeCloseTo(0.55 * (30 + 40 + 50) / 3);
+    expect(s.process.maxSpeed).toBe(50);
+    // the same values as a selected process give the same settings
+    setLibrary(sys());
+    try {
+      const fromPreset = buildSettings('MK9', 'Test PLA', '0.20mm SPEED @MK9', 'smooth_pei');
+      const imported = buildSettings('MK9', 'Test PLA', '0.20mm SPEED @MK9', 'smooth_pei');
+      imported.process.printSpeed = 1; imported.process.firstLayerSpeed = 1;
+      parseBambuConfig(prusaIniConfig('perimeter_speed = 140\nexternal_perimeter_speed = 50%\ninfill_speed = 200\nfirst_layer_speed = 25%\n')!).apply(imported, findProcess('0.20mm SPEED @MK9'));
+      expect(imported.process.printSpeed).toBeCloseTo(fromPreset.process.printSpeed);
+      expect(imported.process.firstLayerSpeed).toBe(fromPreset.process.firstLayerSpeed);
+      // a filament-only import leaves the process speeds alone
+      const filamentOnly = buildSettings('MK9', 'Test PLA', '0.20mm SPEED @MK9', 'smooth_pei');
+      parseBambuConfig(prusaIniConfig('filament_type = PLA\ntemperature = 210\n')!).apply(filamentOnly, findProcess('0.20mm SPEED @MK9'));
+      expect(filamentOnly.process).toEqual(fromPreset.process);
+      expect(filamentOnly.temps.nozzle).toBe(210);
+      // the remaining speeds come from the selected process
+      const partial = buildSettings('MK9', 'Test PLA', '0.20mm SPEED @MK9', 'smooth_pei');
+      parseBambuConfig(prusaIniConfig('infill_speed = 100\n')!).apply(partial, findProcess('0.20mm SPEED @MK9'));
+      expect(partial.process.printSpeed).toBeCloseTo(0.55 * (70 + 140 + 100) / 3);
+    } finally { setLibrary(null); }
+  });
+
+  it('leaves out user presets whose condition fits none of the printers', () => {
+    const print = (name: string, body: string) => userPreset(`PrusaSlicer/print/${name}.ini`, body, id);
+    const user: RawFile[] = [
+      // an empty condition in a saved (complete) user preset: every printer
+      ...print('Open', 'inherits = 0.20mm SPEED @MK9\ncompatible_printers =\ncompatible_printers_condition =\n'),
+      // a restrictive child of that unrestricted parent, matching nothing
+      ...print('Fine 0.6', 'inherits = Open\ncompatible_printers_condition = nozzle_diameter[0] == 0.6\n'),
+      ...print('Fine 0.4', 'inherits = Open\ncompatible_printers_condition = nozzle_diameter[0] == 0.4\n'),
+      // no condition of its own: the parent's restriction (or exclusion) carries over
+      ...print('Inherits SPEED', 'inherits = 0.20mm SPEED @MK9\n'),
+      ...print('Inherits Fine 0.6', 'inherits = Fine 0.6\n'),
+    ];
+    const lib = buildLocalLibrary([...files(), ...user], PRESETS);
+    expect(lib.warnings).toEqual([]);
+    const got = Object.fromEntries(lib.set.processes.filter((p) => p.source === 'user').map((p) => [p.name, p.printers]));
+    expect(got).toEqual({ 'Fine 0.4': ['MK9'], 'Inherits SPEED': ['MK9'], Open: [] });
+  });
 });
 
 describe('PrusaSlicer 3 presets', () => {
@@ -291,6 +348,14 @@ variants:
     name: 0.20mm FAST @BETA
     values:
       perimeter_speed: 200
+---
+kind: print
+id: fine
+inherits:
+- '*common*'
+name: 0.10mm FINE
+values:
+  layer_height: 0.1
 `;
   const filaments = `kind: filament
 id: '*PLA*'
@@ -333,6 +398,20 @@ variants:
     bed_temperature: 80
 - name: '*quit*'
   id: g2
+---
+kind: filament
+id: Test LH
+name: Test LH
+inherits:
+- Test PLA
+variants:
+- condition: 'print.layer_height < 0.15'
+  id: lh1
+  values:
+    temperature: 205
+- id: lh2
+  values:
+    temperature: 220
 `;
   const userPla = `kind: filament
 id: u1
@@ -372,6 +451,26 @@ values:
     expect(byName(lib.set.filaments, 'Test PETG')).toMatchObject({ printers: ['ALPHA'], bed_textured_pei: 80 });
     // a user preset inheriting a system id
     expect(byName(lib.set.filaments, 'My PLA')).toMatchObject({ source: 'user', nozzleTemp: 205, bed_smooth_pei: 60 });
+  });
+
+  it('evaluates filaments under each print preset', async () => {
+    const lib = buildLocalLibrary(await read(), PRESETS);
+    const lh = lib.set.filaments.find((f) => f.name === 'Test LH')!;
+    // the default print (0.20 mm) gives the preset; the 0.10 mm print's difference is kept by process
+    expect(lh).toMatchObject({ nozzleTemp: 220, bed_smooth_pei: 60, bed_textured_pei: 65, byProcess: { '0.10mm FINE': { nozzleTemp: 205 } } });
+    expect(lib.set.filaments.find((f) => f.name === 'Test PLA')?.byProcess).toBeUndefined();
+    const temps = (set: typeof lib.set) => {
+      setLibrary(set);
+      try {
+        return ['0.20mm FAST @ALPHA', '0.10mm FINE', '0.20mm FAST @ALPHA'].map((proc) => {
+          const s = buildSettings('ALPHA', 'Test LH', proc, 'textured_pei');
+          return [s.temps.nozzle, s.temps.bed];
+        });
+      } finally { setLibrary(null); }
+    };
+    expect(temps(lib.set)).toEqual([[220, 65], [205, 65], [220, 65]]);
+    // as cached (IndexedDB stores a structured clone of the library)
+    expect(temps(structuredClone(lib.set))).toEqual([[220, 65], [205, 65], [220, 65]]);
   });
 
   it('reads a 3.x project configuration', () => {

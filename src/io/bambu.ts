@@ -2,7 +2,7 @@ import presetData from '../data/bambu-presets.json';
 import { materialForType } from '../data/materials';
 import { maxPrintSpeed, type BrimType } from '../sim/autobrim';
 import type { Calibration, ChamberFanMode, ObjectProcess, PlateType, SimSettings } from '../sim/types';
-import { first, num, printerLimits, type FilamentPreset, type PresetSet, type PrinterPreset } from './profiles';
+import { first, num, printerLimits, type FilamentPreset, type PresetSet, type PrinterPreset, type ProcessPreset } from './profiles';
 
 export type { FilamentPreset, PrinterPreset, ProcessPreset, PresetSet } from './profiles';
 
@@ -150,16 +150,27 @@ export function objectProcess(meta: (key: string) => string | undefined): Object
   return Object.keys(out).length ? out : undefined;
 }
 
+/** The speed layer times are worked out from: about half the average of the wall and infill speeds. */
+export const effectivePrintSpeed = (outer = 200, inner = 300, infill = 270) => 0.55 * ((outer + inner + infill) / 3);
+
+/**
+ * A filament preset as it comes out for a process: PrusaSlicer 3 filaments may change with the print
+ * preset (e.g. `print.layer_height`); those differences are kept per process short name.
+ */
+export function filamentForProcess<T extends FilamentPreset | undefined>(f: T, processName: string | undefined): T {
+  const o = f && processName ? f.byProcess?.[processName.replace(/\s*@.*$/, '')] : undefined;
+  return o ? { ...f, ...o } : f;
+}
+
 export function buildSettings(printerId: string, filamentName: string, processName: string, plate: PlateType): SimSettings {
   const p = findPrinter(printerId) ?? LIB.printers[0];
-  const f = findFilament(filamentName) ?? filamentsFor(p.id)[0];
   const pr = findProcess(processName) ?? processesFor(p.id)[0];
+  const f = filamentForProcess(findFilament(filamentName) ?? filamentsFor(p.id)[0], pr?.name);
   const type = f?.type ?? 'PLA';
   const material = materialForType(type);
   const lim = printerLimits(p.model);
   const bed = Math.min(f ? plateTemp(f, plate) : 60, lim.bedMax ?? Infinity);
   const chamberTarget = p.chamberHeaterMax > 0 ? Math.min(f?.chamberTemp ?? 0, p.chamberHeaterMax) : 0;
-  const avgSpeed = ((pr?.outerWallSpeed ?? 200) + (pr?.innerWallSpeed ?? 300) + (pr?.infillSpeed ?? 270)) / 3;
   return {
     printer: { id: p.id, name: p.name, bed: p.bed, height: p.height, enclosed: p.enclosed, auxFan: p.auxFan, fanDirection: p.fanDirection, chamberHeaterMax: p.chamberHeaterMax, bedMax: lim.bedMax, nozzleMax: lim.nozzleMax },
     material,
@@ -175,7 +186,7 @@ export function buildSettings(printerId: string, filamentName: string, processNa
       brimType: brimTypeOf(pr?.brimType),
       brimWidth: pr?.brimWidth ?? 5,
       maxSpeed: maxPrintSpeed(pr?.outerWallSpeed, pr?.innerWallSpeed, pr?.infillSpeed, pr?.solidInfillSpeed),
-      printSpeed: 0.55 * avgSpeed,
+      printSpeed: effectivePrintSpeed(pr?.outerWallSpeed, pr?.innerWallSpeed, pr?.infillSpeed),
       firstLayerSpeed: pr?.firstLayerSpeed ?? 50,
       maxVolSpeed: f?.maxVolSpeed ?? 20,
     },
@@ -222,8 +233,11 @@ export interface ImportedConfig {
   filamentName?: string;
   processName?: string;
   plate?: PlateType;
-  /** applies the raw Bambu keys on top of settings built from presets */
-  apply: (s: SimSettings) => void;
+  /**
+   * Applies the raw Bambu keys on top of settings built from presets; `base` is the process those were
+   * built from, for the speeds the file leaves out.
+   */
+  apply: (s: SimSettings, base?: ProcessPreset) => void;
   summary: string[];
 }
 
@@ -268,7 +282,7 @@ export function parseBambuConfig(cfg: Record<string, unknown>): ImportedConfig {
       : b.includes('supertack') ? 'supertack' : b.includes('cool') ? 'cool' : 'smooth_pei';
     summary.push(`plate ${bedType}`);
   }
-  out.apply = (s: SimSettings) => {
+  out.apply = (s: SimSettings, base?: ProcessPreset) => {
     const set = <T,>(v: T | undefined, fn: (v: T) => void, label: string) => { if (v !== undefined) { fn(v); summary.push(label); } };
     const ftype = first(cfg.filament_type) as string | undefined;
     if (ftype) { s.filamentType = ftype; s.material = materialForType(ftype); summary.push(`material ${ftype}`); }
@@ -309,6 +323,13 @@ export function parseBambuConfig(cfg: Record<string, unknown>): ImportedConfig {
     set(num(cfg.brim_width), (v) => (s.process.brimWidth = v), 'brim width');
     const speeds = ['outer_wall_speed', 'inner_wall_speed', 'sparse_infill_speed', 'internal_solid_infill_speed', 'top_surface_speed', 'support_speed'].map((k) => num(cfg[k]));
     if (speeds.some((v) => v !== undefined)) s.process.maxSpeed = maxPrintSpeed(...speeds);
+    // the speeds layer times use, as buildSettings works them out from a process
+    const [outer, inner, infill] = ['outer_wall_speed', 'inner_wall_speed', 'sparse_infill_speed'].map((k) => num(cfg[k]));
+    if (outer !== undefined || inner !== undefined || infill !== undefined) {
+      s.process.printSpeed = effectivePrintSpeed(outer ?? base?.outerWallSpeed, inner ?? base?.innerWallSpeed, infill ?? base?.infillSpeed);
+      summary.push('print speeds');
+    }
+    set(num(cfg.initial_layer_speed), (v) => (s.process.firstLayerSpeed = v), 'first layer speed');
   };
   return out;
 }

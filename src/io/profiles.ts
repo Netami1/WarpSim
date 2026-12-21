@@ -14,7 +14,7 @@
 
 import type { PrinterSpec } from '../sim/types';
 import { test, varsOf } from './prusa/expr';
-import { fromPrusa, isPrusa, PRUSA_KEEP, prusaLimits } from './prusa/keys';
+import { BY_PRINT, fromPrusa, isPrusa, PRUSA_KEEP, prusaLimits } from './prusa/keys';
 
 export type Raw = Record<string, unknown>;
 export type PresetKind = 'machine' | 'filament' | 'process';
@@ -33,6 +33,8 @@ export interface FilamentPreset {
   /** activate_air_filtration: Bambu Studio applies exhaustFan only when this is on and the printer supports air filtration */
   airFiltration?: number;
   chamberTemp?: number; exhaustFan?: number; maxVolSpeed?: number; density?: number; vitrification?: number; overhangFan?: number;
+  /** PrusaSlicer 3: values that differ under other print presets, by process short name (before " @") */
+  byProcess?: Record<string, Partial<Omit<FilamentPreset, 'byProcess'>>>;
 }
 export interface ProcessPreset {
   name: string; printers: string[]; brimType?: string;
@@ -117,8 +119,22 @@ const PKEYS: Record<string, keyof ProcessPreset> = {
 
 /** The simulator-relevant keys a raw filament preset sets (only those present). */
 export function filamentFields(r: Raw): Partial<FilamentPreset> {
+  const src = r;
   if (isPrusa(r)) r = fromPrusa(r);
   const o: Record<string, unknown> = {};
+  // PrusaSlicer 3 values under other print presets: translated from the untranslated keys (fromPrusa
+  // never overwrites), kept where they differ
+  const by = src[BY_PRINT];
+  if (by && typeof by === 'object' && !Array.isArray(by)) {
+    const base = filamentFields({ ...src, [BY_PRINT]: undefined });
+    const out: Record<string, Partial<FilamentPreset>> = {};
+    for (const [print, v] of Object.entries(by as Record<string, Raw>)) {
+      const full = filamentFields({ ...src, [BY_PRINT]: undefined, ...v }) as Record<string, unknown>;
+      const diff = Object.fromEntries(Object.entries(full).filter(([k, x]) => x !== (base as Record<string, unknown>)[k]));
+      if (Object.keys(diff).length) out[print] = diff as Partial<FilamentPreset>;
+    }
+    if (Object.keys(out).length) o.byProcess = out;
+  }
   for (const [k, nk] of Object.entries(FKEYS)) {
     const v = num(r[k]);
     if (v !== undefined) o[nk] = v;
@@ -397,37 +413,48 @@ export function buildLocalLibrary(files: RawFile[], bundled: PresetSet): LocalLi
     const d = usr.machine.get(p.name)!;
     machineList.push({ model: p.model, raw: { ...(p.inherits ? raw.machine(p.inherits) : undefined), ...d } });
   }
-  const models = (r: Raw) => compatibleModels(r, (p) => { const m = printerModel(p); return m && known.has(m) ? m : undefined; }, machineList).ps;
+  const compat = (r: Raw) => compatibleModels(r, (p) => { const m = printerModel(p); return m && known.has(m) ? m : undefined; }, machineList);
 
   // ---- filaments and processes (same scheme)
   const resolveKind = <T extends FilamentPreset | ProcessPreset>(
     kind: 'filament' | 'process', fields: (r: Raw) => Partial<T>, systemList: T[], defaults: Partial<T>,
   ) => {
     const out = new Map<string, T>();
+    // presets whose own compatibility condition (or a parent's, when they set none) admits no printer:
+    // kept for their children to inherit from, never offered. A printer list naming no known printer
+    // leaves a preset open, as before (those printers may simply not be installed).
+    const unmatched = new Set<string>();
+    const hasCompat = (r: Raw) => compatNames(r).length > 0 || !!String(first(r.compatible_printers_condition) ?? '').trim();
+    const ruledOut = (r: Raw, c: { ok: boolean }) => !c.ok && !compatNames(r).length;
     const resolve = (name: string, depth = 0): T | undefined => {
       if (out.has(name)) return out.get(name);
       const d = usr[kind].get(name);
       if (!d || depth > 20) return undefined;
       const parent = String(first(d.inherits) ?? '');
       let parentP: Partial<T> | undefined;
+      let parentRuledOut = false;
       if (!parent) parentP = {};
-      else if (usr[kind].has(parent)) parentP = resolve(parent, depth + 1);
+      else if (usr[kind].has(parent)) { parentP = resolve(parent, depth + 1); parentRuledOut = unmatched.has(parent); }
       else {
         const r = raw[kind](parent);
-        if (r) parentP = { ...fields(r), printers: models(r) } as Partial<T>;
+        if (r) { const c = compat(r); parentP = { ...fields(r), printers: c.ps } as Partial<T>; parentRuledOut = ruledOut(r, c); }
         else parentP = systemList.find((x) => x.name === parent);
       }
       if (!parentP) { warnings.push(`${kind === 'filament' ? 'Filament' : 'Process'} "${name}": base "${parent}" not found, using its own values only`); parentP = {}; }
-      const own = models(d);
+      const own = compat(d);
+      // PrusaSlicer saves user presets whole: an empty condition there means every printer
+      const openToAll = isPrusa(d) && d.compatible_printers_condition !== undefined && !hasCompat(d);
+      // its own list or condition decides; without either, the parent's does
+      if (!openToAll && (hasCompat(d) ? ruledOut(d, own) : parentRuledOut)) unmatched.add(name);
       const p = {
         ...defaults, ...parentP, ...fields(d), name, source: 'user', inherits: parent || undefined,
-        printers: own.length ? own : (parentP.printers ?? []),
+        printers: openToAll ? [] : own.ps.length ? own.ps : (parentP.printers ?? []),
       } as T;
       out.set(name, p);
       return p;
     };
     for (const n of usr[kind].keys()) resolve(n);
-    return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return [...out.values()].filter((p) => !unmatched.has(p.name)).sort((a, b) => a.name.localeCompare(b.name));
   };
   const filaments = resolveKind<FilamentPreset>('filament', filamentFields, base.filaments, { type: 'PLA' });
   const processes = resolveKind<ProcessPreset>('process', processFields, base.processes, { brimType: 'auto_brim' });

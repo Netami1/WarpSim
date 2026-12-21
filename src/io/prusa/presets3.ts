@@ -19,7 +19,7 @@
 import { parseAllDocuments } from 'yaml';
 import type { PresetKind, RawFile } from '../profiles';
 import { test, type Value, type Vars } from './expr';
-import { DIALECT } from './keys';
+import { BY_PRINT, DIALECT } from './keys';
 
 type Raw = Record<string, unknown>;
 interface PNode {
@@ -178,7 +178,25 @@ const defaults = (defs: unknown): Raw => {
 const prefixed = (prefix: string, o: Raw, into: Map<string, Value>) => { for (const [k, v] of Object.entries(o)) into.set(prefix + k, v as Value); };
 const varsFrom = (...maps: Map<string, Value>[]): Vars => (name) => { for (let i = maps.length - 1; i >= 0; i--) if (maps[i].has(name)) return maps[i].get(name); return undefined; };
 
-interface Bundle { vendor: Raw; printers: Raw[]; tools: Raw[]; sheets: Raw[]; kinds: Map<string, Collection> }
+interface Bundle {
+  vendor: Raw; printers: Raw[]; tools: Raw[]; sheets: Raw[]; kinds: Map<string, Collection>;
+  /** the print.* variables the filament presets' conditions test */
+  filamentPrintVars: string[];
+}
+
+/** Every `print.<name>` a condition in these preset trees tests. */
+function printVarsTested(nodes: unknown[]): string[] {
+  const found = new Set<string>();
+  const walk = (n: unknown) => {
+    if (Array.isArray(n)) { n.forEach(walk); return; }
+    if (!n || typeof n !== 'object') return;
+    const o = n as Raw;
+    if (typeof o.condition === 'string') for (const m of o.condition.matchAll(/\bprint\.([A-Za-z_]\w*)/g)) found.add('print.' + m[1]);
+    if (o.variants) walk(o.variants);
+  };
+  walk(nodes);
+  return [...found].sort();
+}
 
 function makeBundle(files: Prusa3File[]): Bundle | null {
   const vf = files.find((f) => f.vendorFile);
@@ -196,7 +214,10 @@ function makeBundle(files: Prusa3File[]): Bundle | null {
   const kinds = new Map<string, Collection>();
   for (const [k, r] of roots) kinds.set(k, new Collection(r));
   const of = (kind: string) => vf.docs.filter((d) => d.kind === kind && (d.technology ?? 'FFF') === 'FFF');
-  return { vendor, printers: of('printer'), tools: of('tool'), sheets: vf.docs.filter((d) => d.kind === 'sheet'), kinds };
+  return {
+    vendor, printers: of('printer'), tools: of('tool'), sheets: vf.docs.filter((d) => d.kind === 'sheet'), kinds,
+    filamentPrintVars: printVarsTested(roots.get('filament') ?? []),
+  };
 }
 
 const KIND_OUT: Record<string, PresetKind> = { printer: 'machine', print: 'process', filament: 'filament' };
@@ -281,32 +302,71 @@ function evaluateBundle(key: string, b: Bundle, slim: (d: Raw) => Raw): RawFile[
     // 2. print presets
     const prints = b.kinds.get('print')?.evaluate(varsFrom(pv, base, tv, pf), lists) ?? [];
     for (const x of prints) found.print.push({ printer: printerName, model: modelId, values: x.values, origin: x.origin, short: shortName(x.name) });
-    // filaments may depend on the print preset (print.layer_height): the printer's default one
+    // filaments are evaluated once per print preset in PrusaSlicer 3 (their conditions may test
+    // print.layer_height or any other print value): the default print's give the preset, the others'
+    // differences are kept by print name
     const defPrint = String(sys.values.default_print ?? '');
     const print = prints.find((x) => shortName(x.name) === defPrint) ?? prints[0];
     // the default filament is a print preset setting in PrusaSlicer 3
     const sysMachine = machines.find((m) => m.data.name === printerName && m.system);
     if (sysMachine && sysMachine.data.default_material === undefined && print?.values.default_material !== undefined) sysMachine.data.default_material = print.values.default_material;
-    const printVars = new Map<string, Value>();
-    prefixed('print.', { ...defaults(presetsF.print), ...(print?.features ?? {}) }, printVars);
-    const lh = Number(print?.values.layer_height);
-    if (Number.isFinite(lh)) printVars.set('print.layer_height', lh);
-
-    // 3. filaments, once per sheet for the bed temperature on each
-    const perSheet = (sheetDefs.length ? sheetDefs : [undefined]).map((s) => ({
-      type: String(s?.type ?? ''),
-      list: b.kinds.get('filament')?.evaluate(varsFrom(pv, sheetVars(s), tv, pf, printVars), lists) ?? [],
-    }));
-    const main = perSheet[perSheet.length - 1];
-    for (const x of main.list) {
-      const values: Raw = { ...x.values };
-      for (const s of perSheet) {
-        const hit = s.list.find((y) => y.name === x.name && y.origin === x.origin);
-        const bed = hit?.values.bed_temperature;
-        if (bed === undefined || bed === null) continue;
-        if (s.type === SHEETS.smooth) values.hot_plate_temp = String(bed);
-        if (s.type === SHEETS.textured) values.textured_plate_temp = String(bed);
+    const printVarsOf = (x: typeof print) => {
+      const m = new Map<string, Value>();
+      prefixed('print.', { ...defaults(presetsF.print), ...(x?.features ?? {}) }, m);
+      for (const [k, v] of Object.entries(x?.values ?? {})) {
+        if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') m.set('print.' + k, v);
+        else if (Array.isArray(v)) m.set('print.' + k, v.map(String).join(','));
       }
+      const lh = Number(x?.values.layer_height);
+      if (Number.isFinite(lh)) m.set('print.layer_height', lh);
+      return m;
+    };
+
+    // filaments under one print preset, once per sheet for the bed temperature on each
+    const filamentsUnder = (printVars: Map<string, Value>) => {
+      const perSheet = (sheetDefs.length ? sheetDefs : [undefined]).map((s) => ({
+        type: String(s?.type ?? ''),
+        list: b.kinds.get('filament')?.evaluate(varsFrom(pv, sheetVars(s), tv, pf, printVars), lists) ?? [],
+      }));
+      const out = new Map<string, { x: (typeof perSheet)[number]['list'][number]; values: Raw }>();
+      for (const x of perSheet[perSheet.length - 1].list) {
+        const values: Raw = { ...x.values };
+        for (const s of perSheet) {
+          const hit = s.list.find((y) => y.name === x.name && y.origin === x.origin);
+          const bed = hit?.values.bed_temperature;
+          if (bed === undefined || bed === null) continue;
+          if (s.type === SHEETS.smooth) values.hot_plate_temp = String(bed);
+          if (s.type === SHEETS.textured) values.textured_plate_temp = String(bed);
+        }
+        out.set(`${x.origin}|${x.name}`, { x, values });
+      }
+      return out;
+    };
+    const main = filamentsUnder(printVarsOf(print));
+    const others: { print: string; list: ReturnType<typeof filamentsUnder> }[] = [];
+    if (b.filamentPrintVars.length) {
+      // prints that agree on every print value the filaments test give the same filaments
+      const byKey = new Map<string, ReturnType<typeof filamentsUnder>>();
+      const keyOf = (m: Map<string, Value>) => JSON.stringify(b.filamentPrintVars.map((n) => m.get(n) ?? null));
+      const mainVars = printVarsOf(print);
+      byKey.set(keyOf(mainVars), main);
+      for (const x of prints) {
+        if (x === print) continue;
+        const vars = printVarsOf(x);
+        const k = keyOf(vars);
+        if (!byKey.has(k)) byKey.set(k, filamentsUnder(vars));
+        if (byKey.get(k) !== main) others.push({ print: shortName(x.name), list: byKey.get(k)! });
+      }
+    }
+    for (const [id, { x, values }] of main) {
+      const by: Record<string, Raw> = {};
+      for (const o of others) {
+        const v = o.list.get(id)?.values;
+        if (!v) continue;
+        const diff = Object.fromEntries(Object.entries(v).filter(([k, y]) => JSON.stringify(y) !== JSON.stringify(values[k])));
+        if (Object.keys(diff).length) by[o.print] = diff;
+      }
+      if (Object.keys(by).length) values[BY_PRINT] = by;
       found.filament.push({ printer: printerName, model: modelId, values, origin: x.origin, short: shortName(x.name) });
     }
   }

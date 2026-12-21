@@ -7,10 +7,12 @@ type Raw = Record<string, unknown>;
 /** Set on every preset read from PrusaSlicer; the field readers translate such presets first. */
 export const DIALECT = '__dialect';
 export const isPrusa = (r: Raw | undefined) => r?.[DIALECT] === 'prusa';
+/** PrusaSlicer 3 filaments: the values that differ under other print presets, by print short name */
+export const BY_PRINT = '__by_print';
 
 /** The PrusaSlicer keys WarpSim reads (everything else, g-code included, is dropped early). */
 export const PRUSA_KEEP = [
-  DIALECT,
+  DIALECT, BY_PRINT,
   // printer: also what the 2.x compatibility conditions test
   'printer_model', 'printer_variant', 'printer_notes', 'printer_technology', 'nozzle_diameter', 'nozzle_high_flow',
   'single_extruder_multi_material', 'bed_shape', 'max_print_height', 'default_print_profile', 'default_filament_profile',
@@ -93,9 +95,10 @@ export function fromPrusa(r: Raw): Raw {
   put('top_surface_speed', rel(r.top_solid_infill_speed, solid));
   put('support_speed', rel(r.support_material_speed, undefined));
   put('initial_layer_speed', rel(r.first_layer_speed, perim));
-  // widths: a percentage of the nozzle (printers are taken with their 0.4 mm nozzle); 0 = auto (1.125 × nozzle)
+  // widths: a percentage of the layer height (as PrusaSlicer's Flow::extrusion_width computes it); 0 falls back
+  // to extrusion_width, then to auto (1.125 × nozzle; printers are taken with their 0.4 mm nozzle)
   const nozzle = num(r.nozzle_diameter) ?? 0.4;
-  const width = rel(r.perimeter_extrusion_width, nozzle) ?? rel(r.extrusion_width, nozzle);
+  const width = rel(r.perimeter_extrusion_width, layer) ?? rel(r.extrusion_width, layer);
   if (r.perimeter_extrusion_width !== undefined || r.extrusion_width !== undefined) put('line_width', width ?? 1.125 * nozzle);
   if (r.brim_width !== undefined || r.brim_type !== undefined) {
     // PrusaSlicer's brim is outer_only unless set, and a 0 mm brim is no brim
