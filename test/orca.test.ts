@@ -27,8 +27,8 @@ import { buildLocalLibrary } from '../src/io/profiles';
 import { scanSlicer, slicerDir } from '../server/slicers';
 
 describe('OrcaSlicer presets end to end', () => {
-  it.skipIf(!fs.existsSync(slicerDir('orca')))('resolves user presets through Orca system caches (incl. other vendors)', () => {
-    const scan = scanSlicer('orca');
+  it.skipIf(!fs.existsSync(slicerDir('orca')))('resolves user presets through Orca system caches (incl. other vendors)', async () => {
+    const scan = await scanSlicer('orca');
     const lib = buildLocalLibrary(scan.files, PRESETS);
     console.log('orca user', lib.counts, 'system printers', lib.set.printers.filter((p) => p.source === 'system').length, 'warnings', lib.warnings);
     expect(lib.systemFromInstall).toBe(true);

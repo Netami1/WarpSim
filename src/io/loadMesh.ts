@@ -1,9 +1,11 @@
 import { unzipSync, strFromU8 } from 'fflate';
 import type { MeshData, ObjectProcess } from '../sim/types';
 import { objectProcess } from './bambu';
+import { prusa3ProjectConfig, prusaIniConfig } from './prusa/project';
 
 // Mesh loaders: STL (binary/ASCII), OBJ, PLY (ASCII / binary little-endian), 3MF (incl. Bambu
-// projects with component files and Metadata/project_settings.config).
+// projects with component files and Metadata/project_settings.config, and PrusaSlicer projects:
+// Metadata/Slic3r_PE.config + Slic3r_PE_model.config from 2.x, PrusaSlicer3_project.json from 3.x).
 
 export interface LoadedPart {
   name: string;
@@ -24,8 +26,10 @@ export interface LoadedModel {
   plates: number;
   /** the bed the project was laid out on: printable area origin and size */
   layoutBed?: { x0: number; y0: number; w: number; d: number };
-  /** Bambu project settings found inside a 3MF, if any */
+  /** slicer project settings found inside a 3MF, if any, in Bambu Studio key names */
   bambuConfig?: Record<string, unknown>;
+  /** which slicer saved those settings */
+  configFrom?: 'Bambu Studio' | 'PrusaSlicer';
   notes: string[];
 }
 
@@ -241,7 +245,11 @@ export function parse3MF(buf: Uint8Array, name: string): LoadedModel {
   const overrides = new Map<string, ObjectProcess>();
   const plateOf = new Map<string, number>();
   let plates = 1;
-  const ms = get('Metadata/model_settings.config');
+  // PrusaSlicer 2.x keeps per-object settings the same way, under its own key names
+  const PRUSA_OBJECT_KEYS: Record<string, string> = { wall_loops: 'perimeters', sparse_infill_density: 'fill_density', top_shell_layers: 'top_solid_layers', bottom_shell_layers: 'bottom_solid_layers' };
+  const bambuMs = get('Metadata/model_settings.config');
+  const prusaMs = bambuMs ? null : get('Metadata/Slic3r_PE_model.config');
+  const ms = bambuMs ?? prusaMs;
   if (ms) {
     const md = parser.parseFromString(ms, 'application/xml');
     const meta = (el: Element, key: string) => Array.from(el.children).find((c) => c.tagName === 'metadata' && c.getAttribute('key') === key)?.getAttribute('value') ?? undefined;
@@ -250,7 +258,7 @@ export function parse3MF(buf: Uint8Array, name: string): LoadedModel {
       if (!id) continue;
       const n = meta(o, 'name');
       if (n) names.set(id, n);
-      const process = objectProcess(key => meta(o, key));
+      const process = objectProcess((key) => meta(o, key) ?? (prusaMs && PRUSA_OBJECT_KEYS[key] ? meta(o, PRUSA_OBJECT_KEYS[key]) : undefined));
       if (process) overrides.set(id, process);
     }
     const pl = Array.from(md.getElementsByTagName('plate'));
@@ -277,13 +285,23 @@ export function parse3MF(buf: Uint8Array, name: string): LoadedModel {
     const base = allPos.length / 3;
     for (const v of pos) allPos.push(v);
     for (const k of idx) allIdx.push(k + base);
-    parts.push({ name: names.get(oid) ?? `Part ${parts.length + 1}`, process: overrides.get(oid), mesh: { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, plate: plateOf.get(`${oid}#${inst}`) });
+    // the 3MF object's own name attribute (PrusaSlicer 3, other tools) when the slicer metadata has none
+    const own = Array.from(root.getElementsByTagName('object')).find((o) => o.getAttribute('id') === oid)?.getAttribute('name');
+    parts.push({ name: names.get(oid) ?? (own || `Part ${parts.length + 1}`), process: overrides.get(oid), mesh: { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }, plate: plateOf.get(`${oid}#${inst}`) });
   }
 
   let bambuConfig: Record<string, unknown> | undefined;
+  let configFrom: LoadedModel['configFrom'];
   const cfg = get('Metadata/project_settings.config');
   if (cfg) {
-    try { bambuConfig = JSON.parse(cfg); } catch { notes.push('Could not parse project_settings.config.'); }
+    try { bambuConfig = JSON.parse(cfg); configFrom = 'Bambu Studio'; } catch { notes.push('Could not parse project_settings.config.'); }
+  } else {
+    const p3 = get('Metadata/PrusaSlicer3_project.json');
+    const p2 = get('Metadata/Slic3r_PE.config');
+    try {
+      bambuConfig = p3 ? prusa3ProjectConfig(JSON.parse(p3)) : p2 ? prusaIniConfig(p2, true) : undefined;
+      if (bambuConfig) configFrom = 'PrusaSlicer';
+    } catch { notes.push('Could not parse the PrusaSlicer project settings.'); }
   }
   let layoutBed: LoadedModel['layoutBed'];
   const area = bambuConfig?.printable_area;
@@ -293,7 +311,7 @@ export function parse3MF(buf: Uint8Array, name: string): LoadedModel {
     const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0, d = Math.max(...ys) - y0;
     if (w > 0 && d > 0) layoutBed = { x0, y0, w, d };
   }
-  return { mesh: { positions: Float32Array.from(allPos), indices: Uint32Array.from(allIdx) }, name, parts, plates, layoutBed, bambuConfig, notes };
+  return { mesh: { positions: Float32Array.from(allPos), indices: Uint32Array.from(allIdx) }, name, parts, plates, layoutBed, bambuConfig, configFrom, notes };
 }
 
 /** Put the mesh on the bed (min z = 0) and centre it on the plate. */

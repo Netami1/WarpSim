@@ -4,7 +4,7 @@ A browser-native simulator for FDM warping and resin printability. It has two mo
 top of the page:
 
 - **FDM**: load an STL / 3MF / OBJ / PLY, pick a Bambu Lab printer, filament and process profile (or
-  import your own presets or a Bambu Studio project 3MF), and see where the part will lift off the bed
+  import your own presets or a Bambu Studio / PrusaSlicer project 3MF), and see where the part will lift off the bed
   while printing and how it will distort after removal. Then use **Sensitivity** to see which settings
   matter for *this* part, and **Optimize** to search for settings that minimise warping.
 - **Resin**, for bottom-up MSLA / DLP / SLA printers: load a supported model or a sliced file
@@ -98,13 +98,15 @@ rests on) is a last resort. It only tips the part, so it keeps facing the way it
 does every part on the plate. It runs in the worker (`src/io/orient.ts`). In resin mode *Auto-orient*
 raises and tilts the part instead (see *Resin mode*).
 
-## Using your own slicer presets (FDM: Bambu Studio or OrcaSlicer)
+## Using your own slicer presets (FDM: Bambu Studio, OrcaSlicer or PrusaSlicer)
 
-Under *Printer & profile*, set **Presets from** to Bambu Studio or OrcaSlicer.
+Under *Printer & profile*, set **Presets from** to Bambu Studio, OrcaSlicer, PrusaSlicer 2 or
+PrusaSlicer 3 (preview).
 
 - **Run locally (`npm run dev` / `npm run preview`)**: WarpSim's local server finds the slicer's data
-  folder itself (`%APPDATA%\BambuStudio`, `%APPDATA%\OrcaSlicer`; `~/Library/Application Support/…`
-  on macOS, `~/.config/…` on Linux) and reads it on every start. Nothing to pick.
+  folder itself (`%APPDATA%\BambuStudio`, `%APPDATA%\OrcaSlicer`, `%APPDATA%\PrusaSlicer`,
+  `%APPDATA%\PrusaSlicer3-dev`; `~/Library/Application Support/…` on macOS, `~/.config/…` on Linux)
+  and reads it on every start. Nothing to pick.
 - **Hosted as a static site**: a web page cannot search the disk, so choose the folder once.
   Chrome / Edge remember it and rescan on start, after one permission click if the browser asks
   again. Other browsers use a folder upload.
@@ -133,7 +135,27 @@ Orca vendors inherit from each other: Voron printers use the OrcaFilamentLibrary
 Non-Bambu printers work too: the bed size and aux fan come from the machine preset. Profiles do not
 say whether a printer is enclosed, so that is a guess, with a switch under *Cooling*.
 
-The local server only answers same-origin `GET /__slicers[/bambu|/orca]` requests. It is read-only
+**PrusaSlicer 2.x** (`src/io/prusa/ini.ts`) keeps its system presets as INI vendor bundles
+(`vendor/<Vendor>.ini`, `*abstract*` sections, several parents per preset) and user presets as complete
+INI files (`printer|filament|print/<Name>.ini`). Printers are taken with their 0.4 mm nozzle; a filament
+or print goes with the printers its `compatible_printers_condition` admits (`src/io/prusa/expr.ts`
+evaluates it against each printer's resolved preset). Prusa keys are translated to the ones WarpSim
+reads (`src/io/prusa/keys.ts`): percentage speeds resolve against the speed they refer to, the one bed
+temperature applies to every sheet, and with *fan always on* off the part fan is off on slow layers.
+
+**PrusaSlicer 3** (the 3.0 preview builds keep their data in `PrusaSlicer3-dev`, a release in
+`PrusaSlicer3`) stores presets as YAML trees of conditional variants (`presets/local/<repo>/<Vendor>`
+for the system copy, `presets/user/…` for yours). `src/io/prusa/presets3.ts` ports PrusaSlicer's
+evaluator: for each printer of the vendor, with its plain 0.4 mm nozzle and a smooth and a textured PEI
+sheet, it works out which presets exist and their values. A preset whose values differ between printers
+is listed once per printer, as `<name> @<model>`. If the data folder has no system copy yet, the local
+server reads the one in the PrusaSlicer 3 install. The YAML parser is loaded only for PrusaSlicer 3.
+
+*Import settings* also takes PrusaSlicer project 3MFs (2.x `Metadata/Slic3r_PE.config` with
+per-object settings from `Slic3r_PE_model.config`; 3.x `Metadata/PrusaSlicer3_project.json`) and
+PrusaSlicer `.ini` presets or exported configs.
+
+The local server only answers same-origin `GET /__slicers[/<slicer>]` requests. It is read-only
 and strips g-code and other unused keys.
 
 ## How the FDM simulation works
@@ -417,8 +439,9 @@ Printed something after checking it in resin mode? Please
 WarpSim is free software under the GNU Affero General Public License v3.0 or later ([LICENSE](LICENSE)).
 If you host a modified copy for others to use, you must offer them its source.
 `src/data/bambu-presets.json` is derived from the system profiles shipped with
-[Bambu Studio](https://github.com/bambulab/BambuStudio) (AGPL-3.0). Bambu Lab, Bambu Studio and
-OrcaSlicer are their owners' names; WarpSim is not affiliated with or endorsed by them.
+[Bambu Studio](https://github.com/bambulab/BambuStudio) (AGPL-3.0). Bambu Lab, Bambu Studio,
+OrcaSlicer, Prusa Research and PrusaSlicer are their owners' names; WarpSim is not affiliated with or
+endorsed by them.
 The 3DBenchy sample (`public/samples/3DBenchy.stl.gz`, the unmodified STL, gzipped) is by
 [Creative Tools](https://www.3dbenchy.com/), released under CC0 (public domain) in 2025. The resin sample "3DBenchy on supports"
 (`public/samples/3DBenchy-supported.stl.gz`) is that Benchy turned by WarpSim's Auto-orient, raised 5 mm and supported
