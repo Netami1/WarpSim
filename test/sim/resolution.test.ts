@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { buildSettings } from '../../src/io/bambu';
 import { runThermal } from '../../src/sim/thermal';
 import type { MeshData, SimResult } from '../../src/sim/types';
-import { chooseResolution, computeFill, meshVolume, voxelize } from '../../src/sim/voxelize';
+import { chooseResolution, computeFill, meshVolume, voxelize, voxelizePlate } from '../../src/sim/voxelize';
 import { WarpSession } from '../../src/sim/warp';
 
 function boxes(bs: number[][]): MeshData {
@@ -36,6 +36,55 @@ function bottomAt(r: SimResult, x: number, y: number) {
 }
 
 describe('resolution', () => {
+  it('separates the four thickness coupons at Fast without changing the layer grouping', () => {
+    const m = boxes([[0, 0, 0, 120, 120, 2], [130, 0, 0, 250, 120, 3],
+      [0, 130, 0, 120, 250, 4], [130, 130, 0, 250, 250, 5]]);
+    m.parts = Uint32Array.of(0, 12, 24, 36);
+    const s = petg();
+    s.resolution = 'fast';
+    const { dx, dz } = chooseResolution(m, s.process.layerHeight, s.resolution, true);
+    expect(voxelize(m, dx, dz).nComp).toBe(1);
+    const session = new WarpSession(m);
+    const vm = session.voxels(s);
+    expect(vm.nComp).toBe(4);
+    expect(new Set(vm.part).size).toBe(4);
+    expect(vm.grid.dz).toBe(dz);
+    expect(session.voxels(s)).toBe(vm);
+    s.resolution = 'normal';
+    expect(session.voxels(s).grid.dx).toBe(chooseResolution(m, s.process.layerHeight, 'normal', true).dx);
+  });
+
+  it('also checks diagonal node sharing between disconnected components', () => {
+    const m = boxes([[0, 0, 0, 15, 15, 2], [17, 17, 0, 32, 32, 2]]);
+    m.parts = Uint32Array.of(0, 12);
+    expect(voxelize(m, 4, 1).nComp).toBe(2);
+    const vm = voxelizePlate(m, 4, 1);
+    expect(vm.grid.dx).toBeLessThan(4);
+    expect(vm.nComp).toBe(2);
+    const fe = new WarpSession(m).feModel(vm, petg());
+    const nodes = [new Set<number>(), new Set<number>()];
+    fe.elemNodes.forEach((node, i) => nodes[vm.part![i >> 3]].add(node));
+    expect([...nodes[0]].some(node => nodes[1].has(node))).toBe(false);
+  });
+
+  it('withholds a verdict if the gap cannot be resolved within budget', () => {
+    const m = boxes([[0, 0, 0, 15.5, 8, 2], [16.5, 0, 0, 32, 8, 2]]);
+    m.parts = Uint32Array.of(0, 12);
+    expect(() => voxelizePlate(m, 4, 1)).toThrow('cannot separate');
+    expect(voxelizePlate(m, 0.5, 0.5).nComp).toBe(2);
+  });
+
+  it('does not let a majority vote hide a second item inside one voxel', () => {
+    const m = boxes([[0, 0, 0, 3, 4, 2], [3.1, 0, 0, 4, 4, 2]]);
+    m.parts = Uint32Array.of(0, 12);
+    expect(voxelize(m, 4, 1).mixed).toBe(true);
+    const s = new WarpSession(m);
+    expect(() => voxelizePlate(m, 4, 1)).toThrow('cannot separate');
+    const settings = petg();
+    settings.resolution = 'fast';
+    expect(() => s.run(settings, undefined, false)).toThrow('cannot separate');
+  });
+
   it('keeps a small bolt and thin flaps beside a large part at their sampled volumes', () => {
     const m = boxes([
       [0, 0, 0, 8, 8, 4], [16, 0, 0, 18, 2, 4],

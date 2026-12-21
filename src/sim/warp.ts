@@ -3,7 +3,7 @@ import { assemble, BRIM_JOINT_MPA, bondPatches, bondTension, bottomFaceStrain, b
 import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
 import { exterior, partBrims, type PartBrim } from './autobrim';
 import type { MeshData, Metrics, PieceMetrics, QuickBed, SimResult, SimSettings } from './types';
-import { chooseResolution, computeFill, voxelize, type VoxelModel } from './voxelize';
+import { chooseResolution, computeFill, voxelizePlate, type VoxelModel } from './voxelize';
 import { count, lap as perfLap, now } from './perf';
 
 /** stage name and the fraction of the whole run done (one figure from 0 to 1, never per stage) */
@@ -29,7 +29,7 @@ export class WarpSession {
     const { dx, dz } = chooseResolution(this.mesh, s.process.layerHeight, s.resolution, true);
     const key = `${dx.toFixed(4)}|${dz.toFixed(4)}`;
     if (key !== this.vmKey || !this.vm) {
-      this.vm = voxelize(this.mesh, dx, dz);
+      this.vm = voxelizePlate(this.mesh, dx, dz);
       this.vmKey = key;
       this.feKey = '';
     }
