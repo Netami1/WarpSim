@@ -166,6 +166,12 @@ and strips g-code and other unused keys.
    still converges on the exact operator and answers move by about one part in a billion.
    The default resolution is *Fast* (~4k voxels): it matches the scanned test prints as well as
    *Normal* (~12k) does, in about a third of the time.
+   For separate build items, all three resolutions check that each item survives
+   voxelization and shares no cells or mechanical nodes with another item.
+   WarpSim retries with a finer horizontal grid when needed, which can increase
+   runtime. If it still cannot separate the items, try a finer resolution,
+   increase the gap or simulate the items separately. This check requires
+   separate build items and cannot distinguish shells within one object.
    - *On the bed*: the first layer is bonded with springs. Bonds whose peel load (averaged over a
      10 mm process zone) exceeds the plate's adhesion let go, iterating as the peel front advances.
      The brim adds bond area along the outline, levelling off with width: a one-layer brim's hold is

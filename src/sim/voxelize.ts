@@ -4,6 +4,8 @@ import type { GridInfo, MeshData, ProcessSettings, Resolution } from './types';
 export interface VoxelModel {
   /** Source build item of each active voxel on a multi-object plate. */
   part?: Uint32Array;
+  /** At least one retained voxel contains samples from multiple items. */
+  mixed?: boolean;
   grid: GridInfo;
   /** active voxel -> grid index */
   voxels: Int32Array;
@@ -105,6 +107,46 @@ export function chooseResolution(m: MeshData, layerHeight: number, res: Resoluti
 /** Minimum volume fraction for a solid voxel, except for narrow contacts and unresolved parts. */
 export const MIN_OCCUPANCY = 0.2;
 
+/** Even a corner contact shares a displacement node in buildFEModel. */
+function sharedVertex(vm: VoxelModel) {
+  if (!vm.part) return false;
+  const { nx, ny, nz } = vm.grid;
+  const row = nx + 1, plane = row * (ny + 1);
+  const owner = new Int32Array(plane * (nz + 1)).fill(-1);
+  const offsets = [0, 1, row, row + 1, plane, plane + 1, plane + row, plane + row + 1];
+  for (let v = 0; v < vm.voxels.length; v++) {
+    const base = vm.vi[v] + row * vm.vj[v] + plane * vm.vk[v];
+    for (const offset of offsets) {
+      const g = base + offset;
+      if (owner[g] !== -1 && owner[g] !== vm.part[v]) return true;
+      owner[g] = vm.part[v];
+    }
+  }
+  return false;
+}
+
+/** Keep the thermal layer grouping and bound the XY cell budget to about 2x.
+ * Adding just one row can centre an empty row on the gap between two items. */
+export function voxelizePlate(m: MeshData, dx: number, dz: number): VoxelModel {
+  const base = voxelize(m, dx, dz);
+  if (!m.parts || m.parts.length < 2) return base;
+  const count = m.parts.length;
+  const separated = (vm: VoxelModel) => !vm.mixed && new Set(vm.part).size === count && !sharedVertex(vm);
+  if (separated(base)) return base;
+  const n = Math.max(base.grid.nx, base.grid.ny);
+  const limit = Math.floor(n * (Math.SQRT2 - 1));
+  for (const extra of new Set([1, 2, Math.round(n * 0.1), Math.round(n * 0.2), limit])) {
+    if (extra <= 0 || extra > limit) continue;
+    const width = dx * n / (n + extra);
+    if (width < Math.max(dz, 0.4)) continue;
+    const vm = voxelize(m, width, dz);
+    if (separated(vm)) return vm;
+  }
+  // A warning under a green "Holds" would still let a false connection
+  // drive the optimizer. Withhold the verdict when the gap is unresolved.
+  throw new Error('The simulation grid cannot separate these items. Try a finer resolution, space them farther apart, or simulate them separately.');
+}
+
 /**
  * The part on a dx × dx × dz grid. Each voxel records how much of it the part fills (several rays per
  * column, the covered length of each): a feature narrower than a voxel, or a face part way up one, is kept
@@ -149,6 +191,7 @@ export function voxelize(m: MeshData, dx: number, dz: number): VoxelModel {
   const starts = m.parts;
   const owner = starts && starts.length > 1 ? new Uint32Array(total) : undefined;
   const votes = owner && new Int16Array(total);
+  const mixed = owner && new Uint8Array(total);
   const source = owner && new Map<number, number>();
   // tiny irrational offsets so rays avoid passing exactly through shared edges/vertices
   const ex = dx * 1.37e-4, ey = dx * 0.91e-4;
@@ -195,7 +238,8 @@ export function voxelize(m: MeshData, dx: number, dz: number): VoxelModel {
             const a0 = Math.max(z0, k) - k, a1 = Math.min(z1, k + 1) - k;
             if (a1 <= a0) continue;
             const g = i + nx * (j + ny * k);
-            if (owner && votes) {
+            if (owner && votes && mixed) {
+              if (cnt[g] && owner[g] !== part) mixed[g] = 1;
               if (!votes[g]) owner[g] = part;
               votes[g] += owner[g] === part ? 1 : -1;
             }
@@ -251,6 +295,7 @@ export function voxelize(m: MeshData, dx: number, dz: number): VoxelModel {
     vm = voxelModel(solid, grid, warnings, true, cover);
   }
   vm.part = Uint32Array.from(vm.voxels, g => owner[g]);
+  vm.mixed = vm.voxels.some(g => mixed![g] !== 0);
   const present = new Uint8Array(starts.length);
   for (const part of vm.part) present[part] = 1;
   const missing = Array.from(present.keys()).filter(i => !present[i]).map(i => i + 1);
