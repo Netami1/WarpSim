@@ -71,9 +71,19 @@ export function filamentsFor(printerId: string, processName?: string) {
   const stem = processName ? processStem(processName) : undefined;
   return LIB.filaments.filter((f) => (f.printers.length === 0 || f.printers.includes(m)) && (!stem || !f.processes || f.processes.includes(stem)));
 }
+/**
+ * Processes offered for a printer. A process none of the printer's filaments exists under (PrusaSlicer 3
+ * filaments may exist under some processes alone) is left out: there would be nothing to simulate with.
+ */
 export function processesFor(printerId: string) {
   const m = modelOf(printerId);
-  return LIB.processes.filter((p) => p.printers.length === 0 || p.printers.includes(m));
+  const procs = LIB.processes.filter((p) => p.printers.length === 0 || p.printers.includes(m));
+  const fils = filamentsFor(printerId);
+  if (!fils.some((f) => f.processes)) return procs;
+  const open = fils.some((f) => !f.processes);
+  if (open) return procs;
+  const stems = new Set(fils.flatMap((f) => f.processes ?? []));
+  return procs.filter((p) => stems.has(processStem(p.name)));
 }
 
 export function plateTemp(f: FilamentPreset, plate: PlateType): number {

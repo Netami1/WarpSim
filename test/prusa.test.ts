@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { DOMParser } from '@xmldom/xmldom';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildSettings, filamentsFor, findPrinter, findProcess, parseBambuConfig, PRESETS, setLibrary } from '../src/io/bambu';
+import { buildSettings, filamentsFor, findPrinter, findProcess, parseBambuConfig, PRESETS, processesFor, setLibrary } from '../src/io/bambu';
 import { parse3MF } from '../src/io/loadMesh';
 import { buildLocalLibrary, systemPresets, type RawFile } from '../src/io/profiles';
 import { evaluate, test as cond } from '../src/io/prusa/expr';
@@ -538,6 +538,8 @@ values:
         expect(offered(FAST)).not.toContain('Fine Only');
         // without a process (as before): every filament for the printer
         expect(filamentsFor('ALPHA').map((f) => f.name)).toEqual(expect.arrayContaining(['Fine Only', 'Normal Only']));
+        // filaments exist under both processes: both offered
+        expect(processesFor('ALPHA').map((p) => p.name).sort()).toEqual([FINE, FAST]);
         // Normal -> Fine -> Normal; Fine sets no bed temperature: the default (60 °C), not Normal's 75
         const run = (proc: string, fil: string) => { const s = buildSettings('ALPHA', fil, proc, 'textured_pei'); return [s.temps.nozzle, s.temps.bed]; };
         expect([run(FAST, 'Test PLA2'), run(FINE, 'Test PLA2'), run(FAST, 'Test PLA2')]).toEqual([[220, 75], [205, 60], [220, 75]]);
@@ -550,6 +552,30 @@ values:
     };
     check(lib.set);
     check(structuredClone(lib.set));
+  });
+
+  it('leaves out a process no filament exists under', async () => {
+    const raw: RawFile[] = [];
+    const add = (path: string, text: string) => raw.push(...filesFrom('prusa3', path, strToU8(text)));
+    add(`${dir}/vendor.yaml`, vendor);
+    add(`${dir}/preset-printer-a.yaml`, printers);
+    add(`${dir}/preset-print-a.yaml`, prints);
+    add(`${dir}/preset-filament-a.yaml`, `kind: filament
+id: Normal Only
+name: Normal Only
+condition: 'print.layer_height >= 0.15'
+values:
+  filament_type: PLA
+  temperature: 225
+`);
+    const lib = buildLocalLibrary(await finishScan('prusa3', raw), PRESETS);
+    setLibrary(lib.set);
+    try {
+      expect(filamentsFor('ALPHA', '0.10mm FINE')).toEqual([]);
+      // Fine has nothing to simulate with: not offered, so it can't be selected with a stale filament
+      expect(processesFor('ALPHA').map((p) => p.name)).toEqual(['0.20mm FAST @ALPHA']);
+      expect(buildSettings('ALPHA', 'Normal Only', '0.20mm FAST @ALPHA', 'textured_pei').temps.nozzle).toBe(225);
+    } finally { setLibrary(null); }
   });
 
   it('reads a 3.x project configuration', () => {
