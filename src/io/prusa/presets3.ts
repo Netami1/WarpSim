@@ -295,6 +295,7 @@ function evaluateBundle(key: string, b: Bundle, slim: (d: Raw) => Raw): RawFile[
     // the model the presets' conditions name (MK4S, XLP, COREONE)
     const modelId = String(model.model ?? p.legacy_printer_model ?? p.id);
     const printerName = String(p.name ?? modelId);
+    const firstMachine = machines.length;
     for (const x of printers) {
       if (x !== sys && x.origin === 'system') continue;
       const name = x === sys ? printerName : shortName(x.name);
@@ -321,25 +322,37 @@ function evaluateBundle(key: string, b: Bundle, slim: (d: Raw) => Raw): RawFile[
     // more) with the tool's variables. PrusaSlicer gives every FFF printer one per tool, single-tool
     // ones too, and the config layers them over the print: the tool's values win. It picks the one the
     // print names in default_tool_print, else the first. A printer with more than one tool drops the
-    // print presets no tool print exists for. All our tools are the same nozzle, so tool 1's stands
-    // for every tool.
+    // print presets no tool print exists for (a bundle without any tool print included). All our tools
+    // are the same nozzle, so tool 1's stands for every tool.
     const toolKind = b.kinds.get('tool_print');
     const needsToolPrint = toolCount > 1;
     const toolCache = new Map<string, ReturnType<Collection['evaluate']>>();
     const prints: typeof allPrints = [];
+    const usable: { x: (typeof allPrints)[number]; values: Raw }[] = [];
     for (const x of allPrints) {
-      let values = x.values;
+      let variants: ReturnType<Collection['evaluate']> = [];
       if (toolKind) {
         const vars = printVarsOf(x);
         const k = JSON.stringify(b.toolPrintVars.map((n) => vars.get(n) ?? null));
         if (!toolCache.has(k)) toolCache.set(k, toolKind.evaluate(varsFrom(pv, base, tv, pf, vars), lists));
-        const variants = toolCache.get(k)!;
-        if (needsToolPrint && !variants.length) continue;
-        const def = String(x.values.default_tool_print ?? '');
-        const tool = (def && variants.find((v) => shortName(v.name) === def)) || variants[0];
-        values = { ...values, ...tool?.values };
-        delete values.default_tool_print;
+        variants = toolCache.get(k)!;
       }
+      if (needsToolPrint && !variants.length) continue;
+      const def = String(x.values.default_tool_print ?? '');
+      const tool = (def && variants.find((v) => shortName(v.name) === def)) || variants[0];
+      const values: Raw = { ...x.values, ...tool?.values };
+      delete values.default_tool_print;
+      usable.push({ x, values });
+    }
+    // a printer left with no print preset can't be sliced in PrusaSlicer: not offered at all (rather
+    // than simulated with another printer's process or generic speeds)
+    if (!usable.length) { machines.splice(firstMachine); continue; }
+    // a default print that was dropped: the first one left
+    const usableNames = new Set(usable.map(({ x }) => shortName(x.name)));
+    for (const m of machines.slice(firstMachine)) {
+      if (!usableNames.has(String(m.data.default_print ?? ''))) m.data.default_print = shortName(usable[0].x.name);
+    }
+    for (const { x, values } of usable) {
       prints.push(x);
       found.print.push({ printer: printerName, model: modelId, values, origin: x.origin, short: shortName(x.name) });
     }
