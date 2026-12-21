@@ -525,6 +525,172 @@ values:
     expect(temps(structuredClone(lib.set))).toEqual([[220, 65], [205, 65], [220, 65]]);
   });
 
+  it('applies tool print presets per layer height, as the print names them', async () => {
+    const duoVendor = vendor.replace(/kind: printer\n[\s\S]*?(?=kind: tool\n)/, `kind: printer
+technology: FFF
+name: Test Duo
+id: duo
+model:
+  base_model: DUO
+  model: DUO
+tool_count: 2
+---
+`);
+    const duoPrinter = `id: dp
+kind: printer
+name: Duo printer
+values:
+  default_print: 0.20mm FAST
+`;
+    const duoPrints = `kind: print
+id: '*duo*'
+values:
+  perimeters: 2
+  perimeter_speed: 100
+---
+kind: print
+id: d20
+name: 0.20mm FAST
+inherits: ['*duo*']
+values:
+  layer_height: 0.2
+  default_tool_print: 0.20mm FAST
+---
+kind: print
+id: d10
+name: 0.10mm FINE
+inherits: ['*duo*']
+values:
+  layer_height: 0.1
+---
+kind: print
+id: d30
+name: 0.30mm DRAFT
+inherits: ['*duo*']
+values:
+  layer_height: 0.3
+`;
+    const duoTools = `kind: tool_print
+id: tp
+variants:
+- condition: printer.model == "DUO" and tool.nozzle_diameter == 0.4
+  id: t1
+  values:
+    perimeters: 3
+  variants:
+  - condition: print.layer_height == 0.2
+    id: t20
+    variants:
+    - name: 0.20mm OTHER @DUO 0.4
+      id: t20o
+      values:
+        perimeter_speed: 90
+    - name: 0.20mm FAST @DUO 0.4
+      id: t20f
+      values:
+        perimeter_speed: 140
+  - condition: print.layer_height == 0.1
+    id: t10
+    name: 0.10mm FINE @DUO 0.4
+    values:
+      perimeter_speed: 60
+`;
+    const raw: RawFile[] = [];
+    const add = (path: string, text: string) => raw.push(...filesFrom('prusa3', path, strToU8(text)));
+    const duo = 'PrusaSlicer3-dev/presets/local/test-fff/Duo';
+    add(`${duo}/vendor.yaml`, duoVendor);
+    add(`${duo}/preset-printer-d.yaml`, duoPrinter);
+    add(`${duo}/preset-print-d.yaml`, duoPrints);
+    add(`${duo}/preset-tool-d.yaml`, duoTools);
+    add(`${duo}/preset-filament-d.yaml`, 'kind: filament\nid: Duo PLA\nname: Duo PLA\nvalues:\n  filament_type: PLA\n  temperature: 215\n');
+    const lib = buildLocalLibrary(await finishScan('prusa3', raw), PRESETS);
+    const proc = (n: string) => lib.set.processes.find((x) => x.name === n);
+    // the print's default_tool_print, not the first variant; the tool print's values win
+    expect(proc('0.20mm FAST')).toMatchObject({ printers: ['DUO'], innerWallSpeed: 140, wallLoops: 3 });
+    // no default named: the first (only) one
+    expect(proc('0.10mm FINE')).toMatchObject({ innerWallSpeed: 60, wallLoops: 3 });
+    // two tools and no tool print for 0.30 mm: PrusaSlicer drops the print preset
+    expect(proc('0.30mm DRAFT')).toBeUndefined();
+  });
+
+  it('drops a multi-tool printer\'s prints when no tool print exists, and a printer left with none', async () => {
+    const twoTools = vendor.replace(/kind: printer\n[\s\S]*?(?=kind: tool\n)/, `kind: printer
+technology: FFF
+name: Test Duo
+id: duo
+model:
+  base_model: DUO
+  model: DUO
+tool_count: 2
+---
+kind: printer
+technology: FFF
+name: Test Solo
+id: solo
+model:
+  base_model: SOLO
+  model: SOLO
+---
+`);
+    const prints2 = `kind: print
+id: n
+name: Normal
+values:
+  layer_height: 0.2
+  perimeter_speed: 100
+---
+kind: print
+id: f
+name: Fine
+values:
+  layer_height: 0.1
+  perimeter_speed: 100
+`;
+    const build = async (tools?: string) => {
+      const raw: RawFile[] = [];
+      const add = (path: string, text: string) => raw.push(...filesFrom('prusa3', path, strToU8(text)));
+      const d = 'PrusaSlicer3-dev/presets/local/test-fff/Duo';
+      add(`${d}/vendor.yaml`, twoTools);
+      add(`${d}/preset-printer-d.yaml`, 'id: dp\nkind: printer\nname: Duo printer\nvalues:\n  default_print: Normal\n');
+      add(`${d}/preset-print-d.yaml`, prints2);
+      add(`${d}/preset-filament-d.yaml`, 'kind: filament\nid: Duo PLA\nname: Duo PLA\nvalues:\n  filament_type: PLA\n  temperature: 215\n');
+      if (tools) add(`${d}/preset-tool-d.yaml`, tools);
+      return buildLocalLibrary(await finishScan('prusa3', raw), PRESETS);
+    };
+    const procs = (lib: Awaited<ReturnType<typeof build>>, model: string) =>
+      lib.set.processes.filter((p) => p.printers.length === 0 || p.printers.includes(model)).map((p) => [p.name.replace(/ @.*$/, ''), p.innerWallSpeed]);
+    // no tool print documents at all: the two-tool printer has no usable print, so it is not offered;
+    // the single-tool printer keeps its prints (generic values, as PrusaSlicer has no tool print there)
+    const none = await build();
+    expect(none.set.printers.map((p) => p.id)).toEqual(['SOLO']);
+    expect(procs(none, 'SOLO')).toEqual(expect.arrayContaining([['Normal', 100], ['Fine', 100]]));
+    // a tool print for Fine only: the two-tool printer gets Fine alone, with the tool print's speed
+    const fineOnly = await build(`kind: tool_print
+id: tp
+variants:
+- condition: 'print.layer_height < 0.15'
+  id: t1
+  name: Tool
+  values:
+    perimeter_speed: 77
+`);
+    expect(fineOnly.set.printers.map((p) => p.id).sort()).toEqual(['DUO', 'SOLO']);
+    expect(procs(fineOnly, 'DUO')).toEqual([['Fine', 77]]);
+    // its default print was dropped: the first one left
+    expect(fineOnly.set.printers.find((p) => p.id === 'DUO')?.defaultProcess).toMatch(/^Fine/);
+    // a collection whose variants match nothing: as if there were none
+    const noMatch = await build(`kind: tool_print
+id: tp
+variants:
+- condition: 'print.layer_height > 1'
+  id: t1
+  name: Tool
+  values:
+    perimeter_speed: 77
+`);
+    expect(noMatch.set.printers.map((p) => p.id)).toEqual(['SOLO']);
+  });
+
   it.each(['0.20mm FAST', '0.10mm FINE'])('keeps per-process availability and unset values (default print %s)', async (def) => {
     const lib = buildLocalLibrary(await read(def), PRESETS);
     const FAST = '0.20mm FAST @ALPHA', FINE = '0.10mm FINE';

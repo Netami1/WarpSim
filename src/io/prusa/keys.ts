@@ -18,7 +18,7 @@ export const PRUSA_KEEP = [
   // printer: also what the 2.x compatibility conditions test
   'printer_model', 'printer_variant', 'printer_notes', 'printer_technology', 'nozzle_diameter', 'nozzle_high_flow',
   'single_extruder_multi_material', 'bed_shape', 'max_print_height', 'default_print_profile', 'default_filament_profile',
-  'default_print', 'default_material', 'compatible_printers_condition',
+  'default_print', 'default_material', 'default_tool_print', 'compatible_printers_condition',
   // filament
   'filament_type', 'filament_vendor', 'temperature', 'first_layer_temperature', 'bed_temperature', 'first_layer_bed_temperature',
   'min_fan_speed', 'max_fan_speed', 'fan_below_layer_time', 'slowdown_below_layer_time', 'min_print_speed', 'cooling',

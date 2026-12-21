@@ -13,8 +13,10 @@
 // tool.nozzle_diameter == 0.4`. Variants are first-match (a switch) unless `match_mode: all_matches`.
 // A preset exists for a printer when its tree yields a public name (non-empty, not "*…*") under that
 // printer's hardware. This is a port of PrusaSlicer's PresetCollectionEvaluator; the hardware is each
-// printer of the vendor with its plain 0.4 mm nozzle, one tool, no MMU, and a smooth and a textured
-// PEI sheet (the filament bed temperatures may depend on the sheet).
+// printer of the vendor with its plain 0.4 mm nozzle on each of its tools, no MMU, and a smooth and a
+// textured PEI sheet (the filament bed temperatures may depend on the sheet). Tool print presets
+// (`kind: tool_print`, per-nozzle and per-layer-height speeds, shells and widths) are merged into the
+// print presets they belong to.
 
 import { parseAllDocuments } from 'yaml';
 import type { PresetKind, RawFile } from '../profiles';
@@ -182,6 +184,8 @@ interface Bundle {
   vendor: Raw; printers: Raw[]; tools: Raw[]; sheets: Raw[]; kinds: Map<string, Collection>;
   /** the print.* variables the filament presets' conditions test */
   filamentPrintVars: string[];
+  /** the print.* variables the tool print presets' conditions test */
+  toolPrintVars: string[];
 }
 
 /** Every `print.<name>` a condition in these preset trees tests. */
@@ -217,6 +221,7 @@ function makeBundle(files: Prusa3File[]): Bundle | null {
   return {
     vendor, printers: of('printer'), tools: of('tool'), sheets: vf.docs.filter((d) => d.kind === 'sheet'), kinds,
     filamentPrintVars: printVarsTested(roots.get('filament') ?? []),
+    toolPrintVars: printVarsTested(roots.get('tool_print') ?? []),
   };
 }
 
@@ -290,6 +295,7 @@ function evaluateBundle(key: string, b: Bundle, slim: (d: Raw) => Raw): RawFile[
     // the model the presets' conditions name (MK4S, XLP, COREONE)
     const modelId = String(model.model ?? p.legacy_printer_model ?? p.id);
     const printerName = String(p.name ?? modelId);
+    const firstMachine = machines.length;
     for (const x of printers) {
       if (x !== sys && x.origin === 'system') continue;
       const name = x === sys ? printerName : shortName(x.name);
@@ -300,17 +306,8 @@ function evaluateBundle(key: string, b: Bundle, slim: (d: Raw) => Raw): RawFile[
     }
 
     // 2. print presets
-    const prints = b.kinds.get('print')?.evaluate(varsFrom(pv, base, tv, pf), lists) ?? [];
-    for (const x of prints) found.print.push({ printer: printerName, model: modelId, values: x.values, origin: x.origin, short: shortName(x.name) });
-    // filaments are evaluated once per print preset in PrusaSlicer 3 (their conditions may test
-    // print.layer_height or any other print value): the default print's give the preset, the others'
-    // differences are kept by print name
-    const defPrint = String(sys.values.default_print ?? '');
-    const print = prints.find((x) => shortName(x.name) === defPrint) ?? prints[0];
-    // the default filament is a print preset setting in PrusaSlicer 3
-    const sysMachine = machines.find((m) => m.data.name === printerName && m.system);
-    if (sysMachine && sysMachine.data.default_material === undefined && print?.values.default_material !== undefined) sysMachine.data.default_material = print.values.default_material;
-    const printVarsOf = (x: typeof print) => {
+    const allPrints = b.kinds.get('print')?.evaluate(varsFrom(pv, base, tv, pf), lists) ?? [];
+    const printVarsOf = (x: (typeof allPrints)[number] | undefined) => {
       const m = new Map<string, Value>();
       prefixed('print.', { ...defaults(presetsF.print), ...(x?.features ?? {}) }, m);
       for (const [k, v] of Object.entries(x?.values ?? {})) {
@@ -321,6 +318,52 @@ function evaluateBundle(key: string, b: Bundle, slim: (d: Raw) => Raw): RawFile[
       if (Number.isFinite(lh)) m.set('print.layer_height', lh);
       return m;
     };
+    // 3. tool print presets, evaluated per print preset (their conditions test print.layer_height and
+    // more) with the tool's variables. PrusaSlicer gives every FFF printer one per tool, single-tool
+    // ones too, and the config layers them over the print: the tool's values win. It picks the one the
+    // print names in default_tool_print, else the first. A printer with more than one tool drops the
+    // print presets no tool print exists for (a bundle without any tool print included). All our tools
+    // are the same nozzle, so tool 1's stands for every tool.
+    const toolKind = b.kinds.get('tool_print');
+    const needsToolPrint = toolCount > 1;
+    const toolCache = new Map<string, ReturnType<Collection['evaluate']>>();
+    const prints: typeof allPrints = [];
+    const usable: { x: (typeof allPrints)[number]; values: Raw }[] = [];
+    for (const x of allPrints) {
+      let variants: ReturnType<Collection['evaluate']> = [];
+      if (toolKind) {
+        const vars = printVarsOf(x);
+        const k = JSON.stringify(b.toolPrintVars.map((n) => vars.get(n) ?? null));
+        if (!toolCache.has(k)) toolCache.set(k, toolKind.evaluate(varsFrom(pv, base, tv, pf, vars), lists));
+        variants = toolCache.get(k)!;
+      }
+      if (needsToolPrint && !variants.length) continue;
+      const def = String(x.values.default_tool_print ?? '');
+      const tool = (def && variants.find((v) => shortName(v.name) === def)) || variants[0];
+      const values: Raw = { ...x.values, ...tool?.values };
+      delete values.default_tool_print;
+      usable.push({ x, values });
+    }
+    // a printer left with no print preset can't be sliced in PrusaSlicer: not offered at all (rather
+    // than simulated with another printer's process or generic speeds)
+    if (!usable.length) { machines.splice(firstMachine); continue; }
+    // a default print that was dropped: the first one left
+    const usableNames = new Set(usable.map(({ x }) => shortName(x.name)));
+    for (const m of machines.slice(firstMachine)) {
+      if (!usableNames.has(String(m.data.default_print ?? ''))) m.data.default_print = shortName(usable[0].x.name);
+    }
+    for (const { x, values } of usable) {
+      prints.push(x);
+      found.print.push({ printer: printerName, model: modelId, values, origin: x.origin, short: shortName(x.name) });
+    }
+    // filaments are evaluated once per print preset in PrusaSlicer 3 (their conditions may test
+    // print.layer_height or any other print value, of the print preset, not of the tool print): the
+    // default print's give the preset, the others' differences are kept by print name
+    const defPrint = String(sys.values.default_print ?? '');
+    const print = prints.find((x) => shortName(x.name) === defPrint) ?? prints[0];
+    // the default filament is a print preset setting in PrusaSlicer 3
+    const sysMachine = machines.find((m) => m.data.name === printerName && m.system);
+    if (sysMachine && sysMachine.data.default_material === undefined && print?.values.default_material !== undefined) sysMachine.data.default_material = print.values.default_material;
 
     // filaments under one print preset, once per sheet for the bed temperature on each
     const filamentsUnder = (printVars: Map<string, Value>) => {
