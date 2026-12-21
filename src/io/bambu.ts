@@ -234,7 +234,13 @@ export interface ImportedConfig {
 export function parseBambuConfig(cfg: Record<string, unknown>): ImportedConfig {
   const summary: string[] = [];
   const out: ImportedConfig = { apply: () => {}, summary };
-  const known = (id: string | undefined) => (id && PRESETS.printers.some((p) => p.id === id) ? id : undefined);
+  // a printer of the bundled presets, or of the library read from the user's slicer (PrusaSlicer models)
+  const known = (id: string | undefined) => {
+    if (!id) return undefined;
+    if (PRESETS.printers.some((p) => p.id === id)) return id;
+    const lc = id.toLowerCase();
+    return LIB.printers.find((p) => p.id === id)?.id ?? LIB.printers.find((p) => p.source !== 'user' && p.model.toLowerCase() === lc)?.id;
+  };
   const model = first(cfg.printer_model) as string | undefined;
   const compat = (Array.isArray(cfg.compatible_printers) ? cfg.compatible_printers : []) as string[];
   const fromProfileName = (n: unknown) => known(String(first(n) ?? '').replace(/^Bambu Lab /, '').replace(/ [\d.]+ nozzle$/, ''));

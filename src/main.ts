@@ -4,7 +4,8 @@ import { issueUrl, RELEASE_URL, VERSION_LABEL, VERSION_REPORT } from './version'
 import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentsFor, findFilament, findPrinter, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
 import { printerLimits, type LocalLibrary } from './io/profiles';
 import { brimWidthFor, firstLayer, type BrimType } from './sim/autobrim';
-import { folderHint, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
+import { prusaIniConfig } from './io/prusa/project';
+import { folderHint, isSlicerId, presetFileKind, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
 import { buildLibrary, forget, permission, recall, remember, scanEntry, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
 import { axisRotation, downRotation, IDENTITY, isIdentity, mul3, type Mat3, type OrientResult } from './io/orient';
@@ -180,11 +181,12 @@ function restoreSelection(sel: Selection) {
 }
 /** Makes sure the printer / filament / process exist and fit together. */
 function validateSelection() {
-  if (!findPrinter(st.printerId)) st.printerId = defPrinter.id;
+  // a library from another slicer (PrusaSlicer) may not have the built-in default printer: its first one
+  if (!findPrinter(st.printerId)) st.printerId = findPrinter(defPrinter.id)?.id ?? (LIB.printers.find((x) => x.source !== 'user') ?? LIB.printers[0]).id;
   const p = findPrinter(st.printerId)!;
   const fils = filamentsFor(st.printerId), procs = processesFor(st.printerId);
-  if (!fils.some((f) => f.name === st.filamentName)) st.filamentName = (fils.find((f) => f.name === p.defaultFilament) ?? fils[0]).name;
-  if (!procs.some((x) => x.name === st.processName)) st.processName = (procs.find((x) => x.name === p.defaultProcess) ?? procs[0]).name;
+  if (!fils.some((f) => f.name === st.filamentName)) st.filamentName = (fils.find((f) => f.name === p.defaultFilament) ?? fils[0])?.name ?? st.filamentName;
+  if (!procs.some((x) => x.name === st.processName)) st.processName = (procs.find((x) => x.name === p.defaultProcess) ?? procs[0])?.name ?? st.processName;
 }
 function saveSelection() {
   try { localStorage.setItem(SEL_KEY, JSON.stringify({ printerId: st.printerId, filamentName: st.filamentName, processName: st.processName, plate: st.plate, plateMax: st.plateMax })); } catch { /* private mode */ }
@@ -1175,7 +1177,7 @@ async function loadFile(file: File) {
     const lm = await loadModelFile(file);
     forgetSliced();
     st.notes = [...lm.notes];
-    if (lm.bambuConfig) applyBambuConfig(lm.bambuConfig, false);
+    if (lm.bambuConfig) applyBambuConfig(lm.bambuConfig, false, lm.configFrom);
     setScene(lm);
   } catch (e) {
     alert(`Could not load ${file.name}: ${(e as Error).message}`);
@@ -1713,7 +1715,7 @@ function wireOrient(host: HTMLElement) {
   host.querySelector<HTMLButtonElement>('#or-reset')!.onclick = () => { if (!st.busy) resetOrientation(o); };
 }
 
-function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
+function applyBambuConfig(cfg: Record<string, unknown>, announce = true, from = 'Bambu Studio') {
   const imp = parseBambuConfig(cfg);
   if (imp.printerId) st.printerId = imp.printerId;
   // the base preset may belong to another printer: use the same-named preset for this printer
@@ -1740,7 +1742,7 @@ function applyBambuConfig(cfg: Record<string, unknown>, announce = true) {
   rebuildSettings();
   imp.apply(st.settings);
   st.paramsOn = defaultOn(st.settings);
-  if (announce && !st.notes.includes('Bambu Studio settings applied.')) st.notes.push('Bambu Studio settings applied.');
+  if (announce && !st.notes.includes(`${from} settings applied.`)) st.notes.push(`${from} settings applied.`);
   updateBed();
   if (announce) { renderSidebar(); markStale(); }
 }
@@ -1802,7 +1804,7 @@ async function loadFromServer() {
 }
 async function scanFolder(h: FileSystemDirectoryHandle) {
   await withProgress(async (p) => {
-    const scan = await scanHandle(h, p);
+    const scan = await scanHandle(st.slicer || 'bambu', h, p);
     await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', h, true);
   });
 }
@@ -1832,7 +1834,7 @@ async function dropFolder(dt: DataTransfer | null) {
   }
   st.pickExplain = false;
   await withProgress(async (p) => {
-    const scan = await scanEntry(entry as FileSystemDirectoryEntry, p);
+    const scan = await scanEntry(st.slicer || 'bambu', entry as FileSystemDirectoryEntry, p);
     await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', null, true);
   });
 }
@@ -1873,9 +1875,9 @@ async function bootSlicerPresets() {
   st.server = await serverSlicers();
   renderSidebar();
   const saved = (() => { try { return localStorage.getItem(SLICER_KEY); } catch { return null; } })();
-  let id: SlicerId | '' = saved === 'bambu' || saved === 'orca' ? saved : '';
+  let id: SlicerId | '' = isSlicerId(saved) ? saved : '';
   // first visit through the local server: use the slicer it found
-  if (saved === null && st.server) id = (['bambu', 'orca'] as const).find((x) => serverHas(x)) ?? '';
+  if (saved === null && st.server) id = SLICERS.map((x) => x.id).find((x) => serverHas(x)) ?? '';
   if (id) await setSlicer(id);
 }
 
@@ -1891,7 +1893,7 @@ function localPresetsHtml() {
       return `<option value="${x.id}" ${st.slicer === x.id ? 'selected' : ''}>${x.name}${found ? (found.found ? ' (found)' : ' (not installed)') : ''}</option>`;
     }),
   ].join('');
-  const select = `<div class="field choice">${helpLabel('Presets from', 'Choose built-in profiles or load your own printer, filament and process presets from Bambu Studio or OrcaSlicer.', 'sel-slicer')}<select id="sel-slicer">${options}</select></div>`;
+  const select = `<div class="field choice">${helpLabel('Presets from', 'Choose built-in profiles or load your own printer, filament and process presets from Bambu Studio, OrcaSlicer or PrusaSlicer (2.x, or the 3.0 preview).', 'sel-slicer')}<select id="sel-slicer">${options}</select></div>`;
   if (!info) {
     return `<div class="local-presets">${select}</div>`;
   }
@@ -1910,7 +1912,7 @@ function localPresetsHtml() {
   const drop = auto ? '' : `<div class="preset-drop" id="preset-drop"><div>Drag your <b>${info.folder}</b> folder here${L ? ' to read it again' : ''}</div>`
     + `<span class="muted">Open <code>${esc(folderHint(info))}</code> in your file manager <button id="btn-copy-path" class="link">Copy path</button> and drag the folder itself onto this box. Only its preset files are read, in this page.</span></div>`;
   const how = auto || L ? '' : '<div class="note">Preset files are read locally and saved in this browser.</div>';
-  const explain = auto || !st.pickExplain ? '' : `<div class="note pick-explain"><b>Your browser will ask “Upload … files to this site?”</b> That is its standard wording for letting a page read a folder, and it counts every file in it. Nothing is uploaded: WarpSim runs entirely in your browser and has no server to send files to. It reads only the printer, filament and process presets (.json) and keeps them in this browser. To skip the prompt, drag the folder onto the box above instead.`
+  const explain = auto || !st.pickExplain ? '' : `<div class="note pick-explain"><b>Your browser will ask “Upload … files to this site?”</b> That is its standard wording for letting a page read a folder, and it counts every file in it. Nothing is uploaded: WarpSim runs entirely in your browser and has no server to send files to. It reads only the printer, filament and process presets (${presetFileKind(st.slicer || 'bambu')}) and keeps them in this browser. To skip the prompt, drag the folder onto the box above instead.`
     + `<div class="file-row" style="margin-top:6px"><button id="btn-pick-go">Open the folder picker</button><button id="btn-pick-cancel" class="link">Cancel</button></div></div>`;
   const manage = `${status}${drop}<div class="file-row">${buttons}</div>${explain}${how}`;
   const summary = L ? `<details class="compact" id="preset-management" ${st.pickExplain ? 'open' : ''}>
@@ -1938,7 +1940,7 @@ function wireLocalPresets() {
     const list = dir.files;
     if (!list?.length) return;
     await withProgress(async (p) => {
-      const scan = await scanFileList(list, p);
+      const scan = await scanFileList(st.slicer || 'bambu', list, p);
       await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', null, true);
     });
   };
@@ -1989,7 +1991,13 @@ vp.addEventListener('drop', (e) => {
 });
 async function importConfigFile(f: File) {
   try {
-    applyBambuConfig(JSON.parse(await f.text()));
+    const text = await f.text();
+    // a PrusaSlicer preset or exported config (.ini); else a Bambu Studio / OrcaSlicer JSON
+    if (/\.ini$/i.test(f.name)) {
+      const cfg = prusaIniConfig(text);
+      if (!cfg) throw new Error('no settings in it');
+      applyBambuConfig(cfg, true, 'PrusaSlicer');
+    } else applyBambuConfig(JSON.parse(text));
   } catch (e) { alert(`Could not read ${f.name}: ${(e as Error).message}`); }
 }
 
@@ -2065,9 +2073,9 @@ function renderSidebar() {
     <div class="file-row">
       <button id="btn-open">${st.mode === 'resin' ? 'Open model or slice…' : 'Open model…'}</button>
       <button id="btn-export" ${st.objects.length ? '' : 'disabled'} title="Save the plate as it is now: turned, raised, with Auto-fix's supports and holes. Each change can be left out.">Export…</button>
-      <button id="btn-import"${st.mode === 'resin' ? ' hidden' : ''} title="Import Bambu Studio settings from JSON or 3MF">Import settings…</button>
+      <button id="btn-import"${st.mode === 'resin' ? ' hidden' : ''} title="Import Bambu Studio, OrcaSlicer or PrusaSlicer settings from a preset (JSON, INI) or a project 3MF">Import settings…</button>
       <input id="file-model" type="file" accept="${st.mode === 'resin' ? '.stl,.3mf,.obj,.ply,.goo,.sl1,.sl1s' : '.stl,.3mf,.obj,.ply'}" hidden>
-      <input id="file-cfg" type="file" accept=".json,.3mf,.config" hidden>
+      <input id="file-cfg" type="file" accept=".json,.3mf,.config,.ini" hidden>
     </div>
     ${st.modelName ? helpLabel(st.modelName, st.modelName + modelSize()) : '<div class="note">Drop a model here or choose a sample.</div>'}
     ${plateNotes()}
@@ -2086,7 +2094,7 @@ function renderSidebar() {
     if (!f) return;
     if (f.name.toLowerCase().endsWith('.3mf')) {
       const lm = await loadModelFile(f).catch((err) => { alert(err.message); return null; });
-      if (lm?.bambuConfig) applyBambuConfig(lm.bambuConfig); else alert('No Bambu Studio settings found in that 3MF.');
+      if (lm?.bambuConfig) applyBambuConfig(lm.bambuConfig, true, lm.configFrom); else alert('No Bambu Studio or PrusaSlicer settings found in that 3MF.');
     } else importConfigFile(f);
   };
   if (st.mode === 'resin') {

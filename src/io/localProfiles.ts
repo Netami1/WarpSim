@@ -1,4 +1,4 @@
-// Reading presets from the user's slicer folder (Bambu Studio or OrcaSlicer).
+// Reading presets from the user's slicer folder (Bambu Studio, OrcaSlicer or PrusaSlicer).
 //
 // Two ways in, best first:
 //  1. Auto-find: when WarpSim runs from its own local server (`npm run dev` / `npm run preview`), the
@@ -17,8 +17,8 @@
 // subject to that list. Folder handles saved by earlier versions are still rescanned.
 // Whatever was read last is cached per slicer (resolved), so it survives a reload either way.
 
-import { buildLocalLibrary, enterPresetDir, type LocalLibrary, type PresetSet, type RawFile } from './profiles';
-import { isPresetPath, presetsFromFile, versionFromFile, type SlicerId } from './slicerFiles';
+import { buildLocalLibrary, type LocalLibrary, type PresetSet, type RawFile } from './profiles';
+import { enterDir, filesFrom, finishScan, versionFrom, wantFile, type SlicerId } from './slicerFiles';
 
 const DB = 'warpsim', STORE = 'kv';
 function idb(): Promise<IDBDatabase> {
@@ -44,23 +44,23 @@ const idbDel = (k: string) => idbOp<void>('readwrite', (s) => s.delete(k));
 export interface ScanResult { files: RawFile[]; folderName: string; version?: string }
 
 /** Walks a picked folder (FileSystemDirectoryHandle). */
-export async function scanHandle(root: FileSystemDirectoryHandle, onProgress?: (n: number) => void): Promise<ScanResult> {
+export async function scanHandle(id: SlicerId, root: FileSystemDirectoryHandle, onProgress?: (n: number) => void): Promise<ScanResult> {
   const jobs: { path: string; h: FileSystemFileHandle }[] = [];
   const walk = async (dir: FileSystemDirectoryHandle, parents: string[], depth: number) => {
     if (depth > 6) return;
     for await (const [name, h] of (dir as any).entries() as AsyncIterable<[string, FileSystemHandle]>) {
       const path = [...parents, name].join('/');
       if (h.kind === 'directory') {
-        if (enterPresetDir(name, depth + 1, parents)) await walk(h as FileSystemDirectoryHandle, [...parents, name], depth + 1);
-      } else if (isPresetPath(path) || /system\/BBL\.json$/.test(path)) jobs.push({ path, h: h as FileSystemFileHandle });
+        if (enterDir(id, name, depth + 1, parents)) await walk(h as FileSystemDirectoryHandle, [...parents, name], depth + 1);
+      } else if (wantFile(id, path)) jobs.push({ path, h: h as FileSystemFileHandle });
     }
   };
   await walk(root, [root.name], 0);
-  return readAll(jobs.map((j) => ({ path: j.path, file: () => j.h.getFile() })), root.name, onProgress);
+  return readAll(id, jobs.map((j) => ({ path: j.path, file: () => j.h.getFile() })), root.name, onProgress);
 }
 
 /** Same, from a folder dragged onto the page (DataTransferItem.webkitGetAsEntry). */
-export async function scanEntry(root: FileSystemDirectoryEntry, onProgress?: (n: number) => void): Promise<ScanResult> {
+export async function scanEntry(id: SlicerId, root: FileSystemDirectoryEntry, onProgress?: (n: number) => void): Promise<ScanResult> {
   const jobs: { path: string; file: () => Promise<File> }[] = [];
   // readEntries hands back a directory a batch at a time: call it until it returns nothing
   const list = (dir: FileSystemDirectoryEntry) => new Promise<FileSystemEntry[]>((res, rej) => {
@@ -73,35 +73,38 @@ export async function scanEntry(root: FileSystemDirectoryEntry, onProgress?: (n:
     for (const e of await list(dir)) {
       const path = [...parents, e.name].join('/');
       if (e.isDirectory) {
-        if (enterPresetDir(e.name, depth + 1, parents)) await walk(e as FileSystemDirectoryEntry, [...parents, e.name], depth + 1);
-      } else if (isPresetPath(path) || /system\/BBL\.json$/.test(path)) {
+        if (enterDir(id, e.name, depth + 1, parents)) await walk(e as FileSystemDirectoryEntry, [...parents, e.name], depth + 1);
+      } else if (wantFile(id, path)) {
         jobs.push({ path, file: () => new Promise<File>((res, rej) => (e as FileSystemFileEntry).file(res, rej)) });
       }
     }
   };
   await walk(root, [root.name], 0);
-  return readAll(jobs, root.name, onProgress);
+  return readAll(id, jobs, root.name, onProgress);
 }
 
 /** Same, from an <input type=file webkitdirectory> selection. */
-export async function scanFileList(list: FileList, onProgress?: (n: number) => void): Promise<ScanResult> {
+export async function scanFileList(id: SlicerId, list: FileList, onProgress?: (n: number) => void): Promise<ScanResult> {
   const all = [...list] as (File & { webkitRelativePath: string })[];
-  const sel = all.filter((f) => { const p = f.webkitRelativePath || f.name; return isPresetPath(p) || /system\/BBL\.json$/.test(p); });
+  // the input lists every file: keep those inside folders the walkers would enter
+  const inside = (p: string) => { const parts = p.split('/'); return parts.slice(1, -1).every((d, i) => enterDir(id, d, i + 1, parts.slice(0, i + 1))); };
+  const sel = all.filter((f) => { const p = f.webkitRelativePath || f.name; return wantFile(id, p) && inside(p); });
   const top = (all[0]?.webkitRelativePath ?? '').split('/')[0];
-  return readAll(sel.map((f) => ({ path: f.webkitRelativePath || f.name, file: async () => f })), top || 'folder', onProgress);
+  return readAll(id, sel.map((f) => ({ path: f.webkitRelativePath || f.name, file: async () => f })), top || 'folder', onProgress);
 }
 
-async function readAll(jobs: { path: string; file: () => Promise<File> }[], folderName: string, onProgress?: (n: number) => void): Promise<ScanResult> {
-  const files: RawFile[] = [];
+async function readAll(id: SlicerId, jobs: { path: string; file: () => Promise<File> }[], folderName: string, onProgress?: (n: number) => void): Promise<ScanResult> {
+  let files: RawFile[] = [];
   let version: string | undefined;
   for (let i = 0; i < jobs.length; i += 64) {
     await Promise.all(jobs.slice(i, i + 64).map(async (j) => {
       const bytes = new Uint8Array(await (await j.file()).arrayBuffer());
-      version = versionFromFile(j.path, bytes) ?? version;
-      try { files.push(...presetsFromFile(j.path, bytes)); } catch (e) { console.warn(`Skipped ${j.path}: ${(e as Error).message}`); }
+      version = versionFrom(id, j.path, bytes) ?? version;
+      try { files.push(...filesFrom(id, j.path, bytes)); } catch (e) { console.warn(`Skipped ${j.path}: ${(e as Error).message}`); }
     }));
     onProgress?.(Math.min(jobs.length, i + 64) / jobs.length);
   }
+  files = await finishScan(id, files);
   return { files, folderName, version };
 }
 

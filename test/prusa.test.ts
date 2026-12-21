@@ -1,0 +1,437 @@
+import fs from 'node:fs';
+import { DOMParser } from '@xmldom/xmldom';
+import { strToU8, zipSync } from 'fflate';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildSettings, findPrinter, parseBambuConfig, PRESETS, setLibrary } from '../src/io/bambu';
+import { parse3MF } from '../src/io/loadMesh';
+import { buildLocalLibrary, systemPresets, type RawFile } from '../src/io/profiles';
+import { evaluate, test as cond } from '../src/io/prusa/expr';
+import { bundlePresets, userPreset } from '../src/io/prusa/ini';
+import { fromPrusa } from '../src/io/prusa/keys';
+import { deriveName, shortName } from '../src/io/prusa/presets3';
+import { prusa3ProjectConfig } from '../src/io/prusa/project';
+import { block } from '../src/io/samples';
+import { filesFrom, finishScan } from '../src/io/slicerFiles';
+import { scanSlicer, slicerDir } from '../server/slicers';
+
+afterEach(() => vi.unstubAllGlobals());
+const id = <T,>(x: T) => x;
+
+describe('PrusaSlicer conditions', () => {
+  const v2: Record<string, string> = {
+    printer_notes: 'Don\'t remove!\\nPRINTER_VENDOR_PRUSA3D\\nPRINTER_MODEL_MK4S\\n',
+    printer_model: 'MK4S', nozzle_diameter: '0.4', single_extruder_multi_material: '0', nozzle_high_flow: '0',
+  };
+  const vars2 = (n: string) => (n === 'num_extruders' ? 1 : v2[n]);
+  it('evaluates 2.x compatible_printers_condition', () => {
+    expect(evaluate('printer_notes=~/.*PRINTER_VENDOR_PRUSA3D.*/ and printer_notes=~/.*PRINTER_MODEL_MK4S.*/ and nozzle_diameter[0]==0.4', { vars: vars2 })).toBe(true);
+    expect(evaluate('printer_notes=~/.*PRINTER_MODEL_MK4.*/ and nozzle_diameter[0]!=0.4', { vars: vars2 })).toBe(false);
+    expect(evaluate('printer_model=="MK4S" and num_extruders==1 and ! single_extruder_multi_material', { vars: vars2 })).toBe(true);
+    expect(evaluate('printer_notes!~/.*PRINTER_MODEL_XL.*/ and nozzle_high_flow[0]==0', { vars: vars2 })).toBe(true);
+    // the regex must match the whole value
+    expect(evaluate('printer_model=~/MK4/', { vars: vars2 })).toBe(false);
+  });
+  it('evaluates 3.x conditions, failing closed on unknown variables', () => {
+    const v3: Record<string, unknown> = { 'printer.model': 'COREONE', 'printer.base_model': 'COREONE', 'tool.nozzle_diameter': 0.4, 'tool.nozzle_high_flow': false, 'feeder.base_model': '', 'feeder.single_mode': true };
+    const vars = (n: string) => v3[n] as never;
+    expect(evaluate('printer.base_model=~/(COREONE|MK4|XL)/ and tool.nozzle_diameter == 0.4', { vars })).toBe(true);
+    expect(evaluate('tool.nozzle_high_flow', { vars })).toBe(false);
+    expect(evaluate('(feeder.base_model!~/.*MMU.*/ or feeder.single_mode) && !tool.nozzle_high_flow', { vars })).toBe(true);
+    expect(evaluate('any_tool(nozzle_diameter == 0.4)', { vars, lists: { tool: [(n) => (n === 'nozzle_diameter' ? 0.4 : undefined)] } })).toBe(true);
+    expect(cond('printer.unknown == 1', { vars })).toBe(false);
+    expect(() => evaluate('printer.unknown == 1', { vars })).toThrow(/Unknown variable/);
+  });
+  it('derives preset names as PrusaSlicer 3 does', () => {
+    expect(deriveName('Generic PLA @COREONE 0.4', 'Generic PLA')).toBe('Generic PLA @COREONE 0.4');
+    expect(shortName(deriveName('Generic PLA @COREONE HF0.4', 'Generic PLA @COREONE 0.4'))).toBe('Generic PLA');
+    expect(deriveName('', 'X @a')).toBe('X @a');
+  });
+});
+
+describe('PrusaSlicer 2.x presets', () => {
+  const bundle = `[vendor]
+name = Test
+[printer_model:MK9]
+name = Test MK9
+[printer:*common*]
+bed_shape = 0x0,250x0,250x210,0x210
+max_print_height = 220
+printer_notes = PRINTER_VENDOR_PRUSA3D\\nPRINTER_MODEL_MK9\\n
+nozzle_diameter = 0.4
+default_filament_profile = "Test PLA";"Test PETG"
+[printer:*hf*]
+nozzle_high_flow = 1
+[printer:Original Prusa MK9 0.4 nozzle]
+inherits = *common*
+printer_model = MK9
+printer_variant = 0.4
+default_print_profile = 0.20mm SPEED @MK9
+[printer:Original Prusa MK9 0.6 nozzle]
+inherits = *common*
+printer_model = MK9
+printer_variant = 0.6
+nozzle_diameter = 0.6
+[printer:Original Prusa SL9]
+printer_technology = SLA
+printer_model = SL9
+[filament:*PLA*]
+filament_type = PLA
+temperature = 215
+first_layer_temperature = 220
+bed_temperature = 60
+cooling = 1
+fan_always_on = 1
+min_fan_speed = 100
+max_fan_speed = 100
+fan_below_layer_time = 100
+slowdown_below_layer_time = 10
+disable_fan_first_layers = 1
+filament_max_volumetric_speed = 0
+[filament:Test PLA]
+inherits = *PLA*
+compatible_printers_condition = printer_notes=~/.*PRINTER_MODEL_MK9.*/ and nozzle_diameter[0]==0.4
+[filament:Test ABS]
+inherits = *PLA*
+filament_type = ABS
+temperature = 255
+bed_temperature = 100
+fan_always_on = 0
+min_fan_speed = 15
+max_fan_speed = 30
+compatible_printers_condition = printer_notes=~/.*PRINTER_MODEL_MK9.*/ and nozzle_diameter[0]==0.4
+[filament:Test PLA 0.6]
+inherits = *PLA*
+compatible_printers_condition = printer_model=="MK9" and nozzle_diameter[0]==0.6
+[print:*common*]
+perimeters = 2
+fill_density = 15%
+top_solid_layers = 5
+bottom_solid_layers = 4
+layer_height = 0.2
+first_layer_height = 0.2
+perimeter_speed = 120
+external_perimeter_speed = 50%
+infill_speed = 200
+solid_infill_speed = 75%
+first_layer_speed = 25%
+extrusion_width = 0.45
+brim_width = 0
+[print:*speed*]
+perimeter_speed = 140
+[print:0.20mm SPEED @MK9]
+inherits = *common*; *speed*
+compatible_printers_condition = printer_model=="MK9"
+`;
+  const files = () => bundlePresets('PrusaSlicer/vendor/Test.ini', bundle, 'Test', id);
+  const sys = () => {
+    const f = files();
+    const of = (k: string) => f.filter((x) => x.kind === k).map((x) => x.data);
+    return systemPresets(of('machine'), of('filament'), of('process'), 'system');
+  };
+
+  it('reads vendor bundles: abstract presets, several parents, SLA skipped', () => {
+    const f = files();
+    expect(f.find((x) => x.data.name === 'Original Prusa SL9')).toBeUndefined();
+    expect(f.find((x) => x.data.name === '*common*' && x.kind === 'machine')?.data.instantiation).toBe('false');
+    const p = f.find((x) => x.data.name === '0.20mm SPEED @MK9')!.data;
+    expect(p.inherits).toBe('*common*');
+    expect(p.include).toEqual(['*speed*']);
+  });
+
+  it('builds printers, filaments and processes, compatibility by condition', () => {
+    const s = sys();
+    expect(s.printers.map((p) => p.id)).toEqual(['MK9']);
+    const mk9 = s.printers[0];
+    expect(mk9).toMatchObject({ name: 'Original Prusa MK9', bed: [250, 210], height: 220, auxFan: false, chamberHeaterMax: 0, defaultFilament: 'Test PLA', defaultProcess: '0.20mm SPEED @MK9' });
+    // the 0.6 nozzle filament fits no 0.4 printer
+    expect(s.filaments.map((f) => f.name)).toEqual(['Test ABS', 'Test PLA']);
+    const pla = s.filaments.find((f) => f.name === 'Test PLA')!;
+    expect(pla).toMatchObject({ type: 'PLA', printers: ['MK9'], nozzleTemp: 215, nozzleTempFirst: 220, bed_smooth_pei: 60, bed_textured_pei: 60, fanMin: 100, fanMax: 100, fanCoolingLayerTime: 100, slowDownLayerTime: 10, closeFanFirstLayers: 1 });
+    expect(pla.maxVolSpeed).toBeUndefined(); // 0 = no limit
+    // fan_always_on = 0: off on slow layers
+    expect(s.filaments.find((f) => f.name === 'Test ABS')).toMatchObject({ fanMin: 0, fanMax: 30, bed_textured_pei: 100 });
+    // the second parent overrides the first; percentages resolve against what they refer to
+    expect(s.processes[0]).toMatchObject({
+      name: '0.20mm SPEED @MK9', printers: ['MK9'], wallLoops: 2, infill: 0.15, topLayers: 5, bottomLayers: 4, layerHeight: 0.2,
+      innerWallSpeed: 140, outerWallSpeed: 70, infillSpeed: 200, solidInfillSpeed: 150, firstLayerSpeed: 35, lineWidth: 0.45, brimType: 'no_brim',
+    });
+  });
+
+  it('resolves complete user presets named by their file', () => {
+    const user: RawFile[] = [
+      ...userPreset('PrusaSlicer/filament/My PLA.ini', '# generated by PrusaSlicer 2.8.1\ninherits = Test PLA\nfilament_type = PLA\ntemperature = 205\nbed_temperature = 55\ncompatible_printers_condition = printer_notes=~/.*PRINTER_MODEL_MK9.*/ and nozzle_diameter[0]==0.4\n', id),
+      ...userPreset('PrusaSlicer/printer/My MK9.ini', 'inherits = Original Prusa MK9 0.4 nozzle\nbed_shape = 0x0,240x0,240x200,0x200\nprinter_model = MK9\nprinter_notes = PRINTER_MODEL_MK9\nnozzle_diameter = 0.4\n', id),
+    ];
+    const lib = buildLocalLibrary([...files(), ...user], PRESETS);
+    expect(lib.warnings).toEqual([]);
+    expect(lib.systemFromInstall).toBe(true);
+    expect(lib.set.filaments.find((f) => f.name === 'My PLA')).toMatchObject({ source: 'user', inherits: 'Test PLA', nozzleTemp: 205, bed_textured_pei: 55, printers: ['MK9'] });
+    expect(lib.set.printers.find((p) => p.name === 'My MK9')).toMatchObject({ model: 'MK9', bed: [240, 200], source: 'user' });
+  });
+
+  it('translates percentages and auto widths', () => {
+    const r = fromPrusa({ perimeter_speed: '60', external_perimeter_speed: '50%', first_layer_height: '150%', layer_height: '0.2', extrusion_width: '0', brim_width: '3' });
+    expect(r).toMatchObject({ inner_wall_speed: '60', outer_wall_speed: '30', initial_layer_print_height: '0.3', line_width: '0.45', brim_type: 'outer_only' });
+  });
+});
+
+describe('PrusaSlicer 3 presets', () => {
+  const vendor = `kind: vendor
+id: Test
+name: Test FFF
+features:
+  printer:
+    supports_04_nozzle:
+      default: true
+    supports_high_flow_nozzle:
+      default: false
+  tool:
+    nozzle_high_flow:
+      default: false
+    nozzle_diameter:
+      default: 0.4
+  sheet:
+    cold:
+      default: false
+---
+kind: printer
+technology: FFF
+name: Test Alpha
+id: alpha
+model:
+  base_model: ALPHA
+  model: ALPHA
+---
+kind: printer
+technology: FFF
+name: Test Beta
+id: beta
+model:
+  base_model: ALPHA
+  model: BETA
+features:
+  supports_high_flow_nozzle:
+    default: true
+---
+kind: tool
+technology: FFF
+id: '0.4'
+name: '0.4'
+condition: printer.supports_04_nozzle and (feeder.base_model!~/.*MMU.*/ or feeder.single_mode)
+features:
+  nozzle_diameter:
+    default: 0.4
+---
+kind: tool
+technology: FFF
+id: '0.6'
+name: '0.6'
+features:
+  nozzle_diameter:
+    default: 0.6
+---
+kind: sheet
+id: pei_smooth
+name: PEI Smooth
+type: pei_smooth
+---
+kind: sheet
+id: pei_textured
+name: PEI Textured
+type: pei_textured
+`;
+  const printers = `id: '*base*'
+kind: printer
+values:
+  max_print_height: 200
+variants:
+- condition: tool.nozzle_diameter == 0.4
+  id: a1
+  values:
+    default_print: 0.20mm FAST
+---
+id: p1
+kind: printer
+inherits:
+- '*base*'
+variants:
+- condition: printer.model == "ALPHA"
+  name: Alpha printer
+  id: p1a
+  values:
+    bed_shape: ['0x0', 200x0, 200x200, '0x200']
+- condition: printer.model == "BETA"
+  name: Beta printer
+  id: p1b
+  values:
+    bed_shape: ['0x0', 300x0, 300x250, '0x250']
+    max_print_height: 300
+`;
+  const prints = `kind: print
+id: '*common*'
+values:
+  perimeters: 2
+  fill_density: 15%
+  layer_height: 0.2
+  default_material: Test PLA
+---
+kind: print
+id: fast
+inherits:
+- '*common*'
+name: 0.20mm FAST
+variants:
+- condition: printer.base_model == "ALPHA"
+  id: fa
+  values:
+    perimeter_speed: 150
+  variants:
+  - condition: printer.model == "BETA"
+    id: fb
+    name: 0.20mm FAST @BETA
+    values:
+      perimeter_speed: 200
+`;
+  const filaments = `kind: filament
+id: '*PLA*'
+values:
+  filament_type: PLA
+  temperature: 215
+  first_layer_temperature: 220
+  cooling: 1
+  fan_always_on: 1
+  min_fan_speed: 100
+  max_fan_speed: 100
+---
+kind: filament
+id: Test PLA
+name: Test PLA
+inherits:
+- '*PLA*'
+condition: printer.base_model=~/(ALPHA)/
+variants:
+- condition: sheet.type == "pei_smooth"
+  id: s1
+  values:
+    bed_temperature: 60
+- id: s2
+  values:
+    bed_temperature: 65
+---
+kind: filament
+id: Test PETG
+name: Test PETG
+inherits:
+- '*PLA*'
+values:
+  filament_type: PETG
+  temperature: 240
+variants:
+- condition: printer.model == "ALPHA"
+  id: g1
+  values:
+    bed_temperature: 80
+- name: '*quit*'
+  id: g2
+`;
+  const userPla = `kind: filament
+id: u1
+name: My PLA
+inherits:
+- Test PLA
+values:
+  temperature: 205
+`;
+  const dir = 'PrusaSlicer3-dev/presets/local/test-fff/Test';
+  const read = async () => {
+    const raw: RawFile[] = [];
+    const add = (path: string, text: string) => raw.push(...filesFrom('prusa3', path, strToU8(text)));
+    add(`${dir}/vendor.yaml`, vendor);
+    add(`${dir}/preset-printer-a.yaml`, printers);
+    add(`${dir}/preset-print-a.yaml`, prints);
+    add(`${dir}/preset-filament-a.yaml`, filaments);
+    add('PrusaSlicer3-dev/presets/user/test-fff/Test/filament-My PLA.yaml', userPla);
+    return await finishScan('prusa3', raw);
+  };
+
+  it('evaluates preset trees per printer, nozzle and sheet', async () => {
+    const lib = buildLocalLibrary(await read(), PRESETS);
+    const byName = <T extends { name: string }>(l: T[], n: string) => l.find((x) => x.name === n);
+    expect(lib.set.printers.filter((p) => p.source === 'system').map((p) => [p.id, p.name, p.bed, p.height])).toEqual([
+      ['ALPHA', 'Test Alpha', [200, 200], 200],
+      ['BETA', 'Test Beta', [300, 250], 300],
+    ]);
+    // prints: the same name, different values -> one per printer
+    expect(byName(lib.set.processes, '0.20mm FAST @ALPHA')).toMatchObject({ printers: ['ALPHA'], innerWallSpeed: 150, wallLoops: 2, infill: 0.15 });
+    expect(byName(lib.set.processes, '0.20mm FAST @BETA')).toMatchObject({ printers: ['BETA'], innerWallSpeed: 200 });
+    // the printer's defaults point at the names used here
+    expect(findIn(lib.set.printers, 'ALPHA')).toMatchObject({ defaultProcess: '0.20mm FAST @ALPHA', defaultFilament: 'Test PLA' });
+    // sheet-dependent bed temperature; identical on both printers -> one preset
+    expect(byName(lib.set.filaments, 'Test PLA')).toMatchObject({ type: 'PLA', printers: ['ALPHA', 'BETA'], nozzleTemp: 215, bed_smooth_pei: 60, bed_textured_pei: 65, fanMin: 100 });
+    // '*quit*' hides the preset where no variant applies (BETA)
+    expect(byName(lib.set.filaments, 'Test PETG')).toMatchObject({ printers: ['ALPHA'], bed_textured_pei: 80 });
+    // a user preset inheriting a system id
+    expect(byName(lib.set.filaments, 'My PLA')).toMatchObject({ source: 'user', nozzleTemp: 205, bed_smooth_pei: 60 });
+  });
+
+  it('reads a 3.x project configuration', () => {
+    const cfg = prusa3ProjectConfig({
+      config_containers: [{
+        preset: { hw_config: { name: 'My Alpha', model: { model: 'ALPHA', base_model: 'ALPHA' } }, print: { name: '0.20mm FAST @ALPHA 0.4' }, materials: [[{ name: 'Test PLA @ALPHA' }]] },
+        configuration: { printer: { bed_shape: ['0x0', '200x0', '200x200', '0x200'] }, print: { perimeters: 3, fill_density: { value: 20, is_percent: true } }, filaments: [{ temperature: [230], bed_temperature: [70], filament_type: ['PETG'] }] },
+      }],
+    })!;
+    expect(cfg).toMatchObject({ printer_model: 'ALPHA', print_settings_id: '0.20mm FAST', filament_settings_id: 'Test PLA', wall_loops: '3', sparse_infill_density: '20', nozzle_temperature: '230', textured_plate_temp: '70' });
+    expect(cfg.printable_area).toEqual(['0x0', '200x0', '200x200', '0x200']);
+  });
+});
+const findIn = (l: { id: string }[], id: string) => l.find((x) => x.id === id);
+
+describe('PrusaSlicer 2.x project 3MF', () => {
+  it('reads settings, object names and per-object settings', () => {
+    vi.stubGlobal('DOMParser', DOMParser);
+    const { positions, indices } = block(10, 10, 10);
+    let v = '', t = '';
+    for (let i = 0; i < positions.length; i += 3) v += `<vertex x="${positions[i]}" y="${positions[i + 1]}" z="${positions[i + 2]}"/>`;
+    for (let i = 0; i < indices.length; i += 3) t += `<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`;
+    const bytes = zipSync({
+      '3D/3dmodel.model': strToU8(`<model><resources><object id="1" type="model"><mesh><vertices>${v}</vertices><triangles>${t}</triangles></mesh></object></resources><build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 125 105 0"/></build></model>`),
+      'Metadata/Slic3r_PE.config': strToU8('; generated by PrusaSlicer 2.8.1\n\n; bed_shape = 0x0,250x0,250x210,0x210\n; printer_model = MK4S\n; printer_settings_id = Original Prusa MK4S 0.4 nozzle\n; filament_settings_id = "Prusament PETG"\n; print_settings_id = 0.20mm SPEED @MK4S 0.4\n; filament_type = PETG\n; temperature = 250\n; bed_temperature = 85\n; perimeters = 3\n; fill_density = 25%\n; brim_width = 0\n'),
+      'Metadata/Slic3r_PE_model.config': strToU8('<?xml version="1.0"?><config><object id="1" instances_count="1"><metadata type="object" key="name" value="Bracket"/><metadata type="object" key="perimeters" value="5"/><metadata type="object" key="fill_density" value="40%"/></object></config>'),
+    });
+    const m = parse3MF(bytes, 'p.3mf');
+    expect(m.configFrom).toBe('PrusaSlicer');
+    expect(m.parts[0].name).toBe('Bracket');
+    expect(m.parts[0].process).toMatchObject({ wallLoops: 5, infill: 0.4 });
+    expect(m.layoutBed).toEqual({ x0: 0, y0: 0, w: 250, d: 210 });
+    expect(m.bambuConfig).toMatchObject({ printer_model: 'MK4S', filament_settings_id: 'Prusament PETG', nozzle_temperature: '250', wall_loops: '3', sparse_infill_density: '25', brim_type: 'no_brim' });
+    const imp = parseBambuConfig(m.bambuConfig!);
+    const s = buildSettings('X1 Carbon', '', '', 'textured_pei');
+    imp.apply(s);
+    expect(s).toMatchObject({ filamentType: 'PETG', temps: { nozzle: 250, bed: 85 }, process: { wallLoops: 3, infill: 0.25, brimType: 'none' } });
+  });
+});
+
+describe('PrusaSlicer on this computer', () => {
+  it.skipIf(!fs.existsSync(slicerDir('prusa')))('reads the installed PrusaSlicer 2 folder', async () => {
+    const scan = await scanSlicer('prusa');
+    const lib = buildLocalLibrary(scan.files, PRESETS);
+    console.log('prusa', scan.version, lib.counts, 'system printers', lib.set.printers.filter((p) => p.source === 'system').length, 'warnings', lib.warnings);
+    if (!lib.systemFromInstall) return; // no vendor bundle installed
+    setLibrary(lib.set);
+    try {
+      for (const p of lib.set.printers.filter((x) => x.source === 'system').slice(0, 3)) {
+        const s = buildSettings(p.id, p.defaultFilament, p.defaultProcess, 'textured_pei');
+        expect(s.temps.nozzle, p.name).toBeGreaterThan(150);
+        expect(findPrinter(p.id)?.bed[0]).toBeGreaterThan(100);
+      }
+    } finally { setLibrary(null); }
+  });
+  it.skipIf(!fs.existsSync(slicerDir('prusa3')))('reads the installed PrusaSlicer 3 folder', async () => {
+    const scan = await scanSlicer('prusa3');
+    const lib = buildLocalLibrary(scan.files, PRESETS);
+    console.log('prusa3', scan.version, lib.counts, 'system printers', lib.set.printers.filter((p) => p.source === 'system').length, 'warnings', lib.warnings);
+    expect(lib.warnings).toEqual([]);
+  });
+});
+
