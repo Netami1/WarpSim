@@ -4,6 +4,14 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.4.0](https://github.com/Netami1/WarpSim/compare/v1.3.2...v1.4.0) (2026-12-21)
+
+
+### Features
+
+* **fdm:** apply PrusaSlicer 3 tool print presets ([#23](https://github.com/Netami1/WarpSim/issues/23)) ([46b526d](https://github.com/Netami1/WarpSim/commit/46b526d9ac4e756d63112081f459d0701529012b))
+* **fdm:** read PrusaSlicer 2 and 3 presets and projects ([#22](https://github.com/Netami1/WarpSim/issues/22)) ([70c1f32](https://github.com/Netami1/WarpSim/commit/70c1f32e791c9e9589e777ac7bda74b571b76b99))
+
 ## [1.3.2](https://github.com/Netami1/WarpSim/compare/v1.3.1...v1.3.2) (2026-12-21)
 
 
