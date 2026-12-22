@@ -38,7 +38,16 @@ npm run dev        # http://localhost:5173
 npm test           # physics trend and resin tests (Node ≥ 18)
 npm run build      # static site in dist/
 npm run profiles   # regenerate the built-in presets (src/data/bambu-presets.json) from a local Bambu Studio install
+npm run profiles:prusa # regenerate the bundled PrusaSlicer 2.9.8 presets from the pinned source
 ```
+
+The **Built-in PrusaSlicer 2 presets (2.9.8)** source includes Prusa Research FFF printers with
+0.4 mm nozzles, compatible filament profiles and print presets. It works offline without a slicer
+installation. PrusaSlicer 3 preview and other vendor bundles can be loaded from local folders.
+The original Prusa Research INI, AGPL v3 license and commit-pinned SHA-256 provenance are in
+`public/presets/prusa-2.9.8/`. The generator verifies the source checksums and inheritance before
+converting the simulator-relevant settings. This is the release's bundled profile snapshot rather
+than subsequent profile updates; the updater index and graphical assets are unnecessary for simulation.
 
 ## Hosting
 

@@ -400,7 +400,8 @@ export function buildLocalLibrary(files: RawFile[], bundled: PresetSet): LocalLi
     else if (parent) {
       const pr = raw.machine(parent);
       const model = machineModel(pr, parent);
-      const sysP = model ? base.printers.find((p) => p.model === model) : undefined;
+      const sysP = base.printers.find((p) => p.profileName === parent)
+        ?? (model ? base.printers.find((p) => p.model === model) : undefined);
       // a 0.6/0.8 nozzle parent: start from the 0.4 profile, then apply the parent's own differences
       if (sysP) parentP = pr ? { ...sysP, ...printerFields(sysP.model, pr) } : sysP;
       else if (pr && model) parentP = printerFrom(model, parent, pr, 'system');
