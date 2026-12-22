@@ -4,6 +4,14 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.5.0](https://github.com/Netami1/WarpSim/compare/v1.4.0...v1.5.0) (2026-12-22)
+
+
+### Features
+
+* add offline built-in PrusaSlicer 2.9.8 presets ([842dd14](https://github.com/Netami1/WarpSim/commit/842dd14f4bebfcb75b44bc6d261c038fbbb0baaa))
+* replace the open tray sample with a Gridfinity bin ([e3e14cf](https://github.com/Netami1/WarpSim/commit/e3e14cfcd8a01f0807547dc361808be2f85a1a45))
+
 ## [1.4.0](https://github.com/Netami1/WarpSim/compare/v1.3.2...v1.4.0) (2026-12-21)
 
 
