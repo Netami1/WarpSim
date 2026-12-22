@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { strToU8, zipSync } from 'fflate';
 import { runsOp, sliceOne, zRanges, type Grid, type Runs, type Tris } from '../../src/resin/layerscan';
 import { decodeLayer, fileLayers, parseSliced, toGrid } from '../../src/resin/formats/sliced';
-import { fixedGoo, fixedSl1, fixedStl } from '../../src/resin/fix/export';
+import { fixedGoo, fixedStl, saveFixed } from '../../src/resin/fix/export';
 import { fixLayer, type FixGeom } from '../../src/resin/fix/shapes';
 import type { MeshData } from '../../src/sim/types';
 import { parseSTL } from '../../src/io/loadMesh';
@@ -70,15 +70,18 @@ describe('saving the fixed part', () => {
     }
   });
 
-  it('a .sl1 keeps its ini files and reads back as the fixed print, upright or mirrored', () => {
+  it.each(['sl1', 'sl1s'])('a .%s retains its extension and settings and reads back as the fixed print, upright or mirrored', async (ext) => {
     for (const mirrorY of [false, true]) {
       const files: Record<string, Uint8Array> = {
-        'config.ini': strToU8('expTime = 2.4\nexpTimeFirst = 25\nlayerHeight = 0.05\nnumFade = 4\nprinterModel = SL1S\n'),
+        'config.ini': strToU8(`expTime = 2.4\nexpTimeFirst = 25\nlayerHeight = 0.05\nnumFade = 4\nprinterModel = ${ext.toUpperCase()}\n`),
         'prusaslicer.ini': strToU8(`display_width = 20\ndisplay_height = 10\ndisplay_pixels_x = 200\ndisplay_pixels_y = 100\ndisplay_mirror_x = 0\ndisplay_mirror_y = ${mirrorY ? 1 : 0}\n`),
       };
       layers.forEach((R, k) => { files[`part${String(k).padStart(5, '0')}.png`] = png(mirrorY ? flipRows(R) : R, SCREEN.nx, SCREEN.ny); });
-      const f0 = parseSliced(zipSync(files).buffer as ArrayBuffer, 'part.sl1');
-      const f1 = parseSliced(fixedSl1(f0, GEOM).slice().buffer as ArrayBuffer, 'part.sl1');
+      const name = `part.${ext}`;
+      const f0 = parseSliced(zipSync(files).buffer as ArrayBuffer, name);
+      const out = await saveFixed({ file: f0 }, GEOM, name);
+      expect(out.name).toBe(`part-fixed.${ext}`);
+      const f1 = parseSliced(await out.blob.arrayBuffer(), out.name);
       sameAsFixed(f0, f1, g);
     }
   });

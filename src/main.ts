@@ -34,7 +34,7 @@ import { markedSpots } from './resin/fix/prefer';
 import { fixLayer, fixedSource, moveGeom, noGeom, shapesTris, type FixGeom, type Shape } from './resin/fix/shapes';
 import { cavityMesh, holeRods, placeHole, refitHoles, HOLE_DEFAULT, HOLE_SIZES } from './resin/partcut';
 import { WALL_DEFAULT, WALL_MAX, WALL_MIN } from './resin/hollow';
-import { fixedPieces, saveFixed } from './resin/fix/export';
+import { fixedPieces, saveFixed, slicedExportExtension } from './resin/fix/export';
 import { meshSoup, piecesStl, threeMfBytes, type Piece } from './io/exportPlate';
 import { cleanRegion, DEFAULT_LIFT, pickResinOrient, regionCount, shortlist, type MeshScore, type ResinOrientResult, type SliceScore } from './resin/orient';
 import { fixTabHtml, fixTileHtml, newFixView, type FixFilter, type FixView } from './resin/fixpanel';
@@ -995,7 +995,7 @@ function exportHtml() {
   return `<div class="orient">
     <div class="orient-title"><b>Export</b> <span class="muted">${st.plates > 1 ? `plate ${st.plateSel + 1}, ` : ''}as it is now</span></div>
     ${items.some((it) => it.key) ? `<div class="note">Everything below goes in; untick what to leave out.</div>${rows}` : `<div class="note">Nothing changed from the file: the part${st.objects.length > 1 ? 's' : ''} as loaded, placed on the plate.</div>${rows}`}
-    ${sliced ? `<div class="note">Saved as .${sliced.codec === 'goo' ? 'goo' : 'sl1'}, the sliced file's own format, with the fixes drawn into its layers.</div>`
+    ${sliced ? `<div class="note">Saved as .${slicedExportExtension(sliced.codec, st.modelName || 'part')}, the sliced file's own format, with the fixes drawn into its layers.</div>`
       : `<div class="orient-row tight"><label class="exp-row"><input type="radio" name="exp-fmt" value="stl" ${expFmt === 'stl' ? 'checked' : ''}> STL</label><label class="exp-row"><input type="radio" name="exp-fmt" value="3mf" ${expFmt === '3mf' ? 'checked' : ''}> 3MF</label></div>
     <div class="note">${expFmt === 'stl' ? `One STL with every part${st.fix ? ' and support' : ''} in it.` : `A 3MF with each part${st.fix ? ", and each part's supports," : ''} as its own object, where it sits on the plate.`}</div>`}
     <div class="file-row"><button id="exp-save" class="primary">Save…</button><button id="exp-close" class="link">Close</button></div>
