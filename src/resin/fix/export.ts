@@ -14,12 +14,18 @@ export interface Saved { blob: Blob; name: string; note?: string }
 
 const base = (name: string) => name.replace(/\.[^.]+$/, '') || 'part';
 
+/** The extension shown in the export panel and used for the download. */
+export function slicedExportExtension(codec: SlicedFile['codec'], name: string) {
+  if (codec === 'goo') return 'goo';
+  return /\.sl1s$/i.test(name) ? 'sl1s' : 'sl1';
+}
+
 /** Saves the part with the fixes: STL for a model, the file's own format for a sliced file. */
 export async function saveFixed(input: LayerInput, geom: FixGeom, name: string, onProgress: (f: number) => void = () => {}): Promise<Saved> {
   if ('file' in input) {
     const f = input.file;
     const bytes = f.codec === 'goo' ? fixedGoo(f, geom, onProgress) : fixedSl1(f, geom, onProgress);
-    return { blob: new Blob([bytes as BlobPart]), name: `${base(name)}-fixed.${f.codec === 'goo' ? 'goo' : 'sl1'}` };
+    return { blob: new Blob([bytes as BlobPart]), name: `${base(name)}-fixed.${slicedExportExtension(f.codec, name)}` };
   }
   const r = await fixedStl(input.mesh, geom);
   return { blob: new Blob([r.stl as BlobPart], { type: 'model/stl' }), name: `${base(name)}-fixed.stl`, note: r.note };
