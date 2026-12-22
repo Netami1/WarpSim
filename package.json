@@ -15,7 +15,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "profiles": "vite-node scripts/extract-bambu-profiles.ts"
+    "profiles": "vite-node scripts/extract-bambu-profiles.ts",
+    "profiles:prusa": "vite-node scripts/extract-prusa-profiles.ts"
   },
   "dependencies": {
     "fflate": "^0.8.3",

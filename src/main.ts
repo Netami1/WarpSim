@@ -5,6 +5,7 @@ import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentForProcess, 
 import { printerLimits, type LocalLibrary } from './io/profiles';
 import { brimWidthFor, firstLayer, type BrimType } from './sim/autobrim';
 import { prusaIniConfig } from './io/prusa/project';
+import { PRUSA_PRESETS } from './io/prusa/bundled';
 import { folderHint, isSlicerId, presetFileKind, SLICERS, slicerInfo, type SlicerId } from './io/slicerFiles';
 import { buildLibrary, forget, permission, recall, remember, scanEntry, scanFileList, scanHandle, serverScan, serverSlicers, type ScanResult, type ServerSlicer } from './io/localProfiles';
 import { loadModelFile, type LoadedModel } from './io/loadMesh';
@@ -1757,6 +1758,8 @@ function applyBambuConfig(cfg: Record<string, unknown>, announce = true, from = 
 let pendingSel: Selection | null = savedSel;
 const currentSel = (): Selection => ({ printerId: st.printerId, filamentName: st.filamentName, processName: st.processName, plate: st.plate });
 const SLICER_KEY = 'warpsim.slicer';
+let builtinPrusa = false;
+const bundledFor = (id: SlicerId | '') => id === 'prusa' ? PRUSA_PRESETS : PRESETS;
 const slicerName = () => (st.slicer ? slicerInfo(st.slicer).name : 'Built-in');
 const readingLabel = () => `Reading ${slicerName()} presets`;
 const serverHas = (id: SlicerId | '') => !!id && !!st.server?.find((x) => x.id === id && x.found);
@@ -1771,11 +1774,19 @@ async function useLocalPresets(lib: LocalLibrary, meta: Pick<ScanResult, 'folder
     renderSidebar();
     return;
   }
+  if ((slicer === 'prusa' || slicer === 'prusa3') && !lib.set.printers.some((printer) =>
+    lib.set.filaments.some((f) => !f.printers.length || f.printers.includes(printer.model))
+    && lib.set.processes.some((p) => !p.printers.length || p.printers.includes(printer.model)))) {
+    st.localMsg = `No compatible printer, filament and print preset combination found in “${meta.folderName}”. Include the slicer's system presets.`;
+    renderSidebar();
+    return;
+  }
   st.local = { lib, folderName: meta.folderName, version: meta.version, when: Date.now(), live, via };
   if (handle || live) st.localHandle = handle; // a live read without a handle (folder input, server) replaces an old one
   st.localMsg = '';
   setLibrary(lib.set);
   if (save) await remember(slicer, lib, meta, via, handle ?? undefined).catch(() => { /* storage full / private mode */ });
+  if (st.slicer !== slicer) return;
   const prevPrinter = st.printerId;
   restoreSelection(pendingSel ?? currentSel());
   pendingSel = null;
@@ -1804,13 +1815,16 @@ async function loadFromServer() {
     const scan = await serverScan(id);
     p(0.7);
     if (st.slicer !== id) return;
-    await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'server', null, true);
+    await useLocalPresets(buildLibrary(scan, bundledFor(id)), scan, true, 'server', null, true);
   });
 }
 async function scanFolder(h: FileSystemDirectoryHandle) {
+  const id = st.slicer;
+  if (!id) return;
   await withProgress(async (p) => {
-    const scan = await scanHandle(st.slicer || 'bambu', h, p);
-    await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', h, true);
+    const scan = await scanHandle(id, h, p);
+    if (st.slicer !== id) return;
+    await useLocalPresets(buildLibrary(scan, bundledFor(id)), scan, true, 'folder', h, true);
   });
 }
 /**
@@ -1830,17 +1844,19 @@ function openFolderPicker() {
 }
 /** A folder dragged onto the page: no browser prompt, and only its preset files are opened. */
 async function dropFolder(dt: DataTransfer | null) {
-  if (!st.slicer) return;
+  const id = st.slicer;
+  if (!id) return;
   const entry = dt?.items?.[0]?.webkitGetAsEntry?.();
   if (!entry?.isDirectory) {
-    st.localMsg = `Drop the ${slicerInfo(st.slicer).folder} folder itself, not files from it.`;
+    st.localMsg = `Drop the ${slicerInfo(id).folder} folder itself, not files from it.`;
     renderSidebar();
     return;
   }
   st.pickExplain = false;
   await withProgress(async (p) => {
-    const scan = await scanEntry(st.slicer || 'bambu', entry as FileSystemDirectoryEntry, p);
-    await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', null, true);
+    const scan = await scanEntry(id, entry as FileSystemDirectoryEntry, p);
+    if (st.slicer !== id) return;
+    await useLocalPresets(buildLibrary(scan, bundledFor(id)), scan, true, 'folder', null, true);
   });
 }
 async function rescan() {
@@ -1855,13 +1871,17 @@ async function disconnect() {
   await setSlicer('');
 }
 /** Switches where presets come from: '' = the presets built into WarpSim. */
-async function setSlicer(id: SlicerId | '') {
+async function setSlicer(source: SlicerId | '' | 'builtin-prusa') {
+  builtinPrusa = source === 'builtin-prusa';
+  const id = source === 'builtin-prusa' ? '' : source;
   st.slicer = id;
-  try { localStorage.setItem(SLICER_KEY, id || 'builtin'); } catch { /* private mode */ }
+  try { localStorage.setItem(SLICER_KEY, source || 'builtin'); } catch { /* private mode */ }
   st.local = null; st.localHandle = null; st.localMsg = '';
   if (!id) {
-    setLibrary(null);
+    setLibrary(builtinPrusa ? PRUSA_PRESETS : null);
     const prev = st.printerId;
+    if (pendingSel) restoreSelection(pendingSel);
+    pendingSel = null;
     validateSelection();
     applyPresetChange(prev !== st.printerId);
     return;
@@ -1869,8 +1889,17 @@ async function setSlicer(id: SlicerId | '') {
   // the saved copy at once, then a live read when possible
   const { cache, handle } = await recall(id);
   if (st.slicer !== id) return;
-  if (cache) await useLocalPresets(cache.lib, cache, false, cache.via, handle ?? null, false);
-  else { setLibrary(null); renderSidebar(); }
+  const oldPrusaCache = id === 'prusa' && cache && !cache.lib.systemFromInstall
+    && !cache.lib.set.printers.some((p) => p.source === 'bundled' && PRUSA_PRESETS.printers.some((q) => q.id === p.id));
+  if (cache && !oldPrusaCache) await useLocalPresets(cache.lib, cache, false, cache.via, handle ?? null, false);
+  else {
+    setLibrary(bundledFor(id));
+    const prev = st.printerId;
+    if (oldPrusaCache) st.localMsg = 'Reconnect your PrusaSlicer folder to update the saved profiles using the built-in PrusaSlicer 2.9.8 presets.';
+    if (pendingSel) restoreSelection(pendingSel);
+    validateSelection();
+    applyPresetChange(prev !== st.printerId);
+  }
   if (handle) st.localHandle = handle;
   if (serverHas(id)) await loadFromServer();
   else if (handle && (await permission(handle)) === 'granted') await scanFolder(handle);
@@ -1880,6 +1909,7 @@ async function bootSlicerPresets() {
   st.server = await serverSlicers();
   renderSidebar();
   const saved = (() => { try { return localStorage.getItem(SLICER_KEY); } catch { return null; } })();
+  if (saved === 'builtin-prusa') { await setSlicer(saved); return; }
   let id: SlicerId | '' = isSlicerId(saved) ? saved : '';
   // first visit through the local server: use the slicer it found
   if (saved === null && st.server) id = SLICERS.map((x) => x.id).find((x) => serverHas(x)) ?? '';
@@ -1892,7 +1922,8 @@ function localPresetsHtml() {
   const info = st.slicer ? slicerInfo(st.slicer) : null;
   const srv = st.server?.find((x) => x.id === st.slicer);
   const options = [
-    `<option value="" ${!st.slicer ? 'selected' : ''}>Built-in Bambu Lab presets</option>`,
+    `<option value="" ${!st.slicer && !builtinPrusa ? 'selected' : ''}>Built-in Bambu Lab presets</option>`,
+    `<option value="builtin-prusa" ${builtinPrusa ? 'selected' : ''}>Built-in PrusaSlicer 2 presets (2.9.8)</option>`,
     ...SLICERS.map((x) => {
       const found = st.server?.find((y) => y.id === x.id);
       return `<option value="${x.id}" ${st.slicer === x.id ? 'selected' : ''}>${x.name}${found ? (found.found ? ' (found)' : ' (not installed)') : ''}</option>`;
@@ -1900,11 +1931,11 @@ function localPresetsHtml() {
   ].join('');
   const select = `<div class="field choice">${helpLabel('Presets from', 'Choose built-in profiles or load your own printer, filament and process presets from Bambu Studio, OrcaSlicer or PrusaSlicer (2.x, or the 3.0 preview).', 'sel-slicer')}<select id="sel-slicer">${options}</select></div>`;
   if (!info) {
-    return `<div class="local-presets">${select}</div>`;
+    return `<div class="local-presets">${select}${builtinPrusa ? `<div class="note">Prusa Research FFF, 0.4 mm nozzles · ${PRUSA_PRESETS.printers.length} printers · ${PRUSA_PRESETS.filaments.length} filament profiles. <a href="./presets/prusa-2.9.8/LICENSE" target="_blank" rel="noopener">License</a></div>` : ''}</div>`;
   }
   const w = L?.lib.warnings.length ?? 0;
   const status = L
-    ? `<div class="note">${L.via === 'server' ? `Read automatically from <code>${esc(srv?.dir ?? L.folderName)}</code>` : `From the folder “${esc(L.folderName)}”`}: ${n!.printers} printer, ${n!.filaments} filament and ${n!.processes} process user presets. ${L.lib.systemFromInstall ? `System presets from your install${L.version ? ` (v${esc(L.version)})` : ''}.` : L.live ? 'System presets: the built-in Bambu Lab copy.' : ''}${L.live ? '' : ' <span class="muted">(saved copy)</span>'}</div>`
+    ? `<div class="note">${L.via === 'server' ? `Read automatically from <code>${esc(srv?.dir ?? L.folderName)}</code>` : `From the folder “${esc(L.folderName)}”`}: ${n!.printers} printer, ${n!.filaments} filament and ${n!.processes} process user presets. ${L.lib.systemFromInstall ? `System presets from your install${L.version ? ` (v${esc(L.version)})` : ''}.` : `System presets: the built-in ${st.slicer === 'prusa' ? 'PrusaSlicer 2.9.8' : 'Bambu Lab'} copy.`}${L.live ? '' : ' <span class="muted">(saved copy)</span>'}</div>`
       + (w ? `<div class="note" title="${esc(L.lib.warnings.join('\n'))}">${w} preset${w > 1 ? 's' : ''} inherit from a preset not found here; ${w > 1 ? 'they use' : 'it uses'} only ${w > 1 ? 'their' : 'its'} own values.${L.lib.systemFromInstall ? '' : ' Including the system folder usually fixes this.'}</div>` : '')
     : '';
   const auto = serverHas(st.slicer);
@@ -1916,7 +1947,7 @@ function localPresetsHtml() {
   // dragging the folder in asks nothing of the browser, so it comes first; the picker is the fallback
   const drop = auto ? '' : `<div class="preset-drop" id="preset-drop"><div>Drag your <b>${info.folder}</b> folder here${L ? ' to read it again' : ''}</div>`
     + `<span class="muted">Open <code>${esc(folderHint(info))}</code> in your file manager <button id="btn-copy-path" class="link">Copy path</button> and drag the folder itself onto this box. Only its preset files are read, in this page.</span></div>`;
-  const how = auto || L ? '' : '<div class="note">Preset files are read locally and saved in this browser.</div>';
+  const how = L ? '' : `<div class="note">Using built-in ${st.slicer === 'prusa' ? 'PrusaSlicer 2.9.8' : 'Bambu Lab'} presets until a local library is loaded.${auto ? '' : ' Preset files are read locally and saved in this browser.'}</div>`;
   const explain = auto || !st.pickExplain ? '' : `<div class="note pick-explain"><b>Your browser will ask “Upload … files to this site?”</b> That is its standard wording for letting a page read a folder, and it counts every file in it. Nothing is uploaded: WarpSim runs entirely in your browser and has no server to send files to. It reads only the printer, filament and process presets (${presetFileKind(st.slicer || 'bambu')}) and keeps them in this browser. To skip the prompt, drag the folder onto the box above instead.`
     + `<div class="file-row" style="margin-top:6px"><button id="btn-pick-go">Open the folder picker</button><button id="btn-pick-cancel" class="link">Cancel</button></div></div>`;
   const manage = `${status}${drop}<div class="file-row">${buttons}</div>${explain}${how}`;
@@ -1927,7 +1958,7 @@ function localPresetsHtml() {
 }
 function wireLocalPresets() {
   const on = (id: string, fn: () => void) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
-  ($('sel-slicer') as HTMLSelectElement).onchange = (e) => { setSlicer((e.target as HTMLSelectElement).value as SlicerId | ''); };
+  ($('sel-slicer') as HTMLSelectElement).onchange = (e) => { setSlicer((e.target as HTMLSelectElement).value as SlicerId | '' | 'builtin-prusa'); };
   on('btn-slicer-connect', connectFolder);
   on('btn-slicer-rescan', rescan);
   on('btn-slicer-forget', disconnect);
@@ -1943,10 +1974,12 @@ function wireLocalPresets() {
   const dir = document.getElementById('dir-slicer') as HTMLInputElement | null;
   if (dir) dir.onchange = async () => {
     const list = dir.files;
-    if (!list?.length) return;
+    const id = st.slicer;
+    if (!list?.length || !id) return;
     await withProgress(async (p) => {
-      const scan = await scanFileList(st.slicer || 'bambu', list, p);
-      await useLocalPresets(buildLibrary(scan, PRESETS), scan, true, 'folder', null, true);
+      const scan = await scanFileList(id, list, p);
+      if (st.slicer !== id) return;
+      await useLocalPresets(buildLibrary(scan, bundledFor(id)), scan, true, 'folder', null, true);
     });
   };
 }

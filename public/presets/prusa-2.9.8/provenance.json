@@ -1,0 +1,44 @@
+{
+  "publisher": "Prusa Research / prusa3d",
+  "repository": "https://github.com/prusa3d/PrusaSlicer",
+  "releaseTag": "version_2.9.8",
+  "commit": "9d6d12461f0ac466fa3f923a266a6ba818ef464a",
+  "files": [
+    {
+      "name": "PrusaResearch.ini",
+      "url": "https://raw.githubusercontent.com/prusa3d/PrusaSlicer/9d6d12461f0ac466fa3f923a266a6ba818ef464a/resources/profiles/PrusaResearch.ini",
+      "size": 1543688,
+      "sha256": "a6155d92471d3b0ae11bed051bb04a4c1157fd6b05fef22416eafd12bce9c839"
+    },
+    {
+      "name": "LICENSE",
+      "url": "https://raw.githubusercontent.com/prusa3d/PrusaSlicer/9d6d12461f0ac466fa3f923a266a6ba818ef464a/LICENSE",
+      "size": 35181,
+      "sha256": "282751b8c98ee9e445346eb57a992c9ecbe25ed8dd554df046777313e19b10f9"
+    }
+  ],
+  "licenseEvidence": {
+    "license": "AGPL-3.0-only",
+    "scope": "PrusaResearch.ini is the unmodified Prusa Research resource from the PrusaSlicer 2.9.8 application repository at the commit above. The README at that same commit identifies AGPL version 3 as the license of PrusaSlicer. The corresponding build instructions explicitly install the resources directory as part of the application. The INI identifies Prusa Research and a complete local scan found no separate license or copyright restriction. Together these provide the repository-level licensing basis for this bundled resource and its derived data. No separate profile-specific grant has been identified or inferred for the separately hosted profile update repositories.",
+    "upstreamReadme": "https://github.com/prusa3d/PrusaSlicer/blob/9d6d12461f0ac466fa3f923a266a6ba818ef464a/README.md#whats-prusaslicer-license",
+    "upstreamBuildResourceInstallation": "https://github.com/prusa3d/PrusaSlicer/blob/9d6d12461f0ac466fa3f923a266a6ba818ef464a/CMakeLists.txt#L572-L596",
+    "upstreamResource": "https://github.com/prusa3d/PrusaSlicer/blob/9d6d12461f0ac466fa3f923a266a6ba818ef464a/resources/profiles/PrusaResearch.ini",
+    "upstreamLicense": "https://github.com/prusa3d/PrusaSlicer/blob/9d6d12461f0ac466fa3f923a266a6ba818ef464a/LICENSE",
+    "upstreamRedistributionGuidance": "https://help.prusa3d.com/article/faq-prusaslicer_1789",
+    "downstreamCompatibility": "WarpSim declares AGPL-3.0-or-later in package.json, allowing it to distribute the combined work under AGPL version 3. Distribute the Prusa-derived material under AGPL version 3 and fulfill its source and notice conditions.",
+    "requiredNotices": [
+      "Preserve the original Prusa Research attribution, existing copyright, license and warranty notices, and the complete accompanying LICENSE (sections 4 and 5).",
+      "Identify the generated profiles as modified by WarpSim, with the modification date, and retain this provenance record with distributed copies (section 5).",
+      "Provide recipients access to the corresponding source, including the unmodified INI and the extraction script and conversion code, under AGPL version 3 when conveying generated or compiled forms (section 6). Preserve appropriate legal notices and offer corresponding source to remote users as applicable (section 13).",
+      "Preserve recipients' rights to copy, modify and redistribute under the license without additional restrictions."
+    ],
+    "sourceRepository": "https://github.com/Netami1/WarpSim",
+    "modificationNotice": "WarpSim converts the original INI into compact simulator presets by resolving inheritance, translating selected settings, filtering compatible 0.4 mm FFF printers and omitting settings unnecessary for simulation. Modification recorded 2026-12-21. The original INI and LICENSE are distributed verbatim.",
+    "generatedOutput": {
+      "name": "src/data/prusa-presets.json",
+      "generator": "scripts/extract-prusa-profiles.ts",
+      "size": 667877,
+      "sha256": "459c05aa5fecb433186c01f39f12cf3a0f4fb1b0a2299f877bf5ff017144ed7c"
+    }
+  }
+}
