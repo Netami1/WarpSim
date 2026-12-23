@@ -67,5 +67,14 @@ describe('rescoring a quick run for other glue and brim', () => {
     const b = await evaluate([s(100, true), s(105, true)]);
     expect(b.map((x) => x.score)).toEqual([100.5, 105]);
     expect([runs, rescores]).toEqual([3, 2]);
+
+    // Only one slot is free. The later ranking changes the glue setting and
+    // must score the prepared solve with the final bonds, once per entry.
+    evaluate.prepare!([s(90, true), s(95, false), s(110, false)], 1);
+    expect(runs).toBe(4);
+    let done = 0;
+    const ranked = await evaluate([s(95, true), s(110, false)], () => done++);
+    expect(ranked.map(x => x.score)).toEqual([95.5, 110]);
+    expect([runs, rescores, done]).toEqual([5, 3, 2]);
   });
 });

@@ -93,7 +93,10 @@ export function defaultParams(s: SimSettings): ParamSpec[] {
  */
 export interface OptContext {
   /** runs each settings in the optimizer's quick mode (no full cool-down); onEach after every one finishes */
-  evaluate(list: SimSettings[], onEach?: () => void): Promise<Metrics[]>;
+  evaluate: ((list: SimSettings[], onEach?: () => void) => Promise<Metrics[]>) & {
+    /** Start missing bed solves in spare slots, without scoring or counting a search move. */
+    prepare?: (list: SimSettings[], capacity: number) => void;
+  };
   /** a full run of s with a removal sweep at these bed temperatures; `signal` drops it (it then rejects) */
   sweep(s: SimSettings, temps: number[], onProgress?: (f: number) => void, signal?: AbortSignal): Promise<RemovalPoint[] | undefined>;
   /** the widest brim auto brim gives a part on this plate */
@@ -113,19 +116,31 @@ export function reusingEvaluate(
   rescore: (s: SimSettings, from: QuickBed) => Promise<Metrics>,
 ): OptContext['evaluate'] {
   const runs = new Map<string, Promise<{ metrics: Metrics; quickBed?: QuickBed }>>();
+  let pending = 0;
   const one = async (s: SimSettings): Promise<Metrics> => {
     const key = mechanicsKey(s);
     const prior = runs.get(key);
     if (!prior) {
       const p = run(s);
       runs.set(key, p);
-      p.catch(() => runs.delete(key));
+      pending++;
+      p.then(() => { pending--; }, () => { pending--; runs.delete(key); });
       return (await p).metrics;
     }
     const r = await prior;
     return r.quickBed ? rescore(s, r.quickBed) : (await run(s)).metrics;
   };
-  return (list, onEach) => Promise.all(list.map((s) => one(s).then((m) => { onEach?.(); return m; })));
+  const evaluate: OptContext['evaluate'] = (list, onEach) =>
+    Promise.all(list.map((s) => one(s).then((m) => { onEach?.(); return m; })));
+  evaluate.prepare = (list, capacity) => {
+    for (const s of list) {
+      if (pending >= capacity) break;
+      if (runs.has(mechanicsKey(s))) continue;
+      // As for a failed regular run, a later request can retry it.
+      void one(s).catch(() => {});
+    }
+  };
+  return evaluate;
 }
 
 /** A setting's value as printed. With auto brim that's the widest brim auto gives a part on this plate. */
@@ -239,8 +254,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   const inert = new Set<ParamKey>();
   // The removal sweep (the last step) needs only the final settings, and the search mostly finds them a
   // round or two before it ends: the rounds after that only check smaller steps. So from the second
-  // round on, each round queues the sweep of the best so far behind its own runs (it takes a worker they
-  // leave free) unless it is already running, and a round that finds better settings drops it.
+  // round on, queue a likely sweep behind the batch and drop it if it doesn't match the winner.
   // A sweep is a quick run, so like one it comes out the same for any glue stick or brim (they only set
   // how much the bonds hold, and a quick run's part stays bonded: see mechanicsKey). A round that only
   // changes those keeps the sweep running: the search's last rounds often only narrow the brim.
@@ -254,6 +268,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     return sw;
   };
   let early: SweepRun | null = null;
+  let refining = false;
   const dropEarly = () => { early?.abort.abort(); early = null; };
   for (; evals < maxEvals; round++) {
     report();
@@ -273,7 +288,23 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     const room = maxEvals - evals - (baseline ? 0 : 1);
     if (moves.length > room) moves.length = Math.max(0, room);
     const batch = run([...(baseline ? [] : [{}]), ...moves.map((m) => m.v)]);
-    if (round > 1 && early?.key !== sweepKey(bestV)) { dropEarly(); early = startSweep(bestV); }
+    if (round > 1 && !early) {
+      // A large first improvement often continues in the same direction. Overlap
+      // the sweep with that move instead of immediately discarding a long solve.
+      // Only speculate on a move already in the batch. Check the winner below.
+      const nextBed = round === 2 && earlySweep.byMechanics && ctx.parallel > 1 &&
+        baseline && cost(best, bestV) < cost(baseline, baseValues) / 2
+        ? moves.find(({ p, v }) => p.key === 'bedTemp' &&
+          (v.bedTemp! - bestV.bedTemp!) * (bestV.bedTemp! - bed0) > 0)
+        : undefined;
+      early = startSweep(nextBed?.v ?? bestV);
+    }
+    // Once the coarse search stalls, queue missing ranking solves behind
+    // refinement. The final ranking still scores the actual winning settings.
+    if (refining && ctx.evaluate.prepare) {
+      ctx.evaluate.prepare(params.filter(p => bestV[p.key] !== baseValues[p.key])
+        .map(p => settingsWith(ctx, base, { ...bestV, [p.key]: baseValues[p.key] })), ctx.parallel - 1);
+    }
     const ms = await batch;
     if (!baseline) {
       baseline = best = ms.shift()!;
@@ -314,6 +345,8 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
       continue;
     }
     // nothing helped: refine the steps and keep going while any can still shrink
+    if (early && early.key !== sweepKey(bestV)) dropEarly();
+    refining = true;
     let any = false;
     for (const p of params) {
       if (p.boolean) continue;

@@ -90,6 +90,7 @@ for (let rep = 0; rep < repeat; rep++) {
     });
     mark('done');
     row = { values: r.values, baseValues: r.baseValues, evaluations: r.evaluations, impact: r.impact, best: pick(r.best), baseline: pick(r.baseline), removal: r.removal && { kind: r.removal.kind, from: r.removal.from, to: r.removal.to, best: r.removal.best, points: r.removal.points.map((p) => [p.bedC, +p.flatnessAfter.toFixed(4)]) }, history: r.history.map((h) => h.values) };
+    if (out) row.fullResult = r;
   } else if (mode === 'simulate') {
     // the page: the main run on its own worker, the removal sweep beside it in the pool
     const main = createPool(1, spawn, () => ++id); main.trace = pool.trace;
