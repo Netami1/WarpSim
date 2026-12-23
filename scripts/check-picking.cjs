@@ -100,6 +100,61 @@ module.exports = async function checkPicking(page, wedge) {
   await page.getByText(/Sealed, it traps uncured resin/).waitFor();
   await focused('#or-wall');
   await hollow.press('Space');
+
+  await page.fill('#or-wall', '1.5');
+  await page.press('#or-wall', 'Enter');
+  const sections = page.locator('#sidebar > details.section > summary');
+  const sidebar = page.locator('#sidebar');
+  const collapseWhileHollowing = async index => {
+    const heading = sections.nth(index);
+    const old = await heading.elementHandle();
+    const { x, y } = await heading.boundingBox();
+    // Observe the actual click before the worker returns, without delaying it.
+    await old.evaluate(el => el.addEventListener('click', () => {
+      el.dataset.busy = String(document.querySelector('#btn-sim').disabled);
+    }, { once: true }));
+    await hollow.press('Space');
+    await page.mouse.click(x + 20, y + 14);
+    assert.equal(await old.getAttribute('data-busy'), 'true', 'clicked during hollowing');
+    const scroll = await sidebar.evaluate(el => el.scrollTop);
+    await page.waitForSelector('#btn-sim:enabled');
+    assert(await old.evaluate(el => !el.isConnected), 'sidebar rebuilt');
+    assert.equal(await sidebar.evaluate(el => el.scrollTop), scroll, 'scroll position retained');
+    assert(await heading.evaluate(el => !el.parentElement.open && el === document.activeElement));
+    await key('Tab');
+    assert(await sections.nth(index + 1).evaluate(el => el === document.activeElement));
+    await heading.click();
+    await page.getByText(/Sealed, it traps uncured resin/).waitFor();
+  };
+
+  for (const width of [360, 260]) {
+    if (width === 260) {
+      await page.press('#edge-sidebar', 'Shift+ArrowLeft');
+      await page.press('#edge-sidebar', 'Shift+ArrowLeft');
+    }
+    await sidebar.evaluate(el => el.scrollTop = 0);
+    await collapseWhileHollowing(0);
+    for (const depth of ['2.0', '8.4']) {
+      if (depth === '8.4') await hollow.press('Space');
+      await start('holes');
+      assert.match(await page.innerText('#pick-holes-help'), /drill path.*8 mm of material/);
+      const view = await page.locator('#viewport').boundingBox();
+      await page.mouse.click(Math.round(view.x + view.width / 2), Math.round(view.y + view.height / 2));
+      assert.equal(await page.innerText('#cut-0'), 'Cutter ' + depth + ' mm');
+      await stop('holes');
+      assert.equal(await page.innerText('#cut-0'), 'Cutter ' + depth + ' mm');
+      assert.match(await page.innerText('#cut-help'), /0\.5 mm beyond the far surface/);
+      assert(await sidebar.evaluate((el, w) => el.clientWidth === w && el.scrollWidth === w, width));
+      const row = await page.locator('#hole-0').boundingBox();
+      const removeButton = await page.locator('#remove-hole-0').boundingBox();
+      assert(removeButton.y < row.y + row.height, 'Remove stays beside the cutter depth');
+      await clear('holes', '#or-hole-d');
+    }
+  }
+  await page.press('#edge-sidebar', 'Home');
+  await sidebar.evaluate(el => el.scrollTop = 120);
+  await collapseWhileHollowing(1);
+  await hollow.press('Space');
   await page.click('#mode-fdm');
   await page.click('#orientation summary');
   await mark('plate', '#sidebar select[data-setting="Model/Sample part"]');

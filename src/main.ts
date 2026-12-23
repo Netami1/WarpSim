@@ -32,7 +32,7 @@ import { columnsWith, layersWith, releaseResinWorkers, scanWith, type LayerInput
 import { autoFix, fixableCount, geomOf, recheck, type AutoFix, type FixEnv } from './resin/fix/autofix';
 import { markedSpots } from './resin/fix/prefer';
 import { fixLayer, fixedSource, moveGeom, noGeom, shapesTris, type FixGeom, type Shape } from './resin/fix/shapes';
-import { cavityMesh, holeRods, placeHole, refitHoles, HOLE_DEFAULT, HOLE_SIZES } from './resin/partcut';
+import { cavityMesh, holeRods, placeHole, refitHoles, HOLE_DEFAULT, HOLE_OVER, HOLE_SIZES } from './resin/partcut';
 import { MAX_DRILL } from './resin/fix/plan';
 import { WALL_DEFAULT, WALL_MAX, WALL_MIN } from './resin/hollow';
 import { fixedPieces, saveFixed, slicedExportExtension } from './resin/fix/export';
@@ -1656,8 +1656,16 @@ function orientHtml() {
         <select id="or-hole-d" title="Size of the next hole">${HOLE_SIZES.map((d) => `<option value="${d}" ${d === holeSize ? 'selected' : ''}>${d} mm</option>`).join('')}</select>
       </div>
       ${o.holes?.length ? `<div class="orient-row tight" data-pick="holes"><span class="muted">${o.holes.length} placed</span><button id="or-holes-clear" data-focus-after="or-holes" class="link">Clear</button></div>` : ''}
-      ${o.holes?.length ? `<div class="hole-list" data-pick="holes">${o.holes.map((h, i) => `<div class="orient-row tight"><label for="hole-${i}">Hole ${i + 1}</label><select id="hole-${i}" data-hole="${i}">${HOLE_SIZES.concat(HOLE_SIZES.includes(h.d) ? [] : [h.d]).map((d) => `<option value="${d}" ${d === h.d ? 'selected' : ''}>${d} mm</option>`).join('')}</select><span class="muted">${h.len.toFixed(1)} mm deep</span><button id="remove-hole-${i}" class="link" data-hole-del="${i}" aria-label="Remove hole ${i + 1}" title="Remove this hole">✕</button></div>`).join('')}</div>` : ''}
-      ${holesOn ? `<div class="note" id="pick-holes-help" data-pick-note="holes">Click the part to drill straight in, up to ${MAX_DRILL} mm, into a cavity or through a thin section. Click a hole to remove it. Esc when done. For a hollow part, place one hole low near the plate and another high to let air in. A single hole toward the film can leave a suction cup.</div>` : ''}
+      ${o.holes?.length ? `<div class="hole-list" data-pick="holes">
+        ${o.holes.map((h, i) => `<div class="orient-row tight">
+          <label for="hole-${i}">Hole ${i + 1}</label>
+          <select id="hole-${i}" data-hole="${i}" aria-describedby="cut-${i} cut-help">${HOLE_SIZES.concat(HOLE_SIZES.includes(h.d) ? [] : [h.d]).map((d) => `<option value="${d}" ${d === h.d ? 'selected' : ''}>${d} mm</option>`).join('')}</select>
+          <span class="muted" id="cut-${i}">Cutter ${h.len.toFixed(1)} mm</span>
+          <button id="remove-hole-${i}" class="link" data-hole-del="${i}" aria-label="Remove hole ${i + 1}" title="Remove this hole">✕</button>
+        </div>`).join('')}
+        <div class="note" id="cut-help">Cutter depth includes ${HOLE_OVER} mm beyond the far surface.</div>
+      </div>` : ''}
+      ${holesOn ? `<div class="note" id="pick-holes-help" data-pick-note="holes">Click to drill into a cavity or through a thin section. The drill path can cross up to ${MAX_DRILL} mm of material. Click a hole to remove it. Esc when done. For a hollow part, place one hole low near the plate and another high to let air in. A single hole toward the film can leave a suction cup.</div>` : ''}
       <div class="note lift-help" id="lift-help">Resin parts usually print raised on supports, ${DEFAULT_LIFT} mm or so: the first layers are over-exposed to grip the plate, so they spread and are hard to get off. 0 puts the part on the plate.${(o.lift ?? 0) > 0 ? ' A raised part needs supports: after Simulate, Auto-fix adds them.' : ''}</div>
     </div>` : ''}
     ${st.faceMode ? '<div class="note" id="pick-face-help" data-pick-note="face">Click a flat face of a part in the view to put it face down on the bed. Esc cancels.</div>' : ''}
@@ -2158,16 +2166,21 @@ function renderSidebar() {
   const focused = sb.querySelector<HTMLElement>(':focus');
   const setting = focused?.dataset.setting;
   const previous = new Map(Array.from(sb.querySelectorAll<HTMLDetailsElement>('details.section, details.compact'),
-    d => [d.id || d.firstElementChild!.textContent, d.open]));
+    d => [d.id || d.firstElementChild!.textContent, { open: d.open, focused: d.firstElementChild === focused }]));
   const restoreSections = () => {
+    let heading: HTMLElement | undefined;
     for (const d of Array.from(sb.querySelectorAll<HTMLDetailsElement>('details.section, details.compact'))) {
-      const open = previous.get(d.id || d.firstElementChild!.textContent);
-      if (open !== undefined && !(d.id === 'orientation' && (rotateOn || st.faceMode || plateOn)) &&
-          !(d.id === 'preset-management' && st.pickExplain)) d.open = open;
+      const summary = d.querySelector<HTMLElement>(':scope > summary')!;
+      const prior = previous.get(d.id || summary.textContent);
+      if (prior?.focused) heading = summary;
+      if (prior && !(d.id === 'orientation' && (rotateOn || st.faceMode || plateOn)) &&
+          !(d.id === 'preset-management' && st.pickExplain)) d.open = prior.open;
     }
     sb.scrollTop = scroll;
     // Shared form fields receive fresh IDs with each render.
-    if (setting) {
+    if (heading) {
+      heading.focus({ preventScroll: true });
+    } else if (setting) {
       sb.querySelector<HTMLElement>(`[data-setting="${CSS.escape(setting)}"]`)?.focus({ preventScroll: true });
     } else if (focused?.id) {
       // Keep the current control on worker completion. A deleted hole's index

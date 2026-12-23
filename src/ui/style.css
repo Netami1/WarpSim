@@ -257,6 +257,9 @@ details.section:not([open]) > summary::after { content: '▸'; }
 }
 .orient-row { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
 .orient-row.tight { gap: 4px; }
+.hole-list .orient-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.sidebar .hole-list select { padding-inline: 3px; }
+.hole-list .muted { font-size: 12px; font-variant-numeric: tabular-nums; }
 .exp-row { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 .exp-row input { margin: 0; }
 button.active { background: var(--selected); border-color: var(--accent); color: var(--accent); }
