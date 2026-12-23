@@ -146,7 +146,8 @@ async function check(page) {
     page.setDefaultTimeout(30000);
     await page.goto(server.resolvedUrls.local[0]);
     await check(page);
-    console.log('Viewport checks passed');
+    await require('./check-sidebar.cjs')(page, wedge);
+    console.log('Viewport and sidebar checks passed');
   } finally {
     await browser?.close();
     server.httpServer.close();

@@ -1514,7 +1514,7 @@ document.addEventListener('pointerdown', (e) => {
   const tidy = () => {
     if (done) return;
     done = true;
-    for (const b of document.querySelectorAll<HTMLElement>('[data-pick-label]')) if (!pickModeOn() || b.dataset.pick !== pickModeOn()) { b.classList.remove('active'); b.textContent = b.dataset.pickLabel!; }
+    for (const b of document.querySelectorAll<HTMLElement>('[data-pick-label]')) if (!pickModeOn() || b.dataset.pick !== pickModeOn()) { b.classList.remove('active'); b.setAttribute('aria-pressed', 'false'); b.textContent = b.dataset.pickLabel!; }
     for (const n of document.querySelectorAll<HTMLElement>('[data-pick-note]')) if (n.dataset.pickNote !== pickModeOn()) n.remove();
   };
   window.addEventListener('click', () => setTimeout(tidy, 0), { once: true });
@@ -1533,7 +1533,7 @@ function setPlate(on: boolean) {
 function plateHtml(o: SceneObject) {
   const n = o.toPlate?.length ? regionCount(o.mesh, o.toPlate) : 0;
   const what = st.mode === 'resin' ? 'Auto-orient turns them down toward the plate, where they take the supports, and Auto-fix puts tips there first when it has a choice' : 'Auto-orient turns them down: on the bed, or on the side that gets supports';
-  return `<div class="orient-row tight" data-pick="plate"><button id="or-plate" data-pick="plate" data-pick-label="Face the plate" class="${plateOn ? 'active' : ''}" title="Click the part on faces that should face the plate and may take supports (the back, an inside); click a marked face to unmark it. ${what}.">${plateOn ? 'Click the face…' : 'Face the plate'}</button>${n ? `<span class="muted"><span class="swatch" style="background:#${TO_PLATE_COLOR.toString(16)}"></span>${n} face${n > 1 ? 's' : ''} marked</span><button id="or-plate-clear" class="link">Clear</button>` : '<span class="muted">nothing marked</span>'}</div>
+  return `<div class="mark-row" data-pick="plate"><button id="or-plate" aria-pressed="${plateOn}" data-pick="plate" data-pick-label="Face the plate" class="${plateOn ? 'active' : ''}" title="Click the part on faces that should face the plate and may take supports (the back, an inside); click a marked face to unmark it. ${what}.">${plateOn ? 'Click the face…' : 'Face the plate'}</button>${n ? `<span class="muted"><span class="swatch" style="background:#${TO_PLATE_COLOR.toString(16)}"></span>${n} face${n > 1 ? 's' : ''} marked</span><button id="or-plate-clear" class="link">Clear</button>` : '<span class="muted">nothing marked</span>'}</div>
     ${plateOn ? `<div class="note" data-pick-note="plate">Click the part on faces that should face the plate and may take supports: a back, an underside, an inside (marked in violet). Click a marked face to unmark it. Esc when done. ${what}.</div>` : ''}`;
 }
 /** resin: a click on a part places a drain hole */
@@ -1613,28 +1613,42 @@ function orientHtml() {
   const turned = !isIdentity(o.rot);
   const L = layout();
   const onPlate = st.objects.filter((q) => placement(q, L).plate === st.plateSel);
-  return `<div class="orient">
-    <div class="orient-title"><b>Orient</b> <span class="muted">${st.objects.length > 1 ? esc(o.name) : ''}${turned ? '' : `${st.objects.length > 1 ? ' · ' : ''}as in the file`}</span></div>
-    <div class="file-row">
-      <button id="or-rotate" class="${rotateOn ? 'active' : ''}" title="Show rings round the part: drag one to turn the part about X (red), Y (green) or Z (blue). Shift snaps to 15°. Key R">Rotate</button>
-      <button id="or-face" data-pick="face" data-pick-label="Lay on face" class="${st.faceMode ? 'active' : ''}" title="Click a face of the part in the view to put it down on the bed">${st.faceMode ? 'Click a face…' : 'Lay on face'}</button>
+  return `<div class="orient part-properties">
+    <div class="orient-title"><b>Orientation</b> <span class="muted">${st.objects.length > 1 ? esc(o.name) : ''}${st.objects.length > 1 ? ' · ' : ''}${turned ? 'Adjusted' : 'As in file'}</span></div>
+    <div class="file-row turn-actions">
+      <button id="or-rotate" aria-pressed="${rotateOn}" class="${rotateOn ? 'active' : ''}" title="Show rings round the part: drag one to turn the part about X (red), Y (green) or Z (blue). Shift snaps to 15°. Key R">Rotate</button>
+      <button id="or-face" aria-pressed="${st.faceMode}" data-pick="face" data-pick-label="Lay on face" class="${st.faceMode ? 'active' : ''}" title="Click a face of the part in the view to put it down on the bed">${st.faceMode ? 'Click a face…' : 'Lay on face'}</button>
       <button id="or-auto" title="${st.mode === 'resin' ? `Turn the part for resin printing, raised ${liftDefault} mm off the plate on supports: no large face flat against the film, few faces and points to support, small layers that grow gradually, no suction cups or traps. Not for a model that already has its supports.` : 'Pick the orientation that prints best: a large flat bottom, little overhang to support, low and steady'}">Auto-orient</button>
       ${onPlate.length > 1 ? '<button id="or-auto-all" title="Auto-orient every part on this plate">Whole plate</button>' : ''}
       <button id="or-reset" class="link" ${turned ? '' : 'disabled'} title="Back to the file's orientation (the scale stays)">Reset</button>
     </div>
     ${rotateOn ? '<div class="note">Drag a ring to turn the part about X (red), Y (green) or Z (blue), in 1° steps; hold Shift for 15°. R or Esc hides the rings.</div>' : ''}
-    ${scaleHtml(o)}
-    ${st.mode === 'resin' ? '' : plateHtml(o)}
-    ${st.mode === 'resin' ? `<div class="orient-row tight"><span class="muted">Raise off the plate</span><input id="or-lift" type="number" min="0" max="50" step="0.5" value="${o.lift ?? 0}" style="width:64px"><span class="muted">mm</span></div>
-    <div class="orient-row tight" data-pick="clean"><button id="or-clean" data-pick="clean" data-pick-label="Keep clean" class="${cleanOn ? 'active' : ''}" title="Click the part where it must stay free of support marks (a face, a detailed side); click a marked side to unmark it. Auto-orient turns it away from the plate.">${cleanOn ? 'Click the side…' : 'Keep clean'}</button>${o.clean?.length ? `<span class="muted"><span class="swatch" style="background:#${CLEAN_COLOR.toString(16)}"></span>${mm2(trisArea(o, o.clean))} mm² marked</span><button id="or-clean-clear" class="link">Clear</button>` : '<span class="muted">nothing marked</span>'}</div>
-    ${cleanOn ? '<div class="note" data-pick-note="clean">Click the part where it must stay free of support marks: a face, or a side of a detailed area (marked in teal). Click a marked side to unmark it. Esc when done. Auto-orient keeps it away from the plate, so the supports go elsewhere; fine detail is kept away on its own.</div>' : ''}
-    ${plateHtml(o)}
-    <div class="orient-row tight"><label class="exp-row" title="Hollow the part, leaving walls this thick: less resin and less pull on each layer. A hollow needs drain holes."><input type="checkbox" id="or-hollow" ${o.hollow ? 'checked' : ''}> Hollow</label><span class="muted">walls</span><input id="or-wall" type="number" min="${WALL_MIN}" max="${WALL_MAX}" step="0.1" value="${o.hollow?.wall ?? wallDefault}" style="width:56px"><span class="muted">mm</span></div>
-    ${o.hollow ? `<div class="note">${hollowNote(o)}</div>` : ''}
-    <div class="orient-row tight" data-pick="holes"><button id="or-holes" data-pick="holes" data-pick-label="Drain holes" class="${holesOn ? 'active' : ''}" title="Click the part to drill a drain hole there, straight in through the wall; click a hole to remove it">${holesOn ? 'Click the part…' : 'Drain holes'}</button><select id="or-hole-d" title="Size of the next hole">${HOLE_SIZES.map((d) => `<option value="${d}" ${d === holeSize ? 'selected' : ''}>${d} mm</option>`).join('')}</select>${o.holes?.length ? `<span class="muted">${o.holes.length} placed</span><button id="or-holes-clear" class="link">Clear</button>` : ''}</div>
-    ${o.holes?.length ? `<div class="hole-list" data-pick="holes">${o.holes.map((h, i) => `<div class="orient-row tight"><span class="muted">Hole ${i + 1}</span><select data-hole="${i}">${HOLE_SIZES.concat(HOLE_SIZES.includes(h.d) ? [] : [h.d]).map((d) => `<option value="${d}" ${d === h.d ? 'selected' : ''}>${d} mm</option>`).join('')}</select><span class="muted">${h.len.toFixed(1)} mm deep</span><button class="link" data-hole-del="${i}" title="Remove this hole">✕</button></div>`).join('')}</div>` : ''}
-    ${holesOn ? '<div class="note" data-pick-note="holes">Click the part where a hole should go: it is drilled straight in, through the wall into the hollow. Click a hole to remove it. Esc when done. Two holes drain best: one low, near the plate, so resin runs out, and one high so air gets in. A single hole toward the film can leave a suction cup.</div>' : ''}
-    <div class="note">Resin parts usually print raised on supports, ${DEFAULT_LIFT} mm or so: the first layers are over-exposed to grip the plate, so they spread and are hard to get off. 0 puts the part on the plate.${(o.lift ?? 0) > 0 ? ' A raised part needs supports: after Simulate, Auto-fix adds them.' : ''}</div>` : ''}
+    <div class="property-group">
+      ${scaleHtml(o)}
+    </div>
+    <div class="property-group">
+      ${st.mode === 'resin' ? `
+      <div class="mark-row" data-pick="clean"><button id="or-clean" aria-pressed="${cleanOn}" data-pick="clean" data-pick-label="Keep clean" class="${cleanOn ? 'active' : ''}" title="Click the part where it must stay free of support marks (a face, a detailed side); click a marked side to unmark it. Auto-orient turns it away from the plate.">${cleanOn ? 'Click the side…' : 'Keep clean'}</button>${o.clean?.length ? `<span class="muted"><span class="swatch" style="background:#${CLEAN_COLOR.toString(16)}"></span>${mm2(trisArea(o, o.clean))} mm² marked</span><button id="or-clean-clear" class="link">Clear</button>` : '<span class="muted">nothing marked</span>'}</div>
+      ${cleanOn ? '<div class="note" data-pick-note="clean">Click the part where it must stay free of support marks: a face, or a side of a detailed area (marked in teal). Click a marked side to unmark it. Esc when done. Auto-orient keeps it away from the plate, so the supports go elsewhere; fine detail is kept away on its own.</div>' : ''}
+      ` : ''}
+      ${plateHtml(o)}
+    </div>
+    ${st.mode === 'resin' ? `<div class="property-group">
+      <div class="property tools"><label class="exp-row" title="Hollow the part, leaving walls this thick: less resin and less pull on each layer. A hollow needs drain holes."><input type="checkbox" id="or-hollow" ${o.hollow ? 'checked' : ''}> Hollow</label>
+        <label for="or-wall">Wall</label>
+        <span class="measurement"><input id="or-wall" type="number" min="${WALL_MIN}" max="${WALL_MAX}" step="0.1" value="${o.hollow?.wall ?? wallDefault}" aria-describedby="wall-unit"><span id="wall-unit">mm</span></span>
+      </div>
+      ${o.hollow ? `<div class="note">${hollowNote(o)}</div>` : ''}
+      <div class="property tools" data-pick="holes">
+        <button id="or-holes" aria-pressed="${holesOn}" data-pick="holes" data-pick-label="Drain holes" class="${holesOn ? 'active' : ''}" title="Click the part to drill a drain hole there, straight in through the wall; click a hole to remove it">${holesOn ? 'Click the part…' : 'Drain holes'}</button>
+        <label for="or-hole-d">Diameter</label>
+        <select id="or-hole-d" title="Size of the next hole">${HOLE_SIZES.map((d) => `<option value="${d}" ${d === holeSize ? 'selected' : ''}>${d} mm</option>`).join('')}</select>
+      </div>
+      ${o.holes?.length ? `<div class="orient-row tight" data-pick="holes"><span class="muted">${o.holes.length} placed</span><button id="or-holes-clear" class="link">Clear</button></div>` : ''}
+      ${o.holes?.length ? `<div class="hole-list" data-pick="holes">${o.holes.map((h, i) => `<div class="orient-row tight"><label for="hole-${i}">Hole ${i + 1}</label><select id="hole-${i}" data-hole="${i}">${HOLE_SIZES.concat(HOLE_SIZES.includes(h.d) ? [] : [h.d]).map((d) => `<option value="${d}" ${d === h.d ? 'selected' : ''}>${d} mm</option>`).join('')}</select><span class="muted">${h.len.toFixed(1)} mm deep</span><button class="link" data-hole-del="${i}" aria-label="Remove hole ${i + 1}" title="Remove this hole">✕</button></div>`).join('')}</div>` : ''}
+      ${holesOn ? '<div class="note" data-pick-note="holes">Click the part where a hole should go: it is drilled straight in, through the wall into the hollow. Click a hole to remove it. Esc when done. Two holes drain best: one low, near the plate, so resin runs out, and one high so air gets in. A single hole toward the film can leave a suction cup.</div>' : ''}
+      <div class="note lift-help" id="lift-help">Resin parts usually print raised on supports, ${DEFAULT_LIFT} mm or so: the first layers are over-exposed to grip the plate, so they spread and are hard to get off. 0 puts the part on the plate.${(o.lift ?? 0) > 0 ? ' A raised part needs supports: after Simulate, Auto-fix adds them.' : ''}</div>
+    </div>` : ''}
     ${st.faceMode ? '<div class="note" data-pick-note="face">Click a flat face of a part in the view to put it face down on the bed. Esc cancels.</div>' : ''}
     ${st.orientMsg ? `<div class="note">${st.orientMsg}</div>` : ''}
   </div>`;
@@ -1651,7 +1665,18 @@ function scaleHtml(o: SceneObject) {
   const pct = Math.round((o.scale ?? 1) * 1000) / 10;
   const [w, d, h] = buildVolume(), f = buildFit(o, w, d, h, st.mode === 'resin');
   const size = `${mm1(f.size[0])} × ${mm1(f.size[1])} × ${mm1(f.size[2])} mm`;
-  return `<div class="orient-row tight"><span class="muted">Scale</span><input id="or-scale" type="number" min="${SCALE_MIN * 100}" max="${SCALE_MAX * 100}" step="5" value="${pct}" style="width:64px" title="Scale the part evenly, from its size in the file (100%)"><span class="muted">%</span><span class="muted" id="or-size">${size}</span>${pct !== 100 ? '<button id="or-scale-reset" class="link" title="Back to the size in the file">100%</button>' : ''}</div>
+  return `<div class="property">
+      <label for="or-scale">Scale</label>
+      <span class="measurement"><input id="or-scale" type="number" min="${SCALE_MIN * 100}" max="${SCALE_MAX * 100}" step="5" value="${pct}" aria-describedby="scale-unit" title="Scale the part evenly, from its size in the file (100%)"><span id="scale-unit">%</span></span>
+    </div>
+    ${st.mode === 'resin' ? `<div class="property">
+      <label for="or-lift">Raise off the plate</label>
+      <span class="measurement"><input id="or-lift" type="number" min="0" max="50" step="0.5" value="${o.lift ?? 0}" aria-describedby="lift-unit lift-help"><span id="lift-unit">mm</span></span>
+    </div>` : ''}
+    <div class="dimensions">
+      <span>Size</span><output id="or-size" for="or-scale">${size}</output>
+      ${pct !== 100 ? '<button id="or-scale-reset" class="link" title="Back to the size in the file">100%</button>' : ''}
+    </div>
     ${f.fits ? '' : `<div class="note warn">⚠ At ${pct}% the part is ${size}${st.mode === 'resin' && (o.lift ?? 0) > 0 ? ' on its supports' : ''}: bigger than the printer's build volume (${mm1(w)} × ${mm1(d)} × ${mm1(h)} mm), so it will not fit. Scale it down or turn it.</div>`}`;
 }
 /** Scales a part to s (1 = the file's size): the old results, Auto-fix's included, no longer apply; a hollow is made again at the new size. */
@@ -2094,9 +2119,25 @@ function helpLabel(text: string, help: string, control?: string) {
   return `<span class="help-label" data-help="${esc(help)}">${label}<button type="button" aria-label="Help for ${esc(text)}" aria-description="${esc(help)}">?</button></span>`;
 }
 
+// Tab commits a number before the browser focuses the next element. Keep the
+// current controls alive through that handoff, even if the change rebuilds them.
+let tabbing = false, pendingSidebar = false;
+$('sidebar').addEventListener('keydown', e => {
+  if (e.key !== 'Tab' || !(e.target instanceof HTMLInputElement) || e.target.type !== 'number') return;
+  tabbing = true;
+  window.setTimeout(() => {
+    tabbing = false;
+    if (pendingSidebar) renderSidebar();
+  }, 0);
+});
+
 function renderSidebar() {
+  if (tabbing) { pendingSidebar = true; return; }
+  pendingSidebar = false;
   const s = st.settings;
   const sb = $('sidebar');
+  const focused = sb.querySelector<HTMLElement>(':focus');
+  const setting = focused?.dataset.setting;
   const previous = new Map(Array.from(sb.querySelectorAll<HTMLDetailsElement>('details.section, details.compact'),
     d => [d.id || d.firstElementChild!.textContent, d.open]));
   const restoreSections = () => {
@@ -2106,6 +2147,13 @@ function renderSidebar() {
           !(d.id === 'preset-management' && st.pickExplain)) d.open = open;
     }
     sb.scrollTop = scroll;
+    // Shared form fields receive fresh IDs with each render.
+    if (setting) {
+      sb.querySelector<HTMLElement>(`[data-setting="${CSS.escape(setting)}"]`)?.focus({ preventScroll: true });
+    } else if (focused?.closest('.part-properties') && focused.id) {
+      const id = focused.id === 'or-scale-reset' ? 'or-scale' : focused.id;
+      document.getElementById(id)?.focus({ preventScroll: true });
+    }
   };
   const scroll = sb.scrollTop;
   hideFieldTip();
