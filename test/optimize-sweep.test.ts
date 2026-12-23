@@ -3,8 +3,7 @@ import { buildSettings } from '../src/io/bambu';
 import { defaultOn, defaultParams, optimize, type OptContext } from '../src/sim/optimize';
 import type { Metrics, RemovalPoint, SimSettings } from '../src/sim/types';
 
-// The removal sweep starts early, once a round finds nothing better, and is dropped if a later round
-// does. Whatever the timing, the advice must be the sweep of the settings the search ends on.
+// Whatever the timing, the advice must be the sweep of the settings the search ends on.
 describe('the optimizer\'s early removal sweep', () => {
   const base = () => {
     const s = buildSettings('X1 Carbon', 'Bambu ABS @BBL X1C', '0.20mm Standard @BBL X1C', 'textured_pei');
@@ -42,12 +41,12 @@ describe('the optimizer\'s early removal sweep', () => {
     expect(r.values.bedTemp).toBe(98);
   });
 
-  const search = async (best: number) => {
+  const search = async (best: number, parallel = 4) => {
     bedBest = best;
     const s = base(), log = { started: [] as number[], aborted: [] as number[] };
     const on = defaultOn(s);
     const params = defaultParams(s).filter((p) => on.has(p.key) && ['bedTemp', 'brimWidth', 'glue'].includes(p.key));
-    const r = await optimize(ctx(log), s, params, 90);
+    const r = await optimize({ ...ctx(log), parallel }, s, params, 90);
     expect(r.values.brimWidth).toBe(6);
     expect(r.removal?.points.map((p) => p.bedC)).toEqual([r.values.bedTemp]);
     // every sweep but the last was dropped, and the last is the one for the suggestion's bed temperature
@@ -56,19 +55,28 @@ describe('the optimizer\'s early removal sweep', () => {
     return { r, log };
   };
 
-  it('ends with the sweep of the settings it suggests', async () => {
-    // the bed moves 100 -> 110 -> 105 after the first early sweep: each move drops the sweep running
+  it('overlaps the second bed move and cancels that sweep when refinement wins', async () => {
     const { r, log } = await search(108);
     expect(r.values.bedTemp).toBe(105);
-    expect(log.started).toEqual([100, 110, 105]);
-    expect(log.aborted).toEqual([100, 110]);
+    expect(log.started).toEqual([110, 105]);
+    expect(log.aborted).toEqual([110]);
+  });
+
+  it('discards a predicted move that loses without changing ranking or advice', async () => {
+    const { r, log } = await search(105);
+    expect(log.started).toEqual([110, 100]);
+    expect(log.aborted).toEqual([110]);
+    const serial = (await search(105, 1)).r;
+    expect(r.values).toEqual(serial.values);
+    expect(r.impact).toEqual(serial.impact);
+    expect(r.removal).toEqual(serial.removal);
   });
 
   it('keeps the early sweep when later rounds only change the brim or glue', async () => {
     // a sweep is a quick run: brim and glue only set how much the bonds hold (mechanicsKey). The early
     // sweep of brim 4 is the sweep of brim 6, so it runs on instead of starting again
-    const { r, log } = await search(105);
-    expect(r.history.map((h) => h.values.brimWidth)).toEqual([0, 4, 6]);
+    const { r, log } = await search(105, 1);
+    expect(r.history.map((h) => h.values.brimWidth)).toEqual([0, 4, 4, 6]);
     expect(log.started).toEqual([100]);
     expect(log.aborted).toEqual([]);
   });

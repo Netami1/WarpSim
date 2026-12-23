@@ -280,8 +280,10 @@ export function runThermal(
   const bedPlume = s.printer.enclosed ? 0.35 : 0.15;
   for (let k = 0; k < nz; k++) tAir[k] = tCh + (tBed - tCh) * bedPlume * Math.exp(-((k + 0.5) * dz) / 10);
 
-  const T = new Float64Array(n).fill(NaN);
-  const Tn = new Float64Array(n);
+  // Extra slots let a face read air or bed temperature just like a neighbouring voxel.
+  const bedSlot = n + nz;
+  let T = new Float64Array(bedSlot + 1).fill(NaN);
+  let Tn = new Float64Array(bedSlot + 1).fill(NaN);
   const eps = new Float64Array(n); // relaxed strain
   const dep = new Uint8Array(n); // number of sublayers deposited so far
   const depositTime = new Float32Array(n);
@@ -325,6 +327,53 @@ export function runThermal(
     for (let c = 0; c < ncol; c++) reach[c] = d2[c] >= INF ? 0 : Math.exp(-(Math.sqrt(d2[c]) * dx) / cal.fanDecayMm);
   };
 
+  // Face conductances stay fixed between layer changes except where a new
+  // deposit replaces air. During cooling only the boundary temperatures change.
+  const source = new Int32Array(6 * n), conductance = new Float64Array(6 * n);
+  const total = new Float64Array(n);
+  const prepare = (v: number, top: number, fan: number, aux: number) => {
+    const k = vk[v], cooling = top < 0;
+    const dk = cooling ? 0 : decay[Math.max(0, top - k)] * reach[vi[v] + grid.nx * vj[v]];
+    let gs = 0;
+    for (let d = 0; d < 6; d++) {
+      const p = 6 * v + d, nb = nbr[p];
+      if (nb >= 0 && dep[nb]) {
+        source[p] = nb;
+        conductance[p] = G[p];
+      } else if (d === 4 && k === 0) {
+        source[p] = bedSlot;
+        conductance[p] = hBed * vm.occ[v];
+      } else {
+        source[p] = n + k;
+        conductance[p] = (cooling ? hNat : hNat + hExh + fan * wFan[d] * dk + aux * wAux[d]) * faceArea[p];
+      }
+      gs += conductance[p];
+    }
+    total[v] = gs;
+  };
+  const advance = (seconds: number) => {
+    const src = source, g = conductance, prev = T, next = Tn;
+    for (let a = 0; a < active.length; a++) {
+      const v = active[a], p = 6 * v, t = prev[v];
+      // Preserve face order, including the point-implicit stability check.
+      const q = g[p] * (prev[src[p]] - t)
+        + g[p + 1] * (prev[src[p + 1]] - t)
+        + g[p + 2] * (prev[src[p + 2]] - t)
+        + g[p + 3] * (prev[src[p + 3]] - t)
+        + g[p + 4] * (prev[src[p + 4]] - t)
+        + g[p + 5] * (prev[src[p + 5]] - t);
+      const Tv = next[v] = step(v, t, q, total[v], seconds);
+      if (Tv < relaxCutoff) continue;
+      const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
+      eps[v] += (target - eps[v]) * relaxStep(Tv, seconds);
+    }
+    T = next;
+    Tn = prev;
+  };
+  T.set(tAir, n); Tn.set(tAir, n);
+  T[bedSlot] = Tn[bedSlot] = tBed;
+  let preparedLayer = -1;
+
   // pending deposition events, processed in time order slab by slab
   let curSlab = 0, curSub = 0;
   let slabOrder: number[] = Array.from(slabs[0] ?? []).sort((a, b) => frac[a] - frac[b]);
@@ -335,6 +384,7 @@ export function runThermal(
   let nSteps = 0, nUpdates = 0, tPrint = now();
 
   while (curSlab < nz) {
+    const oldCount = active.length;
     // deposit everything due by `time`
     while (curSlab < nz) {
       const L0 = curSlab * subPerSlab + curSub;
@@ -387,30 +437,20 @@ export function runThermal(
     if (topSlab !== reachSlab) setReach(topSlab);
     nSteps++; nUpdates += active.length;
 
-    for (let a = 0; a < active.length; a++) {
-      const v = active[a];
-      const Tv = T[v];
-      const k = vk[v];
-      const dk = decay[Math.max(0, topSlab - k)] * reach[vi[v] + grid.nx * vj[v]];
-      let q = 0, gs = 0;
-      for (let d = 0; d < 6; d++) {
-        const nb = nbr[6 * v + d];
-        let g: number, Tf: number;
-        if (nb >= 0 && dep[nb] > 0) { g = G[6 * v + d]; Tf = T[nb]; }
-        else if (d === 4 && k === 0) { g = hBed * vm.occ[v]; Tf = tBed; }
-        else { g = (hNat + hExh + fanH * wFan[d] * dk + auxH * wAux[d]) * faceArea[6 * v + d]; Tf = tAir[k]; }
-        q += g * (Tf - Tv); gs += g;
+    if (preparedLayer !== Lnow) {
+      for (const v of active) prepare(v, topSlab, fanH, auxH);
+      preparedLayer = Lnow;
+    } else {
+      for (let a = oldCount; a < active.length; a++) {
+        const v = active[a];
+        prepare(v, topSlab, fanH, auxH);
+        for (let d = 0; d < 6; d++) {
+          const nb = nbr[6 * v + d];
+          if (nb >= 0 && dep[nb]) prepare(nb, topSlab, fanH, auxH);
+        }
       }
-      Tn[v] = step(v, Tv, q, gs, seconds);
     }
-    for (let a = 0; a < active.length; a++) {
-      const v = active[a];
-      const Tv = Tn[v];
-      T[v] = Tv;
-      if (Tv < relaxCutoff) continue;
-      const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
-      eps[v] += (target - eps[v]) * relaxStep(Tv, seconds);
-    }
+    advance(seconds);
     time = seconds < dt ? boundary : time + dt;
     if (onProgress && time / end >= nextProgress) { onProgress(Math.min(1, time / end)); nextProgress += 0.02; }
   }
@@ -429,7 +469,9 @@ export function runThermal(
   // through the part evens out while it is still on the plate.
   const cool: ThermalResult['cool'] = [];
   const room = s.temps.room;
-  const tAirC = new Float64Array(nz);
+  for (const v of active) prepare(v, -1, 0, 0);
+  // Keep unprinted cells at their reference temperature in both buffers.
+  Tn.set(T.subarray(0, n));
   let tc = 0, nextSnap = COOL_SNAP_S;
   // A removal sweep runs the cool-down on to the coldest of its bed temperatures and notes the part
   // as it is when the bed passes each one (one passed straight away is taken off as the print ends).
@@ -450,38 +492,17 @@ export function runThermal(
     const ch = room + (tCh - room) * Math.exp(-tc / tauAir);
     const bed = ch + (tBed - tCh) * Math.exp(-tc / (60 * (s.calib.bedCoolMin > 0 ? s.calib.bedCoolMin : COOL_TAU_BED / 60)));
     bedNow = bed;
-    for (let k = 0; k < nz; k++) tAirC[k] = ch + (bed - ch) * bedPlume * Math.exp(-((k + 0.5) * dz) / 10);
-    for (let a = 0; a < active.length; a++) {
-      const v = active[a];
-      const Tv = T[v];
-      const k = vk[v];
-      let q = 0, gs = 0;
-      for (let d = 0; d < 6; d++) {
-        const nb = nbr[6 * v + d];
-        let g: number, Tf: number;
-        if (nb >= 0 && dep[nb] > 0) { g = G[6 * v + d]; Tf = T[nb]; }
-        else if (d === 4 && k === 0) { g = hBed * vm.occ[v]; Tf = bed; }
-        else { g = hNat * faceArea[6 * v + d]; Tf = tAirC[k]; }
-        q += g * (Tf - Tv); gs += g;
-      }
-      Tn[v] = step(v, Tv, q, gs);
-    }
-    for (let a = 0; a < active.length; a++) {
-      const v = active[a];
-      const Tv = Tn[v];
-      T[v] = Tv;
-      if (Tv < relaxCutoff) continue;
-      const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
-      eps[v] += (target - eps[v]) * relaxStep(Tv);
-    }
+    for (let k = 0; k < nz; k++) T[n + k] = ch + (bed - ch) * bedPlume * Math.exp(-((k + 0.5) * dz) / 10);
+    T[bedSlot] = bed;
+    advance(dt);
     tc += dt; nSteps++;
     const due = tc >= nextSnap;
-    if (due || tc >= coolS || (byBed && bedNow <= byBed) || passed()) { cool.push({ t: tc, temp: Float32Array.from(T) }); if (due) nextSnap += COOL_SNAP_S; }
+    if (due || tc >= coolS || (byBed && bedNow <= byBed) || passed()) { cool.push({ t: tc, temp: Float32Array.from(T.subarray(0, n)) }); if (due) nextSnap += COOL_SNAP_S; }
     notePassed();
   }
   lap('thermal.cool.ms', tPrint);
   count('thermal.coolSteps', nSteps); count('thermal.coolSnapshots', cool.length);
-  const tempRemoval = Float32Array.from(T);
+  const tempRemoval = Float32Array.from(T.subarray(0, n));
   const relaxedRemoval = Float32Array.from(eps);
   return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh, cool, tempRemoval, relaxedRemoval, coolTime: tc, ...(sweep ? { removals } : {}) };
 }

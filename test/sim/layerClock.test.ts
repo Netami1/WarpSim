@@ -4,6 +4,20 @@ import { runThermal } from '../../src/sim/thermal';
 import { computeFill, voxelize } from '../../src/sim/voxelize';
 import { petg, pla } from './helpers';
 
+it('updates exposed faces during a raster and switches to passive cooling after printing', () => {
+  const s = pla();
+  Object.assign(s.cooling, { auxFan: 65, fanMin: 50, fanMax: 90, closeFanFirstLayers: 1 });
+  Object.assign(s.calib, { removeMin: 2, removeBedC: 0 });
+  const vm = voxelize(plate(12, 8, 2.4), 4, 0.6);
+  const th = runThermal(vm, computeFill(vm, s.process), s);
+  // Reference temperatures from evaluating all six boundary conditions at every time step.
+  expect(th.snapshots.map(snap => +snap.temp[0].toFixed(3))).toEqual([53.800, 52.862, 57.197, 56.837]);
+  expect(th.tempEnd.at(-1)).toBeCloseTo(132.00655, 4);
+  expect(th.tempRemoval.at(-1)).toBeCloseTo(49.45522, 4);
+  expect(th.relaxedRemoval.at(-1)).toBeCloseTo(-5.97923e-6, 10);
+  for (const snap of th.cool) expect(snap.temp).toHaveLength(vm.voxels.length);
+});
+
 it('keeps exposed sparse infill between ambient and nozzle temperatures during forced cooling', () => {
   const s = pla();
   s.process.infill = 0.08;

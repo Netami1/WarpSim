@@ -3,9 +3,9 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { DOMParser } from '@xmldom/xmldom';
-import { buildSettings, parseBambuConfig } from '../../src/io/bambu';
+import { buildSettings, findPrinter, parseBambuConfig } from '../../src/io/bambu';
 import { parse3MF } from '../../src/io/loadMesh';
-import { block, plate } from '../../src/io/samples';
+import { block, gridfinityBin, plate } from '../../src/io/samples';
 import { defaultOn, defaultParams } from '../../src/sim/optimize';
 import type { MeshData, ParamSpec, SimSettings } from '../../src/sim/types';
 
@@ -103,6 +103,12 @@ export function controls(): Case[] {
 }
 
 export function caseById(id: string): Case {
+  if (id === 'gridfinity') {
+    const mesh = gridfinityBin();
+    const printer = findPrinter('X1 Carbon')!;
+    const settings = buildSettings(printer.id, 'Bambu ABS @BBL X1C', printer.defaultProcess, 'textured_pei');
+    return { id, mesh, settings, params: paramsFor(settings), note: `Gridfinity bin, ${dims(mesh).join(' x ')} mm, ${mesh.indices.length / 3} triangles` };
+  }
   const m = /^leg-(nobrim|brim5)(?:-(\d+)C)?$/.exec(id);
   if (m) return legShell(m[1] === 'nobrim' ? 'none' : 5, m[2] ? +m[2] : 55);
   const c = controls().find((x) => x.id === id);
