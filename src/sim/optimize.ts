@@ -288,17 +288,9 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     const room = maxEvals - evals - (baseline ? 0 : 1);
     if (moves.length > room) moves.length = Math.max(0, room);
     const batch = run([...(baseline ? [] : [{}]), ...moves.map((m) => m.v)]);
-    if (round > 1 && !early) {
-      // A large first improvement often continues in the same direction. Overlap
-      // the sweep with that move instead of immediately discarding a long solve.
-      // Only speculate on a move already in the batch. Check the winner below.
-      const nextBed = round === 2 && earlySweep.byMechanics && ctx.parallel > 1 &&
-        baseline && cost(best, bestV) < cost(baseline, baseValues) / 2
-        ? moves.find(({ p, v }) => p.key === 'bedTemp' &&
-          (v.bedTemp! - bestV.bedTemp!) * (bestV.bedTemp! - bed0) > 0)
-        : undefined;
-      early = startSweep(nextBed?.v ?? bestV);
-    }
+    // Keep the first combination's prediction only if the next batch actually tries it.
+    if (round === 2 && early && !moves.some(m => sweepKey(m.v) === early?.key)) dropEarly();
+    if (round > 1 && !early) early = startSweep(bestV);
     // Once the coarse search stalls, queue missing ranking solves behind
     // refinement. The final ranking still scores the actual winning settings.
     if (refining && ctx.evaluate.prepare) {
@@ -333,7 +325,17 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
         for (const [k2, b] of ranked.slice(0, k)) v[k2] = b.v[k2];
         if (!seen.has(key(v))) { seen.add(key(v)); combos.push(v); }
       }
-      const cm = combos.length ? await run(combos) : [];
+      const combined = combos.length ? run(combos) : Promise.resolve([]);
+      // The first combinations often leave workers idle. If bed temperature
+      // helped, try the sweep one more step in that direction alongside the
+      // largest combination. This never adds a move to the search.
+      const combo = combos.at(-1), bed = params.find(p => p.key === 'bedTemp');
+      if (round === 1 && earlySweep.byMechanics && combos.length < ctx.parallel &&
+          combo?.bedTemp != null && combo.bedTemp !== bed0 && bed && evals + combos.length < maxEvals) {
+        const next = clampQ(bed, combo.bedTemp + Math.sign(combo.bedTemp - bed0) * steps.get(bed.key)!);
+        if (next !== combo.bedTemp) early = startSweep({ ...combo, bedTemp: next });
+      }
+      const cm = await combined;
       // a combination must beat the best single move by as much as a move must beat the start: one that
       // only ties it (a setting that no longer matters once the others moved) is no change worth suggesting
       cm.forEach((m, i) => { if (cost(m, combos[i]) < cost(roundBest!.m, roundBest!.v) - 1e-4) roundBest = { v: combos[i], m }; });
@@ -341,7 +343,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     if (roundBest) {
       best = roundBest.m; bestV = roundBest.v;
       history.push({ score: best.score, values: { ...bestV } });
-      if (early && early.key !== sweepKey(bestV)) dropEarly();
+      if (round > 1 && early && early.key !== sweepKey(bestV)) dropEarly();
       continue;
     }
     // nothing helped: refine the steps and keep going while any can still shrink
