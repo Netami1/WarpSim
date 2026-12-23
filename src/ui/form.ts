@@ -99,11 +99,24 @@ export function formSection(title: string, fields: Field[], open = true, extra =
       input = inp;
     }
     input.id = id;
+    input.dataset.setting = title + '/' + f.label;
     row.innerHTML = `<label for="${id}">${f.label}${f.hint && f.warn ? ' <span class="tip-warn" aria-hidden="true">⚠</span>' : ''}</label>`;
-    row.appendChild(input);
+    // Move a trailing unit beside the value, retaining the complete accessible label.
+    // Leave qualifiers such as "(mm, 0 = auto)" intact.
+    const unit = f.kind === 'number' && f.label.match(/ \((mm|%|°C|s|min|mm\/min|MPa|N|mW\/cm²)\)$/);
+    if (unit) {
+      const label = row.querySelector('label')!;
+      label.innerHTML = label.innerHTML.replace(unit[0], `<span class="sr-only">${unit[0]}</span>`);
+      const editor = document.createElement('span');
+      editor.className = 'measurement';
+      editor.innerHTML = `<span aria-hidden="true">${unit[1]}</span>`;
+      editor.prepend(input);
+      row.appendChild(editor);
+    } else row.appendChild(input);
     if (f.hint) {
       const lab = row.querySelector('label')!;
       lab.classList.add('has-tip');
+      if (!f.warn) lab.insertAdjacentHTML('beforeend', '<span class="hint-icon" aria-hidden="true">?</span>');
       lab.dataset.tip = f.hint;
       row.insertAdjacentHTML('beforeend', `<span class="sr-only" id="${id}-tip">${f.hint}</span>`);
       input.setAttribute('aria-describedby', `${id}-tip`);
