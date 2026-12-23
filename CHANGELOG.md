@@ -4,6 +4,18 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.6.0](https://github.com/Netami1/WarpSim/compare/v1.5.1...v1.6.0) (2026-12-23)
+
+
+### Features
+
+* **ui:** refresh WarpSim controls and viewport overlays with a green theme ([#32](https://github.com/Netami1/WarpSim/issues/32)) ([43af3af](https://github.com/Netami1/WarpSim/commit/43af3af02f0635ae4807bad524c342995426e334))
+
+
+### Fixes
+
+* **fdm:** reach full fan speed on the configured layer ([#30](https://github.com/Netami1/WarpSim/issues/30)) ([e4bb5f2](https://github.com/Netami1/WarpSim/commit/e4bb5f22772220226815ae98fb354d045b7a58ea))
+
 ## [1.5.1](https://github.com/Netami1/WarpSim/compare/v1.5.0...v1.5.1) (2026-12-23)
 
 
