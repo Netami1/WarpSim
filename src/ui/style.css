@@ -369,7 +369,18 @@ button.active { background: var(--selected); border-color: var(--accent); color:
 .tile .k { color: var(--text-secondary); font-size: 12px; }
 .tile .v { font-size: 18px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .tile .s { font-size: 12px; margin-top: 2px; display: flex; align-items: center; gap: 5px; }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.status-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+/* Give part verdicts more room, then wrap whole tiles within the scrollable summary. */
+.results:has(.by-part) { grid-template-rows: fit-content(58%) auto minmax(0, 1fr); }
+.metrics:has(.by-part) { flex-wrap: wrap; align-items: flex-start; gap: 6px; padding: 6px 8px; }
+.metrics:has(.by-part) > .tile { flex: 1 1 104px; min-width: 0; padding: 5px 6px; overflow-wrap: anywhere; }
+.metrics:has(.by-part) > .knock-load { flex-basis: 132px; }
+.metrics:has(.by-part) > .by-part { flex: 3 1 268px; }
+.part-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px; font-size: 12px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.part-row .status-dot { margin-top: 3px; }
+.part-row + .part-row { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--border); }
+.part-heading { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 6px; }
 .tabs { overflow-x: auto; white-space: nowrap; scrollbar-width: thin; display: flex; gap: 2px; padding: 0 14px; border-bottom: 1px solid var(--border); }
 .tabs button { outline-offset: -3px; border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--text-secondary); padding: 6px 10px; }
 .tabs button.active { color: var(--accent); background: var(--selected); border-bottom-color: var(--accent); }
