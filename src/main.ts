@@ -383,8 +383,8 @@ function renderViewControls() {
     ${r && viewer.mode === 'temp' && snaps.length ? `<label>Print progress <input id="vc-t" type="range" min="0" max="${snaps.length - 1}" step="1" value="${viewer.snapshot}" style="width:180px"> <span id="vc-tv">${fmtTime(snaps[viewer.snapshot]?.t ?? 0)}</span></label>` : ''}
     ${r && viewer.mode !== 'model' && !isLayerView() ? `<label><input id="vc-ghost" type="checkbox" ${viewer.showModel ? 'checked' : ''}> Original shape</label>` : ''}
     ${st.objects.length ? `<label>Plate <select id="vc-plate">${Array.from({ length: st.plates }, (_, i) => `<option value="${i}" ${i === st.plateSel ? 'selected' : ''}>${i + 1}${plateCount(i) ? ` · ${plateCount(i)} part${plateCount(i) === 1 ? '' : 's'}` : ' · empty'}</option>`).join('')}</select></label>
-    <button id="vc-addplate" class="link" title="Add an empty build plate">Add plate</button>` : ''}
-    <button id="vc-below" class="link" title="Look at the underside through the plate">View from below</button>`;
+    <button id="vc-addplate" title="Add an empty build plate">Add plate</button>` : ''}
+    <button id="vc-below" title="Look at the underside through the plate">View from below</button>`;
   $('vc-below').onclick = () => viewer.viewFromBelow();
   const ps = document.getElementById('vc-plate') as HTMLSelectElement | null;
   if (ps) ps.onchange = () => { if (st.busy) { ps.value = String(st.plateSel); return; } st.plateSel = +ps.value; selectOnPlate(); updateBed(); sceneChanged(true); };
@@ -1162,8 +1162,8 @@ $('btn-opt').onclick = () => { if (st.mode === 'resin') void runAutoFix(); else 
 runButtonsReady = true;
 // Start over as if just opened: forget the saved printer / filament / process / plate and preset
 // source, then reload. (The copy of the slicer's presets stays cached; it is data, not a setting.)
-$('btn-reset').onclick = () => {
-  if (!confirm('Reset WarpSim? This removes the loaded model and results and puts every setting back to its default.')) return;
+$('btn-reset').onclick = () => ($('reset-dialog') as HTMLDialogElement).showModal();
+$('confirm-reset').onclick = () => {
   try { localStorage.removeItem(SEL_KEY); localStorage.removeItem(SLICER_KEY); localStorage.removeItem(LAYOUT_KEY); localStorage.removeItem(MODE_KEY); localStorage.removeItem(OVERLAY_KEY); localStorage.removeItem(SEE_KEY); } catch { /* private mode */ }
   location.reload();
 };
