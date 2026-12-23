@@ -147,7 +147,8 @@ async function check(page) {
     await page.goto(server.resolvedUrls.local[0]);
     await check(page);
     await require('./check-sidebar.cjs')(page, wedge);
-    console.log('Viewport and sidebar checks passed');
+    await require('./check-picking.cjs')(page, wedge);
+    console.log('Viewport, sidebar and picking checks passed');
   } finally {
     await browser?.close();
     server.httpServer.close();
