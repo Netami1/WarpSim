@@ -4,6 +4,18 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.5.1](https://github.com/Netami1/WarpSim/compare/v1.5.0...v1.5.1) (2026-12-23)
+
+
+### Fixes
+
+* preserve the .sl1s extension when exporting edited Prusa resin files ([#28](https://github.com/Netami1/WarpSim/issues/28)) ([10e71ea](https://github.com/Netami1/WarpSim/commit/10e71ea0800c5d1a544c0063ae252a5d1a69b4fe))
+
+
+### Performance
+
+* **fdm:** speed up Optimize with thermal caching and parallel removal sweeps ([#31](https://github.com/Netami1/WarpSim/issues/31)) ([bf84b42](https://github.com/Netami1/WarpSim/commit/bf84b4204eb5b2a44b5c5e8a48a0e2387f6cc1c0))
+
 ## [1.5.0](https://github.com/Netami1/WarpSim/compare/v1.4.0...v1.5.0) (2026-12-22)
 
 
