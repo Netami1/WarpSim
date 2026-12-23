@@ -372,6 +372,9 @@ const plateCount = (i: number) => { const L = layout(); return st.objects.filter
 function renderViewControls() {
   const r = st.mode === 'resin' ? (st.resinCurl?.sim ?? null) : st.result;
   const host = $('view-controls');
+  // The strip is rebuilt on selection changes and when background work finishes.
+  // Restore only the control that owned focus, never steal it from another panel.
+  const focusedId = host.contains(document.activeElement) ? document.activeElement?.id : null;
   const snaps = r?.snapshots ?? [];
   host.innerHTML = `${overlayButton('view-controls', 'view controls')}
     <label class="vc-keep">View <select id="vc-mode">${(st.mode === 'resin' ? RESIN_VIEW_MODES : VIEW_MODES).map((m) => `<option value="${m.id}" ${viewer.mode === m.id ? 'selected' : ''} ${!(st.mode === 'resin' ? resinViewReady(m.id) : (r && !(r.metrics.offBed && isWarpMode(m.id))) || m.id === 'model') ? 'disabled' : ''}>${m.label}</option>`).join('')}</select></label>
@@ -419,6 +422,7 @@ function renderViewControls() {
   if (stp) stp.onchange = () => { viewer.devStepped = stp.checked; viewer.refresh(); };
   const gh = document.getElementById('vc-ghost') as HTMLInputElement | null;
   if (gh) gh.onchange = () => { viewer.showModel = gh.checked; viewer.refresh(); };
+  if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
 }
 wireOverlays(['legend', 'view-controls']);
 renderViewControls();
