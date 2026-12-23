@@ -100,8 +100,10 @@ export function layerFan(s: SimSettings, layerIndex: number, layerTime: number):
     const f = (layerTime - c.slowDownLayerTime) / Math.max(1e-6, c.fanCoolingLayerTime - c.slowDownLayerTime);
     fan = c.fanMax - (c.fanMax - c.fanMin) * f;
   }
-  if (c.fullFanSpeedLayer > c.closeFanFirstLayers && layerIndex < c.fullFanSpeedLayer) {
-    fan *= (layerIndex - c.closeFanFirstLayers + 1) / (c.fullFanSpeedLayer - c.closeFanFirstLayers + 1);
+  // Slicer presets number the full-speed layer from 1, while layerIndex starts at 0.
+  const layerNumber = layerIndex + 1;
+  if (layerNumber < c.fullFanSpeedLayer) {
+    fan *= (layerNumber - c.closeFanFirstLayers) / (c.fullFanSpeedLayer - c.closeFanFirstLayers);
   }
   return fan;
 }

@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
+import { parseBambuConfig } from '../../src/io/bambu';
 import { plate } from '../../src/io/samples';
 import { runThermal } from '../../src/sim/thermal';
 import { computeFill, voxelize } from '../../src/sim/voxelize';
-import { petg, pla } from './helpers';
+import { petg, pla, run } from './helpers';
 
 it('keeps exposed sparse infill between ambient and nozzle temperatures during forced cooling', () => {
   const s = pla();
@@ -30,4 +31,23 @@ it('holds the first layer fan setting until its scheduled end and snapshots afte
   expect(th.tempEnd[1]).toBeLessThan(s.temps.nozzle);
   expect(th.snapshots[1].temp).toEqual(th.tempEnd);
   expect(th.snapshots[1].relaxed).toEqual(th.relaxedStrain);
+});
+
+it.each([
+  { off: 2, full: 6, fans: [0, 0, 25, 50, 75, 100, 100] },
+  { off: 2, full: 3, fans: [0, 0, 100, 100, 100, 100, 100] },
+  { off: 2, full: 0, fans: [0, 0, 100, 100, 100, 100, 100] },
+  { off: 2, full: 1, fans: [0, 0, 100, 100, 100, 100, 100] },
+  { off: 0, full: 4, fans: [25, 50, 75, 100, 100, 100, 100] },
+])('reports the imported fan ramp with $off initial layers off and full speed at layer $full', ({ off, full, fans }) => {
+  const s = pla();
+  parseBambuConfig({
+    fan_min_speed: ['100'],
+    fan_max_speed: ['100'],
+    close_fan_the_first_x_layers: [String(off)],
+    full_fan_speed_layer: [String(full)],
+  }).apply(s);
+  Object.assign(s.calib, { removeBedC: 0, removeMin: 0.1 });
+  const result = run(s, plate(4, 4, 1.4));
+  expect(result.layers.map(l => l.fan)).toEqual(fans);
 });
