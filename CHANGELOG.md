@@ -4,6 +4,13 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.6.1](https://github.com/Netami1/WarpSim/compare/v1.6.0...v1.6.1) (2026-12-24)
+
+
+### Fixes
+
+* **ui:** keep multipart results readable and warning dots round ([#34](https://github.com/Netami1/WarpSim/issues/34)) ([4b55684](https://github.com/Netami1/WarpSim/commit/4b5568406789966366cb8672b738d181a063e7fb))
+
 ## [1.6.0](https://github.com/Netami1/WarpSim/compare/v1.5.1...v1.6.0) (2026-12-23)
 
 
