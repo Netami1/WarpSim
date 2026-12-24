@@ -22,6 +22,21 @@ f 4 1 5 8
 `;
 
 async function check(page) {
+  const checkScroll = async (width, height, ...panes) => {
+    await page.setViewportSize({ width, height });
+    const overflow = await page.evaluate(() => document.scrollingElement.scrollHeight - innerHeight);
+    assert.equal(overflow, 0, `document overflow at ${width}x${height}`);
+    for (const selector of panes) {
+      assert(await page.locator(selector).evaluate(pane => {
+        pane.scrollTop = pane.scrollHeight;
+        const moved = pane.scrollTop > 0;
+        pane.scrollTop = 0;
+        return moved;
+      }), `${selector} must scroll at ${width}x${height}`);
+    }
+  };
+  await page.waitForSelector('#sidebar .field');
+  await checkScroll(820, 550, '#sidebar');
   const size = width => page.setViewportSize({ width, height: 550 });
   const shot = async name => {
     if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, name + '.png') });
@@ -112,6 +127,15 @@ async function check(page) {
       await page.mouse.move(x + 60, y - 15, { steps: 6 });
       await page.mouse.up();
       assert(!before.equals(await page.screenshot({ clip })), 'camera drag');
+    }
+    if (mode === 'fdm') {
+      await page.click('#btn-opt');
+      await page.waitForSelector('#btn-opt.done', { timeout: 120000 });
+      await checkScroll(1440, 900);
+      await checkScroll(820, 550, '#sidebar', '#tab-body');
+      await size(390);
+      await page.locator('#sidebar').scrollIntoViewIfNeeded();
+      assert(await page.evaluate(() => scrollY > 0), 'stacked sidebar must remain reachable');
     }
     await page.click('#vc-addplate');
     assert.equal(await page.inputValue('#vc-plate'), '1');
