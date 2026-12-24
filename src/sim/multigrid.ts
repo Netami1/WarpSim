@@ -75,6 +75,8 @@ export interface Shape {
   slot: Int32Array;
   /** per node, the end of its neighbours numbered below it (they come first: slots run in grid order, as the nodes do) */
   low: Int32Array | null;
+  /** Rows per cache block, at least the largest distance between coupled nodes. */
+  span: number;
   /** numeric buffers, refilled by every build: blocks by slot (27 per node), packed (9 per entry of col), and packed in 32 bits for the V-cycle */
   blk: Float64Array | null;
   val: Float64Array;
@@ -85,8 +87,6 @@ export interface Shape {
 
 /** coarsest level: solved directly */
 const COARSEST_DOF = 450;
-/** Gauss-Seidel sweeps before and after the coarse correction */
-const SWEEPS = 2;
 
 const shapes = new WeakMap<Int32Array, Shape[]>();
 
@@ -153,13 +153,14 @@ function hierarchyShape(nbr0: Int32Array, nodeIJK: Int32Array, dims: number[], h
 
 /** Where a level's blocks are: the occupied slots of each node, in slot order. */
 function packShape(nbr: Int32Array, nN: number) {
-  let m = 0;
+  let m = 0, span = 128;
   for (let i = 0; i < 27 * nN; i++) if (nbr[i] >= 0) m++;
   const ptr = new Int32Array(nN + 1), col = new Int32Array(m), slot = new Int32Array(m);
   for (let i = 0, p = 0; i < nN; i++) {
     for (let s = 0; s < 27; s++) {
       const j = nbr[27 * i + s];
       if (j < 0) continue;
+      span = Math.max(span, Math.abs(i - j));
       col[p] = j; slot[p] = s; p++;
     }
     ptr[i + 1] = p;
@@ -171,7 +172,7 @@ function packShape(nbr: Int32Array, nN: number) {
     low[i] = e;
     for (let q = e; q < ptr[i + 1]; q++) if (col[q] < i) { low = null; break; } // not in order: no shortcut
   }
-  return { ptr, col, slot, low, val: new Float64Array(9 * m), v32: new Float32Array(9 * m) };
+  return { ptr, col, slot, low, span, val: new Float64Array(9 * m), v32: new Float32Array(9 * m) };
 }
 
 /** Copy a level's blocks (by slot) into its packed buffers. */
@@ -185,19 +186,36 @@ function pack(L: Shape) {
   }
 }
 
-/** y = A x on a packed level: the same sums, in the same order, as blockMul (from the 32-bit copy with `f32`) */
-function packedMul(L: Shape, x: Float64Array, y: Float64Array, f32 = false) {
-  const { nN, ptr, col } = L, val = f32 ? L.v32 : L.val;
+/** y = A x on a packed level: the same sums, in the same order, as blockMul */
+function packedMul(L: Shape, x: Float64Array, y: Float64Array) {
+  const { nN, ptr, col } = L, val = L.val;
   for (let i = 0; i < nN; i++) {
     let y0 = 0, y1 = 0, y2 = 0;
     for (let p = ptr[i], e = ptr[i + 1]; p < e; p++) {
-      const o = 9 * p, q = 3 * col[p];
+      const o = 9 * p | 0, q = 3 * col[p] | 0;
       const x0 = x[q], x1 = x[q + 1], x2 = x[q + 2];
       y0 += val[o] * x0 + val[o + 1] * x1 + val[o + 2] * x2;
       y1 += val[o + 3] * x0 + val[o + 4] * x1 + val[o + 5] * x2;
       y2 += val[o + 6] * x0 + val[o + 7] * x1 + val[o + 8] * x2;
     }
     y[3 * i] = y0; y[3 * i + 1] = y1; y[3 * i + 2] = y2;
+  }
+}
+
+// Keep these loops separate so each hot load always sees the same typed array.
+// Sum the 32-bit product before subtracting it, preserving the rounding of b - A x.
+function residual(L: Shape, x: Float64Array, y: Float64Array, b: Float64Array, start: number, end: number) {
+  const { ptr, col } = L, val = L.v32;
+  for (let i = start; i < end; i++) {
+    let y0 = 0, y1 = 0, y2 = 0;
+    for (let p = ptr[i], e = ptr[i + 1]; p < e; p++) {
+      const o = 9 * p | 0, q = 3 * col[p] | 0;
+      const x0 = x[q], x1 = x[q + 1], x2 = x[q + 2];
+      y0 += val[o] * x0 + val[o + 1] * x1 + val[o + 2] * x2;
+      y1 += val[o + 3] * x0 + val[o + 4] * x1 + val[o + 5] * x2;
+      y2 += val[o + 6] * x0 + val[o + 7] * x1 + val[o + 8] * x2;
+    }
+    y[3 * i] = b[3 * i] - y0; y[3 * i + 1] = b[3 * i + 1] - y1; y[3 * i + 2] = b[3 * i + 2] - y2;
   }
 }
 
@@ -252,12 +270,20 @@ function galerkin(F: Shape, C: Shape) {
       const xI = cijk[3 * I] - 1, yI = cijk[3 * I + 1] - 1, zI = cijk[3 * I + 2] - 1;
       for (let e = fPtr[i]; e < fPtr[i + 1]; e++) {
         const j = fCol[e];
-        const bo = 9 * e;
+        const bo = 9 * e | 0;
         for (let q = pPtr[j]; q < pPtr[j + 1]; q++) {
           const J = pIdx[q], w = wI * pW[q];
           const cs = (cijk[3 * J] - xI) + 3 * (cijk[3 * J + 1] - yI) + 9 * (cijk[3 * J + 2] - zI);
-          const co = (27 * I + cs) * 9;
-          for (let k = 0; k < 9; k++) cb[co + k] += w * fv[bo + k];
+          const co = (27 * I + cs) * 9 | 0;
+          cb[co + 0] += w * fv[bo + 0];
+          cb[co + 1] += w * fv[bo + 1];
+          cb[co + 2] += w * fv[bo + 2];
+          cb[co + 3] += w * fv[bo + 3];
+          cb[co + 4] += w * fv[bo + 4];
+          cb[co + 5] += w * fv[bo + 5];
+          cb[co + 6] += w * fv[bo + 6];
+          cb[co + 7] += w * fv[bo + 7];
+          cb[co + 8] += w * fv[bo + 8];
         }
       }
     }
@@ -290,12 +316,12 @@ function invertDiagonal(L: Shape) {
  * still 0 when it is updated, so only those below it count. The same sums as sweep() from zero, without
  * the terms that are 0.
  */
-function sweepFromZero(L: Shape, b: Float64Array, x: Float64Array) {
-  const { nN, ptr, col, v32: val, dinv } = L, low = L.low!;
-  for (let i = 0; i < nN; i++) {
+function sweepFromZero(L: Shape, b: Float64Array, x: Float64Array, start: number, end: number) {
+  const { ptr, col, v32: val, dinv } = L, low = L.low!;
+  for (let i = start; i < end; i++) {
     let r0 = b[3 * i], r1 = b[3 * i + 1], r2 = b[3 * i + 2];
     for (let p = ptr[i], e = low[i]; p < e; p++) {
-      const o = 9 * p, q = 3 * col[p];
+      const o = 9 * p | 0, q = 3 * col[p] | 0;
       const x0 = x[q], x1 = x[q + 1], x2 = x[q + 2];
       r0 -= val[o] * x0 + val[o + 1] * x1 + val[o + 2] * x2;
       r1 -= val[o + 3] * x0 + val[o + 4] * x1 + val[o + 5] * x2;
@@ -309,13 +335,12 @@ function sweepFromZero(L: Shape, b: Float64Array, x: Float64Array) {
 }
 
 /** one block Gauss-Seidel sweep, forward or backward */
-function sweep(L: Shape, b: Float64Array, x: Float64Array, forward: boolean) {
-  const { nN, ptr, col, v32: val, dinv } = L;
-  for (let t = 0; t < nN; t++) {
-    const i = forward ? t : nN - 1 - t;
+function sweep(L: Shape, b: Float64Array, x: Float64Array, start: number, end: number, step: number) {
+  const { ptr, col, v32: val, dinv } = L;
+  for (let i = start; i !== end; i += step) {
     let r0 = b[3 * i], r1 = b[3 * i + 1], r2 = b[3 * i + 2];
     for (let p = ptr[i], e = ptr[i + 1]; p < e; p++) {
-      const o = 9 * p, q = 3 * col[p];
+      const o = 9 * p | 0, q = 3 * col[p] | 0;
       const x0 = x[q], x1 = x[q + 1], x2 = x[q + 2];
       r0 -= val[o] * x0 + val[o + 1] * x1 + val[o + 2] * x2;
       r1 -= val[o + 3] * x0 + val[o + 4] * x1 + val[o + 5] * x2;
@@ -370,12 +395,20 @@ function choleskySolve(L: Float64Array, n: number, b: Float64Array, x: Float64Ar
 function vcycle(levels: Shape[], coarseL: Float64Array, l: number, b: Float64Array, x: Float64Array) {
   const L = levels[l];
   if (l === levels.length - 1) { choleskySolve(coarseL, 3 * L.nN, b, x); return; }
-  if (L.low) sweepFromZero(L, b, x);
-  else { x.fill(0); sweep(L, b, x, true); }
-  for (let k = 1; k < SWEEPS; k++) sweep(L, b, x, true);
-  const r = L.r;
-  packedMul(L, x, r, true);
-  for (let i = 0; i < r.length; i++) r[i] = b[i] - r[i];
+  // Pipeline the two forward sweeps and residual while rows are still in cache.
+  // A block only reads itself and its immediate neighbours, so the second
+  // sweep can follow one block behind the first, and the residual one behind
+  // that. Each pass visits rows in its original order, including the short tail.
+  const { r, span, nN } = L;
+  if (!L.low) x.fill(0);
+  for (let i = 0; i < nN + 2 * span; i += span) {
+    if (i < nN) {
+      if (L.low) sweepFromZero(L, b, x, i, Math.min(i + span, nN));
+      else sweep(L, b, x, i, Math.min(i + span, nN), 1);
+    }
+    if (i >= span && i - span < nN) sweep(L, b, x, i - span, Math.min(i, nN), 1);
+    if (i >= 2 * span) residual(L, x, r, b, i - 2 * span, Math.min(i - span, nN));
+  }
   const C = levels[l + 1];
   const bc = C.b, xc = C.x, pPtr = L.pPtr!, pIdx = L.pIdx!, pW = L.pW!;
   bc.fill(0);
@@ -395,5 +428,9 @@ function vcycle(levels: Shape[], coarseL: Float64Array, l: number, b: Float64Arr
     }
     x[3 * i] += s0; x[3 * i + 1] += s1; x[3 * i + 2] += s2;
   }
-  for (let k = 0; k < SWEEPS; k++) sweep(L, b, x, false);
+  // The same one-block lag for the two backward sweeps.
+  for (let i = nN; i > -span; i -= span) {
+    if (i > 0) sweep(L, b, x, i - 1, Math.max(0, i - span) - 1, -1);
+    if (i < nN) sweep(L, b, x, i + span - 1, Math.max(0, i) - 1, -1);
+  }
 }

@@ -288,8 +288,16 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     const room = maxEvals - evals - (baseline ? 0 : 1);
     if (moves.length > room) moves.length = Math.max(0, room);
     const batch = run([...(baseline ? [] : [{}]), ...moves.map((m) => m.v)]);
-    // Keep the first combination's prediction only if the next batch actually tries it.
-    if (round === 2 && early && !moves.some(m => sweepKey(m.v) === early?.key)) dropEarly();
+    // If one upward move already reaches the bed limit, the search can't
+    // continue past it. Try that sweep while the first batch runs. Count
+    // distinct solves, since glue and brim share their worker's bed solve.
+    if (round === 1 && earlySweep.byMechanics && ctx.evaluate.prepare) {
+      const hot = moves.find(({ p, v }) => p.key === 'bedTemp' && v.bedTemp === p.max && p.max > bed0);
+      if (hot && new Set([bestV, ...moves.map(m => m.v)].map(sweepKey)).size < ctx.parallel)
+        early = startSweep(hot.v);
+    }
+    // Keep a prediction only if it won or the next batch actually tries it.
+    if (round === 2 && early && early.key !== sweepKey(bestV) && !moves.some(m => sweepKey(m.v) === early?.key)) dropEarly();
     if (round > 1 && !early) early = startSweep(bestV);
     // Once the coarse search stalls, queue missing ranking solves behind
     // refinement. The final ranking still scores the actual winning settings.
@@ -330,7 +338,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
       // helped, try the sweep one more step in that direction alongside the
       // largest combination. This never adds a move to the search.
       const combo = combos.at(-1), bed = params.find(p => p.key === 'bedTemp');
-      if (round === 1 && earlySweep.byMechanics && combos.length < ctx.parallel &&
+      if (round === 1 && !early && earlySweep.byMechanics && combos.length < ctx.parallel &&
           combo?.bedTemp != null && combo.bedTemp !== bed0 && bed && evals + combos.length < maxEvals) {
         const next = clampQ(bed, combo.bedTemp + Math.sign(combo.bedTemp - bed0) * steps.get(bed.key)!);
         if (next !== combo.bedTemp) early = startSweep({ ...combo, bedTemp: next });

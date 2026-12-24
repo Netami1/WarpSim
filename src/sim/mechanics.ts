@@ -154,8 +154,17 @@ export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Flo
       }
       for (let b = 0; b < 8; b++) {
         const s = (CORNER[b][0] - CORNER[a][0] + 1) + 3 * (CORNER[b][1] - CORNER[a][1] + 1) + 9 * (CORNER[b][2] - CORNER[a][2] + 1);
-        const o = (27 * NA + s) * 9;
-        for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) blocks[o + 3 * r + c] += Ee * Ke[(3 * a + r) * 24 + 3 * b + c];
+        // Accumulate a 3 x 3 block from the 24-column brick matrix.
+        const o = (27 * NA + s) * 9 | 0, j = 3 * a * 24 + 3 * b;
+        blocks[o + 0] += Ee * Ke[j + 0];
+        blocks[o + 1] += Ee * Ke[j + 1];
+        blocks[o + 2] += Ee * Ke[j + 2];
+        blocks[o + 3] += Ee * Ke[j + 24];
+        blocks[o + 4] += Ee * Ke[j + 25];
+        blocks[o + 5] += Ee * Ke[j + 26];
+        blocks[o + 6] += Ee * Ke[j + 48];
+        blocks[o + 7] += Ee * Ke[j + 49];
+        blocks[o + 8] += Ee * Ke[j + 50];
       }
     }
   }
