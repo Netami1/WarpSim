@@ -137,10 +137,36 @@ export function buildFEModel(vm: VoxelModel, brimAt: (e: number, dir: number) =>
  * and, optionally, an in-plane eigenstrain (εxx, εyy, γxy per element) on top of it.
  */
 export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Float64Array, eig: Float64Array, plane?: Float64Array) {
-  const tA = now();
-  const { K: Ke, f: fe0, fPlane } = brickMatrices(dx, dx, dz, nu);
+  return createAssembler(fe, dx, dz, nu)(E, eig, plane);
+}
+
+/** Reuse stiffness within one print. Each call invalidates the preceding operator.
+ * Bed bonds and free supports can modify bottom rows, so always rebuild those. */
+export function createAssembler(fe: FEModel, dx: number, dz: number, nu: number) {
+  const brick = brickMatrices(dx, dx, dz, nu);
+  const blocks = new Float64Array(27 * 9 * fe.nNodes);
+  const dirty = new Uint8Array(fe.nNodes);
+  const previous = new Float64Array(fe.elemNodes.length / 8).fill(NaN);
+  return (E: Float64Array, eig: Float64Array, plane?: Float64Array) => {
+    const tA = now();
+    dirty.fill(0);
+    for (const i of fe.bottom) dirty[i] = 1;
+    for (let e = 0; e < E.length; e++) if (E[e] !== previous[e]) {
+      previous[e] = E[e];
+      for (let a = 0; a < 8; a++) dirty[fe.elemNodes[8 * e + a]] = 1;
+    }
+    for (let i = 0; i < fe.nNodes; i++) if (dirty[i]) blocks.fill(0, 27 * 9 * i, 27 * 9 * (i + 1));
+    const result = assembleRows(fe, brick, blocks, dirty, E, eig, plane);
+    count('assemble.n'); lap('assemble.ms', tA);
+    return result;
+  };
+}
+
+// Eigenstrains can change independently of stiffness. Recompute the entire load.
+function assembleRows(fe: FEModel, brick: ReturnType<typeof brickMatrices>, blocks: Float64Array, dirty: Uint8Array,
+  E: Float64Array, eig: Float64Array, plane?: Float64Array) {
+  const { K: Ke, f: fe0, fPlane } = brick;
   const nN = fe.nNodes;
-  const blocks = new Float64Array(27 * 9 * nN);
   const load = new Float64Array(3 * nN);
   const nE = E.length;
   for (let e = 0; e < nE; e++) {
@@ -152,6 +178,7 @@ export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Flo
         if (plane) f += plane[3 * e] * fPlane[0][3 * a + c] + plane[3 * e + 1] * fPlane[1][3 * a + c] + plane[3 * e + 2] * fPlane[2][3 * a + c];
         load[3 * NA + c] += Ee * f;
       }
+      if (!dirty[NA]) continue;
       for (let b = 0; b < 8; b++) {
         const s = (CORNER[b][0] - CORNER[a][0] + 1) + 3 * (CORNER[b][1] - CORNER[a][1] + 1) + 9 * (CORNER[b][2] - CORNER[a][2] + 1);
         // Accumulate a 3 x 3 block from the 24-column brick matrix.
@@ -169,7 +196,6 @@ export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Flo
     }
   }
   const A: BlockOp = { n: 3 * nN, nN, nbr: fe.slotNbr, blk: blocks };
-  count('assemble.n'); lap('assemble.ms', tA);
   return { A, load };
 }
 
