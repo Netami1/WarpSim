@@ -1,4 +1,5 @@
-import { formatMetric } from './ui/metrics';
+import { esc } from './ui/html';
+import { formatMetric, partMetricsHtml, statusOf } from './ui/metrics';
 import { MATERIAL_FAMILIES, materialForType, materialNote } from './data/materials';
 import { issueUrl, RELEASE_URL, VERSION_LABEL, VERSION_REPORT } from './version';
 import { buildSettings, chamberFanFor, DEFAULT_CALIBRATION, filamentForProcess, filamentsFor, findFilament, findPrinter, findProcess, LIB, parseBambuConfig, PLATES, plateTemp, PRESETS, processesFor, setLibrary } from './io/bambu';
@@ -2040,7 +2041,6 @@ function wireLocalPresets() {
   };
 }
 
-const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const sysGroup = () => (st.local?.lib.systemFromInstall ? 'System presets' : 'Built-in system presets');
 function printerOptions() {
   const hasUser = LIB.printers.some((p) => p.source === 'user');
@@ -2504,17 +2504,6 @@ function modelSize() {
 
 // ------------------------------------------------------------------ results
 
-function statusOf(k: LiftKind) {
-  switch (k) {
-    case 'holds': return { color: 'var(--good)', label: 'Holds', icon: '✓' };
-    case 'eases': return { color: 'var(--good)', label: 'Holds · corners barely lift', icon: '✓' };
-    case 'marginal': return { color: 'var(--warning)', label: 'Close to lifting', icon: '!' };
-    case 'slight': return { color: 'var(--warning)', label: 'Corners lift slightly', icon: '!' };
-    case 'lifts': return { color: 'var(--critical)', label: 'Will lift', icon: '✕' };
-    case 'off': return { color: 'var(--critical)', label: 'Comes off', icon: '✕' };
-  }
-}
-
 /** Each part on the simulated plate with its own verdict, worst first. Pieces are matched to the plate's parts by where they stand. */
 function partVerdicts(m: Metrics) {
   const ps = m.pieces ?? [];
@@ -2571,11 +2560,11 @@ function renderMetrics() {
   host.innerHTML = `
     <div class="tile"><div class="k">Peel risk while printing${byPart.length > 1 ? ' (worst part)' : ''}</div><div class="v">${formatMetric(m.peelRisk, true)}</div>
       <div class="s"><span class="status-dot" style="background:${sRisk.color}"></span>${sRisk.icon} ${sRisk.label}</div></div>
-    ${m.nozzleForce && post ? `<div class="tile"><div class="k">Knock-over load${byPart.length > 1 ? ' (worst part)' : ''}</div>
+    ${m.nozzleForce && post ? `<div class="tile knock-load"><div class="k">Knock-over load${byPart.length > 1 ? ' (worst part)' : ''}</div>
       <div class="v">${unstable ? '–' : formatMetric(m.toppleRisk, true)}</div>
       <div class="s" style="color:var(--${unstable || high ? 'critical' : caution ? 'warning' : 'good'})">${m.offBed ? 'Base detached' : m.runaway ? 'Base still peeling' : high ? 'High knock-over risk' : caution ? 'Limited margin' : 'Below caution level'}</div>
       <div class="s muted" title="${unstable ? 'No stable footprint for a force estimate.' : `Estimated limit ${+limit.toPrecision(2)} N. At 100% a push in the weakest direction could start more peeling. This is not a failure probability.`}">Assumed ${m.nozzleForce} N at ${post.height.toFixed(1)} mm</div></div>` : ''}
-    ${byPart.length > 1 ? `<div class="tile"><div class="k">By part</div>${byPart.map((p) => { const s = statusOf(p.kind); return `<div class="s"><span class="status-dot" style="background:${s.color}"></span>${esc(p.name)} · Peel ${formatMetric(p.peelRisk, true)} (${s.label})${m.nozzleForce ? ` · Knock-over ${formatMetric(p.toppleRisk, true)}` : ''}</div>`; }).join('')}</div>` : ''}
+    ${partMetricsHtml(byPart, !!m.nozzleForce)}
     ${m.offBed
       ? `<div class="tile"><div class="k">Corner lift on bed</div><div class="v">Comes off</div>
       <div class="s muted">${(m.detachedFraction * 100).toFixed(0)}% of first layer let go</div></div>
