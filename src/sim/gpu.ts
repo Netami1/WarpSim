@@ -52,7 +52,7 @@ export function update(src: Float32Array | Float64Array, dst: Float32Array, fres
 }
 
 const rows = `
-@group(0) @binding(0) var<storage,read> ptr:array<u32>;
+@group(0) @binding(0) var<storage,read> rowPtr:array<u32>;
 @group(0) @binding(1) var<storage,read> col:array<u32>;
 @group(0) @binding(2) var<storage,read> a:array<f32>;
 @group(0) @binding(3) var<storage,read> b:array<f32>;
@@ -63,41 +63,56 @@ const rows = `
 fn defect(i:u32)->vec3f{
   let k=3*i;
   var r=vec3f(b[k],b[k+1],b[k+2]);
-  for(var p=ptr[i];p<ptr[i+1];p++){
+  for(var p=rowPtr[i];p<rowPtr[i+1];p++){
     let j=3*col[p];let o=9*p;
     r-=vec3f(a[o],a[o+3],a[o+6])*x[j]+vec3f(a[o+1],a[o+4],a[o+7])*x[j+1]+vec3f(a[o+2],a[o+5],a[o+8])*x[j+2];
   }
   return r;
 }
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
 `;
-const relax =
+const smoother =
   rows +
   `
-  if(id.x>=arrayLength(&order)){return;}
-  let i=order[id.x];let r=defect(i);let o=9*i;
+fn relaxNode(i:u32){
+  let r=defect(i);let o=9*i;
   for(var j=0u;j<3;j++){
     let k=o+3*j;
     x[3*i+j]+=dot(vec3f(d[k],d[k+1],d[k+2]),r);
   }
 }`;
+const relax = smoother + `
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
+  if(id.x<arrayLength(&order)){relaxNode(order[id.x]);}
+}`;
+// One workgroup owns the whole level. Even idle lanes must reach every
+// storage barrier, including the transition between the two sweeps.
+const pair = (width: number) => smoother + `
+@compute @workgroup_size(${width}) fn main(@builtin(local_invocation_index) lane:u32){
+  for(var step=0u;step<16u;step++){
+    let c=step%8u;
+    let p=order[c]+lane;
+    if(p<order[c+1]){relaxNode(order[p]);}
+    storageBarrier();
+  }
+}`;
 const residual =
   rows +
   `
-  let i=id.x;if(i+1>=arrayLength(&ptr)){return;}
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
+  let i=id.x;if(i+1>=arrayLength(&rowPtr)){return;}
   let r=defect(i);
   for(var j=0u;j<3;j++){residual[3*i+j]=r[j];}
 }`;
 const transfer = (add: boolean) => `
-@group(0) @binding(0) var<storage,read> ptr:array<u32>;
+@group(0) @binding(0) var<storage,read> rowPtr:array<u32>;
 @group(0) @binding(1) var<storage,read> col:array<u32>;
 @group(0) @binding(2) var<storage,read> w:array<f32>;
 @group(0) @binding(3) var<storage,read> src:array<f32>;
 @group(0) @binding(4) var<storage,read_write> dst:array<f32>;
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
-  let i=id.x;if(i+1>=arrayLength(&ptr)){return;}
+  let i=id.x;if(i+1>=arrayLength(&rowPtr)){return;}
   var s=vec3f(0);
-  for(var p=ptr[i];p<ptr[i+1];p++){
+  for(var p=rowPtr[i];p<rowPtr[i+1];p++){
     let j=3*col[p];s+=w[p]*vec3f(src[j],src[j+1],src[j+2]);
   }
   for(var j=0u;j<3;j++){dst[3*i+j]${add ? '+=' : '='}s[j];}
@@ -113,7 +128,7 @@ const coarse = `
   x[id.x]=s;
 }`;
 
-type Dispatch = (pass: GPUComputePassEncoder) => void;
+type Dispatch = { pipeline: GPUComputePipeline; group: GPUBindGroup; groups: number };
 
 // Each simulation worker owns one device. Nothing here requires cross-origin isolation.
 export async function withTimeout<T>(op: Promise<T>): Promise<T> {
@@ -167,15 +182,11 @@ export async function openGPU(): Promise<{ accelerate: Accelerator; close: () =>
     if (typeof data !== 'number') device.queue.writeBuffer(b, 0, data.slice());
     return b;
   }
-  function kernel(src: string, n: number, args: (GPUBuffer | null)[]): Dispatch {
+  function kernel(src: string, n: number, args: (GPUBuffer | null)[], width = 64): Dispatch {
     const p = pipeline(src);
     const entries = args.flatMap((buffer, binding) => (buffer ? [{ binding, resource: { buffer } }] : []));
     const group = device.createBindGroup({ layout: p.getBindGroupLayout(0), entries });
-    return (pass) => {
-      pass.setPipeline(p);
-      pass.setBindGroup(0, group);
-      pass.dispatchWorkgroups(Math.ceil(n / 64));
-    };
+    return { pipeline: p, group, groups: Math.ceil(n / width) };
   }
   // Transpose interpolation so restriction gathers without floating-point atomics.
   function transpose(L: Shape, n: number) {
@@ -234,23 +245,44 @@ export async function openGPU(): Promise<{ accelerate: Accelerator; close: () =>
         d = coefficients(L.dinv),
         r = buf(n * 12);
 
-      // A brick connects only different parity triples. Separate dispatches
-      // synchronize each colour before the next in-place Gauss-Seidel update.
+      // A brick connects only different parity triples. Each colour can
+      // update in parallel but must finish before the next colour starts.
       const colors: number[][] = Array.from({ length: 8 }, () => []);
       for (let i = 0; i < n; i++) {
         const [a, b, c] = L.ijk.subarray(3 * i, 3 * i + 3);
         colors[(a & 1) + 2 * (b & 1) + 4 * (c & 1)].push(i);
       }
-      const gs = colors
-        .filter((a) => a.length)
-        .map((a) => kernel(relax, a.length, [...A, d, buf(Uint32Array.from(a))]));
-      seq.push(...gs, ...gs, kernel(residual, n, [...A, null, null, r]));
+      const largest = Math.max(...colors.map(a => a.length));
+      const width = [64, 128, 256].find(w => w >= largest &&
+        w <= device.limits.maxComputeWorkgroupSizeX && w <= device.limits.maxComputeInvocationsPerWorkgroup);
+      let forward: Dispatch[], backward: Dispatch[];
+      if (width) {
+        // Nine absolute offsets followed by the node indices in sweep order.
+        const packed = (groups: number[][]) => {
+          const order = new Uint32Array(9 + n);
+          order[0] = 9;
+          groups.forEach((nodes, c) => {
+            order.set(nodes, order[c]);
+            order[c + 1] = order[c] + nodes.length;
+          });
+          return kernel(pair(width), largest, [...A, d, buf(order)], width);
+        };
+        forward = [packed(colors)];
+        backward = [packed(colors.reverse())];
+      } else {
+        // Barriers cannot synchronize multiple workgroups. Keep dispatch
+        // boundaries between colours on larger grids.
+        const gs = colors.filter(a => a.length)
+          .map(a => kernel(relax, a.length, [...A, d, buf(Uint32Array.from(a))]));
+        forward = [...gs, ...gs];
+        backward = forward.slice().reverse();
+      }
+      seq.push(...forward, kernel(residual, n, [...A, null, null, r]));
       const nc = init[k + 1].nN;
       seq.push(kernel(transfer(false), nc, [...transpose(L, nc), r, bs[k + 1]]));
       level(k + 1);
       seq.push(kernel(transfer(true), n, [buf(L.pPtr!), buf(L.pIdx!), buf(Float32Array.from(L.pW!)), xs[k + 1], x]));
-      gs.reverse();
-      seq.push(...gs, ...gs);
+      seq.push(...backward);
     }
     level(0);
     const read = buf(vec.byteLength, U.COPY_DST | U.MAP_READ);
@@ -269,9 +301,16 @@ export async function openGPU(): Promise<{ accelerate: Accelerator; close: () =>
       vec.set(r);
       device.queue.writeBuffer(bs[0], 0, vec);
       const enc = device.createCommandEncoder();
-      for (const x of xs) enc.clearBuffer(x);
+      // The dense solve overwrites every coarsest component.
+      for (let i = 0; i < xs.length - 1; i++) enc.clearBuffer(xs[i]);
       const pass = enc.beginComputePass();
-      for (const run of seq) run(pass);
+      let active: GPUComputePipeline | undefined;
+      for (const { pipeline, group, groups } of seq) {
+        if (active !== pipeline) pass.setPipeline(pipeline);
+        active = pipeline;
+        pass.setBindGroup(0, group);
+        pass.dispatchWorkgroups(groups);
+      }
       pass.end();
       enc.copyBufferToBuffer(xs[0], 0, read, 0, vec.byteLength);
       device.queue.submit([enc.finish()]);
