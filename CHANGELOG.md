@@ -4,6 +4,18 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.6.2](https://github.com/Netami1/WarpSim/compare/v1.6.1...v1.6.2) (2026-12-25)
+
+
+### Fixes
+
+* **ui:** keep the desktop workspace in view when scrolling ([#36](https://github.com/Netami1/WarpSim/issues/36)) ([94b5815](https://github.com/Netami1/WarpSim/commit/94b581517d23b84944febbb1f78773051f01af02))
+
+
+### Performance
+
+* **sim:** speed up staged mechanics and overlap removal for tall FDM models ([#37](https://github.com/Netami1/WarpSim/issues/37)) ([fbf2d6c](https://github.com/Netami1/WarpSim/commit/fbf2d6c85c78d6fc155685981e2c63b400324d7f))
+
 ## [1.6.1](https://github.com/Netami1/WarpSim/compare/v1.6.0...v1.6.1) (2026-12-24)
 
 
