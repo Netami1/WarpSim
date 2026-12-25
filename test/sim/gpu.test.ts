@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, expect, it, vi } from 'vitest';
-import { inverse, update } from '../../src/sim/gpu';
+import { inverse, openGPU, update } from '../../src/sim/gpu';
+import { assemble } from '../../src/sim/mechanics';
+import { addDiag, buildMultigrid, type Shape } from '../../src/sim/multigrid';
 import { createCompute } from '../../src/sim/compute';
 import { WarpSession } from '../../src/sim/warp';
 import { block } from '../../src/io/samples';
@@ -47,6 +49,116 @@ it('inverts the coarse matrix and uploads only changed float32 ranges', () => {
     assert.equal(upload(), 0);
     src.fill(0);
     assert.equal(upload(), 2);
+  }
+});
+
+it('encodes both sweep directions within device limits and reuses buffers until device loss', async () => {
+  const session = new WarpSession(block(8, 9, 43));
+  const settings = abs();
+  settings.resolution = 'fast';
+  const vm = session.voxels(settings), fe = session.feModel(vm, settings);
+  const E = new Float64Array(vm.voxels.length).fill(1);
+  const { A } = assemble(fe, vm.grid.dx, vm.grid.dz, 0.35, E, new Float64Array(E.length));
+  for (const i of fe.bottom) for (let j = 0; j < 3; j++) addDiag(A, 3 * i + j, 1);
+
+  // Record actual bind groups and dispatches without requiring a GPU in CI.
+  type Entry = { binding: number; resource: { buffer: ArrayBuffer } };
+  const commands: { code: string; groups: number; order?: Uint32Array }[] = [];
+  let code = '', entries: Entry[] = [];
+  const pass = {
+    setPipeline: (p: { code: string }) => { code = p.code; },
+    setBindGroup: (_: number, group: Entry[]) => { entries = group; },
+    dispatchWorkgroups(groups: number) {
+      const buffer = entries.find(e => e.binding === 6)?.resource.buffer;
+      commands.push({ code, groups, order: buffer && new Uint32Array(buffer) });
+    },
+    end() {},
+  };
+  let lose!: () => void;
+  const writeBuffer = vi.fn((dst: ArrayBuffer, offset: number, src: Float32Array, start = 0, size = src.length) =>
+    new Uint8Array(dst, offset).set(new Uint8Array(src.buffer, src.byteOffset + start * 4, size * 4)));
+  const device = {
+    limits: { maxComputeWorkgroupSizeX: 256, maxComputeInvocationsPerWorkgroup: 128,
+      maxComputeWorkgroupsPerDimension: 65535, maxStorageBufferBindingSize: 1 << 27 },
+    lost: new Promise<void>(resolve => { lose = resolve; }),
+    queue: { writeBuffer, submit() {} },
+    createBuffer: vi.fn(({ size }) => Object.assign(new ArrayBuffer(size), {
+      async mapAsync() {}, getMappedRange() { return this; }, unmap() {}, destroy() {},
+    })),
+    createShaderModule: (module: unknown) => module,
+    createComputePipeline: ({ compute }: GPUComputePipelineDescriptor) => ({
+      ...compute.module, getBindGroupLayout() {},
+    }),
+    createBindGroup: ({ entries }: { entries: Entry[] }) => entries,
+    createCommandEncoder: () => ({
+      clearBuffer() {}, beginComputePass: () => pass, copyBufferToBuffer() {}, finish() {},
+    }),
+    destroy() {},
+  };
+  vi.stubGlobal('navigator', { gpu: { requestAdapter: async () => ({ requestDevice: async () => device }) } });
+  vi.stubGlobal('GPUBufferUsage', {});
+  vi.stubGlobal('GPUMapMode', {});
+  try {
+    const gpu = (await openGPU())!;
+    let levels: Shape[] = [];
+    const build = () => buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing, (shapes, L) => {
+      levels = shapes;
+      return gpu.accelerate(shapes, L);
+    });
+    const r = new Float64Array(A.n), z = r.slice();
+    await build().apply(r, z);
+    const sweeps = commands.filter(cmd => cmd.order);
+    let fused = 0, separate = 0;
+    for (const level of levels.slice(0, -1)) {
+      const colors: number[][] = Array.from({ length: 8 }, () => []);
+      for (let i = 0; i < level.nN; i++) {
+        const [x, y, z] = level.ijk.subarray(3 * i, 3 * i + 3);
+        colors[x % 2 + 2 * (y % 2) + 4 * (z % 2)].push(i);
+      }
+      const largest = Math.max(...colors.map(c => c.length));
+      if (largest <= 128) {
+        fused++;
+        for (const cmd of [sweeps.shift()!, sweeps.pop()!]) {
+          assert.equal(cmd.groups, 1);
+          assert.ok(cmd.code.includes('storageBarrier()'));
+          assert.ok(cmd.code.includes(`@workgroup_size(${largest <= 64 ? 64 : 128})`));
+          const o = cmd.order!;
+          colors.forEach((nodes, i) => assert.deepEqual([...o.subarray(o[i], o[i + 1])], nodes));
+          colors.reverse();
+        }
+      } else {
+        separate++;
+        for (const nodes of [...colors, ...colors].filter(c => c.length)) {
+          for (const cmd of [sweeps.shift()!, sweeps.pop()!]) {
+            assert.equal(cmd.groups, Math.ceil(nodes.length / 64));
+            assert.deepEqual([...cmd.order!], nodes);
+          }
+        }
+      }
+    }
+    assert.ok(fused && separate);
+    assert.equal(sweeps.length, 0);
+    assert.equal(commands.length, 76);
+    const allocated = device.createBuffer.mock.calls.length;
+    writeBuffer.mockClear();
+    build();
+    expect(writeBuffer).toHaveBeenCalledOnce(); // coarse inverse only
+    addDiag(A, 3 * fe.bottom[0], 2);
+    build();
+    assert.ok(writeBuffer.mock.calls.length > 2);
+    assert.equal(device.createBuffer.mock.calls.length, allocated);
+    // A fresh hierarchy with a 64-lane limit must split even the 84-node colour.
+    device.limits.maxComputeInvocationsPerWorkgroup = 64;
+    commands.length = 0;
+    const next = buildMultigrid(A, fe.nodeIJK.slice(), fe.dims, fe.spacing, gpu.accelerate);
+    await next.apply(r, z);
+    assert.equal(commands.length, 106);
+    assert.ok(commands.every(cmd => !cmd.code.includes('storageBarrier()')));
+    lose();
+    await expect(next.apply(r, z)).rejects.toThrow('device lost');
+    expect(build).toThrow('WebGPU unavailable');
+  } finally {
+    vi.unstubAllGlobals();
   }
 });
 

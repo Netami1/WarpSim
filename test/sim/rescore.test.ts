@@ -54,6 +54,20 @@ describe('rescoring a quick run for other glue and brim', () => {
     expect(b).toEqual(a);
   });
 
+  it('keeps the last reached removal point when cooling continues past it', () => {
+    const s = structuredClone(base);
+    s.calib.creepSubsteps = 1;
+    s.calib.removeMin = 1;
+    const session = new WarpSession(block(12, 8, 3));
+    const hot = s.temps.bed + 10;
+    const immediate = session.run(s, undefined, false, [hot]);
+    // Zero selects timed cooling and is never reached.
+    const timeout = session.run(s, undefined, false, [hot, 0]);
+    expect(timeout.metrics.coolTime).toBeGreaterThan(immediate.metrics.coolTime);
+    expect(immediate.removal).toHaveLength(1);
+    expect(timeout.removal).toEqual(immediate.removal);
+  });
+
   it('runs each glue/brim-free configuration once and rescores the rest', async () => {
     let runs = 0, rescores = 0;
     const m = (score: number) => ({ score }) as Metrics;

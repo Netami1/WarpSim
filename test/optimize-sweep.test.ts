@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildSettings } from '../src/io/bambu';
-import { defaultOn, defaultParams, optimize, type OptContext } from '../src/sim/optimize';
+import { defaultOn, defaultParams, optimize, reusingEvaluate, type OptContext } from '../src/sim/optimize';
 import type { Metrics, RemovalPoint, SimSettings } from '../src/sim/types';
 
 // Whatever the timing, the advice must be the sweep of the settings the search ends on.
@@ -25,10 +25,10 @@ describe('the optimizer\'s early removal sweep', () => {
       parallel: 4,
       autoBrimWidth: () => 0,
       evaluate: async (list, onEach) => list.map((s) => { onEach?.(); return metrics(s); }),
-      sweep: (s, _temps, _p, signal) => new Promise((resolve, reject) => {
+      sweep: (s, _temps, progress, signal) => new Promise((resolve, reject) => {
         log.started.push(s.temps.bed);
         signal?.addEventListener('abort', () => { log.aborted.push(s.temps.bed); reject(new Error('Cancelled')); });
-        setTimeout(() => resolve([point(s)]), 5);
+        setTimeout(() => { progress?.(1); resolve([point(s)]); }, 5);
       }),
     };
   }
@@ -39,6 +39,33 @@ describe('the optimizer\'s early removal sweep', () => {
     const params = defaultParams(s).filter(p => p.key === 'bedTemp');
     const r = await optimize(ctx({ started: [], aborted: [] }), s, params, 12);
     expect(r.values.bedTemp).toBe(98);
+  });
+
+  it.each([100, 90])('tries the upper limit in a spare worker and checks the winner (optimum %i)', async (optimum) => {
+    bedBest = optimum;
+    const s = base();
+    s.bed.maxTemp = 95;
+    const params = defaultParams(s).filter(p => ['bedTemp', 'glue', 'brimWidth'].includes(p.key));
+    const log = { started: [] as number[], aborted: [] as number[] };
+    const pool = ctx(log);
+    const evaluator = () => reusingEvaluate(async settings => ({ metrics: metrics(settings) }), async settings => metrics(settings));
+    pool.evaluate = evaluator();
+    const reference = await optimize(ctx({ started: [], aborted: [] }), s, params, 90);
+    const progress: number[] = [];
+    const run = optimize(pool, s, params, 90, f => progress.push(f));
+    // Three distinct bed solves plus a sweep, even though five settings are scored.
+    expect(log.started).toEqual([95]);
+    const result = await run;
+    expect(result).toEqual(reference);
+    expect(log.aborted).toEqual(optimum === 100 ? [] : [95]);
+    expect(log.started.at(-1)).toBe(result.values.bedTemp);
+    expect(progress).toEqual([...progress].sort((a, b) => a - b));
+    expect(progress.at(-1)).toBe(1);
+
+    const full = { started: [] as number[], aborted: [] as number[] };
+    const queued = optimize({ ...ctx(full), parallel: 3, evaluate: evaluator() }, s, params, 90);
+    expect(full.started).toEqual([]);
+    await queued;
   });
 
   const search = async (best: number, parallel = 4) => {

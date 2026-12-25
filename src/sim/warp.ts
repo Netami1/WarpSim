@@ -1,5 +1,5 @@
 import type { Accelerator } from './multigrid';
-import { assemble, BRIM_JOINT_MPA, bondPatches, bondTension, bottomFaceStrain, buildFEModel, elemPlaneStrain, peelUse, solveFree, solveOnBed, type FEModel } from './mechanics';
+import { createAssembler, BRIM_JOINT_MPA, bondPatches, bondTension, bottomFaceStrain, buildFEModel, elemPlaneStrain, peelUse, solveFree, solveOnBed, type FEModel } from './mechanics';
 import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
 import { exterior, partBrims, type PartBrim } from './autobrim';
 import type { MeshData, Metrics, PieceMetrics, QuickBed, SimResult, SimSettings } from './types';
@@ -103,6 +103,7 @@ export class WarpSession {
     const Ts = mat.tSolid;
     const { dx, dz } = vm.grid;
     const fe = this.feModel(vm, s);
+    const assemble = createAssembler(fe, dx, dz, mat.poisson);
 
     // --- bed adhesion
     const nb = fe.bottom.length;
@@ -214,7 +215,7 @@ export class WarpSession {
     const snaps = th.snapshots;
     /** Solve on the bed; with `ref`, the bonds hold the bottom in-plane at ref (not at where it was printed) with `shear` of their grip. */
     const solveAt = function* (guess: Float64Array | null, shear = cal.bondShear, ref?: Float64Array) {
-      const st = assemble(fe, dx, dz, mat.poisson, Es, eigS, planeS);
+      const st = assemble(Es, eigS, planeS);
       if (ref) for (let b = 0; b < nb; b++) {
         const node = fe.bottom[b], ks = kBond[b] * shear;
         st.load[3 * node] += ks * ref[3 * node]; st.load[3 * node + 1] += ks * ref[3 * node + 1];
@@ -355,7 +356,7 @@ export class WarpSession {
       meanOff /= wsum || 1; meanXX /= wsum || 1; meanYY /= wsum || 1;
       const birthOff = birthR.slice();
       for (let v = 0; v < n; v++) { eigOff[v] -= meanOff; birthOff[3 * v] -= meanXX; birthOff[3 * v + 1] -= meanYY; }
-      const off = assemble(fe, dx, dz, mat.poisson, Eoff, eigOff, birthOff);
+      const off = assemble(Eoff, eigOff, birthOff);
       const u = yield* solveFree(fe, off.A, off.load, gpu);
       // Curl from edges that let go stays in the part: later layers were laid onto the lifted shape.
       // (Held parts only distort by what creep relaxed; the bonded-only quick mode adds nothing here.)
@@ -373,7 +374,7 @@ export class WarpSession {
     };
 
     progress?.('Warp on the bed', at(SPAN.onBed, 0.5));
-    const on = assemble(fe, dx, dz, mat.poisson, Eon, eigOn, birthEnd);
+    const on = assemble(Eon, eigOn, birthEnd);
     lap('assemble');
     // Allow narrow peel fronts to settle before estimating the remaining grip.
     // solveOnBed exits early as soon as contacts stop changing.
@@ -394,7 +395,10 @@ export class WarpSession {
     // a removal sweep: the shape after removal at each bed temperature it reached
     const removal: SimResult['removal'] = th.removals ? [] : undefined;
     if (removal) for (const r of removedAt) {
-      const f = (yield* freeShape(r.birth, r.relaxed, curl)).flat;
+      // The last slice already supplied the main result's birth strain. Only
+      // reuse it if cooling actually ended there (a sweep can time out).
+      const f = r === removedAt.at(-1) && r.t === th.coolTime
+        ? flat : (yield* freeShape(r.birth, r.relaxed, curl)).flat;
       removal.push({ bedC: r.bedC, coolTime: r.t, flatnessAfter: f.pv, rockAfter: f.edgeRise });
     }
     if (removal) lap('removalSweep');
