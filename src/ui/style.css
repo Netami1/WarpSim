@@ -102,7 +102,8 @@ dialog p { color: var(--text-secondary); line-height: 1.55; margin: 10px 0 20px;
   display: grid; grid-template-columns: var(--sidebar-w, 360px) auto minmax(0, 1fr);
   height: calc(100% - var(--topbar-h)); min-height: 0;
 }
-.sidebar { overflow-y: auto; background: var(--surface-1); padding: 0 0 40px; min-width: 0; container-type: inline-size; }
+/* Keep absolutely positioned screen-reader hints inside the sidebar's scroll area. */
+.sidebar { position: relative; overflow-y: auto; background: var(--surface-1); padding: 0 0 40px; min-width: 0; container-type: inline-size; }
 .stage { display: grid; grid-template-rows: minmax(0, 1fr) auto var(--results-h, 300px); min-height: 0; min-width: 0; }
 
 /* draggable panel edges (src/ui/splitters.ts): a 1 px line with a wider grab area */
