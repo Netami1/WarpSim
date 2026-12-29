@@ -1,4 +1,5 @@
 import { count, lap, maxOf, now } from './perf';
+import { prepareSolver, type Product } from './solver';
 
 // Geometric multigrid V-cycle preconditioner for the voxel FE system.
 // Every level is a 3×3-block operator on a structured node grid in which a node couples only to its
@@ -26,6 +27,8 @@ export interface BlockOp {
   nbr: Int32Array;
   /** 27 · 9 per node: the 3×3 block (row-major) coupling the node to the neighbour in each slot */
   blk: Float64Array;
+  /** Possible changes since this assembler last supplied its own hierarchy. */
+  pending?: { nodes: Int32Array; rows: Uint8Array };
 }
 
 /** the slot of a node's own block */
@@ -35,6 +38,7 @@ export const SELF = 13;
 export function addDiag(A: BlockOp, dof: number, v: number) {
   const i = (dof / 3) | 0, c = dof - 3 * i;
   A.blk[(27 * i + SELF) * 9 + 4 * c] += v;
+  if (A.pending) A.pending.rows[i] = 1;
 }
 export function diagOf(A: BlockOp, dof: number) {
   const i = (dof / 3) | 0, c = dof - 3 * i;
@@ -61,6 +65,8 @@ export function blockMul(A: BlockOp, x: Float64Array, y: Float64Array) {
 
 /** One level's shape: its nodes, their neighbours, and how it hands down to the next coarser level. */
 export interface Shape {
+  accumulate?: () => void;
+  product?: Product;
   nN: number;
   nbr: Int32Array;
   /** grid coordinates (3 per node) */
@@ -149,6 +155,8 @@ function hierarchyShape(nbr0: Int32Array, nodeIJK: Int32Array, dims: number[], h
     L.pPtr = pPtr; L.pIdx = pIdx; L.pW = Float64Array.from(wList);
     nbr = cnbr; ijk = cijk; D = CD; H = H.map((v, d) => (coarsen[d] ? 2 * v : v));
   }
+  levels[0].product = prepareSolver(levels);
+  if (!levels[0].product) for (const L of levels) L.val = new Float64Array(9 * L.col.length);
   shapes.set(nodeIJK, levels);
   return levels;
 }
@@ -174,15 +182,16 @@ function packShape(nbr: Int32Array, nN: number) {
     low[i] = e;
     for (let q = e; q < ptr[i + 1]; q++) if (col[q] < i) { low = null; break; } // not in order: no shortcut
   }
-  return { ptr, col, slot, low, span, dirty: new Uint8Array(nN), val: new Float64Array(9 * m), v32: new Float32Array(9 * m) };
+  return { ptr, col, slot, low, span, dirty: new Uint8Array(nN), val: new Float64Array(0), v32: new Float32Array(9 * m) };
 }
 
 // Compare against the last packed operator, including the current bed bonds.
 // Unprinted layers often stay identical through many successive creep solves.
-function changedRows(L: Shape, blk: Float64Array) {
+function changedRows(L: Shape, blk: Float64Array, pending?: Uint8Array) {
   const { ptr, slot, val, dirty } = L;
   dirty.fill(0);
   rows: for (let i = 0; i < L.nN; i++) {
+    if (pending && !pending[i]) continue;
     for (let p = ptr[i]; p < ptr[i + 1]; p++) {
       const o = (27 * i + slot[p]) * 9, d = 9 * p;
       for (let k = 0; k < 9; k++) if (!Object.is(blk[o + k], val[d + k])) {
@@ -246,7 +255,7 @@ export type Accelerator = (levels: Shape[], coarse: Float64Array) => (r: Float64
 export interface Multigrid {
   apply: (r: Float64Array, z: Float64Array) => void | Promise<void>;
   /** y = A x, as blockMul(A, x, y) gives it, from the packed copy of A */
-  mul: (x: Float64Array, y: Float64Array) => void;
+  mul: Product;
 }
 
 /**
@@ -260,7 +269,10 @@ export function buildMultigrid(A: BlockOp, nodeIJK: Int32Array, dims: number[], 
   let t = now();
   const levels = hierarchyShape(A.nbr, nodeIJK, dims, h);
   t = lap('mg.shape.ms', t);
-  if (levels[0].blk) changedRows(levels[0], A.blk);
+  // Only consume the assembler's accumulated changes for its own cache.
+  // A different source buffer always needs a full comparison.
+  const pending = A.pending?.nodes === nodeIJK ? A.pending.rows : undefined;
+  if (levels[0].blk) changedRows(levels[0], A.blk, levels[0].blk === A.blk ? pending : undefined);
   else levels[0].dirty.fill(1);
   levels[0].blk = A.blk;
   for (let l = 0; l < levels.length; l++) {
@@ -270,13 +282,14 @@ export function buildMultigrid(A: BlockOp, nodeIJK: Int32Array, dims: number[], 
     invertDiagonal(L);
   }
   t = lap('mg.galerkin.ms', t);
+  pending?.fill(0);
   const last = levels[levels.length - 1];
   const coarseL = denseCholesky(last);
   lap('mg.cholesky.ms', t);
   for (let l = 0; l < levels.length; l++) { maxOf(`mg.L${l}.nN`, levels[l].nN); maxOf(`mg.L${l}.nnzBlocks`, levels[l].col.length); }
   count('mg.builds'); maxOf('mg.levels', levels.length); maxOf('mg.coarseDof', 3 * last.nN); maxOf('mg.fineDof', 3 * levels[0].nN);
   const fine = levels[0];
-  return { apply: accelerate?.(levels, coarseL) ?? ((r, z) => vcycle(levels, coarseL, 0, r, z)), mul: (x, y) => packedMul(fine, x, y) };
+  return { apply: accelerate?.(levels, coarseL) ?? ((r, z) => vcycle(levels, coarseL, 0, r, z)), mul: fine.product ?? ((x, y) => packedMul(fine, x, y)) };
 }
 
 /** C = Pᵀ A P into the coarse level's blocks */
@@ -292,6 +305,7 @@ function galerkin(F: Shape, C: Shape) {
     for (let p = pPtr[i]; p < pPtr[i + 1]; p++) C.dirty[pIdx[p]] = 1;
   }
   for (let i = 0; i < C.nN; i++) if (C.dirty[i]) cb.fill(0, 27 * 9 * i, 27 * 9 * (i + 1));
+  if (C.accumulate) return C.accumulate();
   for (let i = 0; i < F.nN; i++) {
     for (let p = pPtr[i]; p < pPtr[i + 1]; p++) {
       const I = pIdx[p], wI = pW[p];

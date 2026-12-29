@@ -1,6 +1,6 @@
 import type { Accelerator } from './multigrid';
 import { createAssembler, BRIM_JOINT_MPA, bondPatches, bondTension, bottomFaceStrain, buildFEModel, elemPlaneStrain, peelUse, solveFree, solveOnBed, type FEModel } from './mechanics';
-import { bedSurfaceTemp, runThermal, type ThermalResult } from './thermal';
+import { bedSurfaceTemp, chamberState, runThermal, type ThermalResult } from './thermal';
 import { exterior, partBrims, type PartBrim } from './autobrim';
 import type { MeshData, Metrics, PieceMetrics, QuickBed, SimResult, SimSettings } from './types';
 import { chooseResolution, computeFill, voxelizePlate, type VoxelModel } from './voxelize';
@@ -103,7 +103,7 @@ export class WarpSession {
     const Ts = mat.tSolid;
     const { dx, dz } = vm.grid;
     const fe = this.feModel(vm, s);
-    const assemble = createAssembler(fe, dx, dz, mat.poisson);
+    const assemble = createAssembler(fe, dx, dz, mat.poisson, true);
 
     // --- bed adhesion
     const nb = fe.bottom.length;
@@ -453,10 +453,8 @@ export class WarpSession {
   }
 
   /**
-   * The metrics of a quick run (full = false) of `s`, from the bed solve of a quick run of settings that
-   * differ from `s` only in glue stick or brim (see mechanicsKey): exactly what run(s) would give.
-   * Those only set how much the bonds hold. A quick run solves the part fully bonded, so it moves the
-   * same either way. Recalculate peel and knock-over load with the new capacities.
+   * Recover quick metrics from a bed solve with the same mechanicsKey. A quick run solves the part
+   * fully bonded, so glue and brim only change the capacities used for peel and knock-over load.
    */
   rescore(s: SimSettings, from: QuickBed): Metrics {
     const vm = this.voxels(s);
@@ -472,12 +470,18 @@ export class WarpSession {
 }
 
 /**
- * Settings with the glue stick and brim taken out: two settings with the same key give the same quick
- * run but for how much the bonds hold, so one is scored from the other (WarpSession.rescore).
+ * The thermal model sees the chamber controls only through the exact temperature and fan they
+ * produce at this bed temperature. Glue and brim are accounted for by WarpSession.rescore.
  */
 export function mechanicsKey(s: SimSettings): string {
   const byPart = s.process.byPart?.map(({ brimType, brimWidth, ...rest }) => rest);
-  return JSON.stringify({ ...s, bed: { ...s.bed, glue: false }, process: { ...s.process, byPart, brimType: 'none', brimWidth: 0 } });
+  const { chamberTarget, ...temps } = s.temps;
+  const { doorOpen, chamberFan, chamberAutoTemp, exhaustFan, ...cooling } = s.cooling;
+  return JSON.stringify({
+    ...s, temps, cooling, chamber: chamberState(s),
+    bed: { ...s.bed, glue: false },
+    process: { ...s.process, byPart, brimType: 'none', brimWidth: 0 },
+  });
 }
 
 /** What each bottom node's bond can carry before it lets go (N), and its stiffness. */

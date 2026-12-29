@@ -56,6 +56,8 @@ export const BRIM_JOINT_MPA = 8;
 
 // local corner offsets in the order used by brickMatrices
 const CORNER = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+const cornerIndex = CORNER.map(([x, y, z]) => x + 3 * y + 9 * z);
+const slots = Int32Array.from(cornerIndex.flatMap(i => cornerIndex.map(j => 13 + j - i)));
 
 /** Brim width (mm) on a bottom voxel's exposed edge, 0 = none. */
 export function buildFEModel(vm: VoxelModel, brimAt: (e: number, dir: number) => number): FEModel {
@@ -79,7 +81,7 @@ export function buildFEModel(vm: VoxelModel, brimAt: (e: number, dir: number) =>
     for (let a = 0; a < 8; a++) {
       const A = elemNodes[8 * e + a];
       for (let b = 0; b < 8; b++) {
-        const s = (CORNER[b][0] - CORNER[a][0] + 1) + 3 * (CORNER[b][1] - CORNER[a][1] + 1) + 9 * (CORNER[b][2] - CORNER[a][2] + 1);
+        const s = slots[8 * a + b];
         slotNbr[27 * A + s] = elemNodes[8 * e + b];
       }
     }
@@ -141,11 +143,13 @@ export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Flo
 }
 
 /** Reuse stiffness within one print. Each call invalidates the preceding operator.
- * Bed bonds and free supports can modify bottom rows, so always rebuild those. */
-export function createAssembler(fe: FEModel, dx: number, dz: number, nu: number) {
+ * Bed bonds and free supports can modify bottom rows through addDiag, so
+ * always rebuild those. Enable tracking only when all edits use addDiag. */
+export function createAssembler(fe: FEModel, dx: number, dz: number, nu: number, trackRows = false) {
   const brick = brickMatrices(dx, dx, dz, nu);
   const blocks = new Float64Array(27 * 9 * fe.nNodes);
   const dirty = new Uint8Array(fe.nNodes);
+  const pending = trackRows ? { nodes: fe.nodeIJK, rows: new Uint8Array(fe.nNodes) } : undefined;
   const previous = new Float64Array(fe.elemNodes.length / 8).fill(NaN);
   return (E: Float64Array, eig: Float64Array, plane?: Float64Array) => {
     const tA = now();
@@ -155,8 +159,12 @@ export function createAssembler(fe: FEModel, dx: number, dz: number, nu: number)
       previous[e] = E[e];
       for (let a = 0; a < 8; a++) dirty[fe.elemNodes[8 * e + a]] = 1;
     }
-    for (let i = 0; i < fe.nNodes; i++) if (dirty[i]) blocks.fill(0, 27 * 9 * i, 27 * 9 * (i + 1));
+    for (let i = 0; i < fe.nNodes; i++) if (dirty[i]) {
+      if (pending) pending.rows[i] = 1;
+      blocks.fill(0, 27 * 9 * i, 27 * 9 * (i + 1));
+    }
     const result = assembleRows(fe, brick, blocks, dirty, E, eig, plane);
+    if (pending) result.A.pending = pending;
     count('assemble.n'); lap('assemble.ms', tA);
     return result;
   };
@@ -180,7 +188,7 @@ function assembleRows(fe: FEModel, brick: ReturnType<typeof brickMatrices>, bloc
       }
       if (!dirty[NA]) continue;
       for (let b = 0; b < 8; b++) {
-        const s = (CORNER[b][0] - CORNER[a][0] + 1) + 3 * (CORNER[b][1] - CORNER[a][1] + 1) + 9 * (CORNER[b][2] - CORNER[a][2] + 1);
+        const s = slots[8 * a + b];
         // Accumulate a 3 x 3 block from the 24-column brick matrix.
         const o = (27 * NA + s) * 9 | 0, j = 3 * a * 24 + 3 * b;
         blocks[o + 0] += Ee * Ke[j + 0];

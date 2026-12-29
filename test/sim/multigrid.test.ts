@@ -53,11 +53,12 @@ it('matches fresh assembly and coarse operators as loads, stiffness and supports
   settings.resolution = 'fast';
   const vm = session.voxels(settings), fe = session.feModel(vm, settings);
   const { dx, dz } = vm.grid;
-  const next = createAssembler(fe, dx, dz, 0.35);
+  const next = createAssembler(fe, dx, dz, 0.35, true);
   const E = new Float64Array(vm.voxels.length).fill(1), eig = new Float64Array(E.length);
   const mid = Math.floor(E.length / 2);
   for (const stiffness of [1, 1, 1 + 1e-10, 0.5, 1]) {
     E[mid] = stiffness;
+    next(E, eig); // a skipped solve must not lose the stiffness change
     eig[mid] += 0.01;
     const { A, load } = next(E, eig);
     const fresh = assemble(fe, dx, dz, 0.35, E, eig);
@@ -70,6 +71,14 @@ it('matches fresh assembly and coarse operators as loads, stiffness and supports
       mg.apply(load, z);
       return z;
     };
+    assert.deepEqual(cycle(A, fe.nodeIJK), cycle(fresh.A, fe.nodeIJK.slice()));
+    // A contact change between rounds edits the matrix without assembling it again.
+    for (const op of [A, fresh.A]) addDiag(op, 3 * fe.bottom[0] + 2, 5);
+    assert.deepEqual(cycle(A, fe.nodeIJK), cycle(fresh.A, fe.nodeIJK.slice()));
+    // Another matrix used this part's cache in between.
+    const other = assemble(fe, dx, dz, 0.35, E.map(v => 2 * v), eig).A;
+    addDiag(other, 3 * fe.bottom[0], 1);
+    cycle(other, fe.nodeIJK);
     assert.deepEqual(cycle(A, fe.nodeIJK), cycle(fresh.A, fe.nodeIJK.slice()));
   }
 });
