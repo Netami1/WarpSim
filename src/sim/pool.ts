@@ -1,6 +1,6 @@
 import { partBrims } from './autobrim';
 import { reusingEvaluate, type OptContext } from './optimize';
-import type { MeshData, WorkerRequest, WorkerResponse } from './types';
+import type { MeshData, SimSettings, WorkerRequest, WorkerResponse } from './types';
 
 // The optimizer's and the sensitivity sweep's runs are independent of each other, so they go to a
 // pool of workers, each keeping the part loaded between its runs. The pool is started for one
@@ -30,13 +30,16 @@ export interface PoolTraceEntry {
   counters?: Record<string, number>;
 }
 
-interface PoolJob { req: PoolRequest; resolve: (m: WorkerResponse) => void; reject: (e: Error) => void; onProgress?: (f: number) => void; trace?: PoolTraceEntry }
-interface Slot { w: WorkerLike; job: PoolJob | null; n: number }
+class PoolStopped extends Error {}
+interface PoolJob { req: PoolRequest; resolve: (m: WorkerResponse) => void; reject: (e: Error) => void; onProgress?: (f: number) => void; trace?: PoolTraceEntry; idle?: AbortSignal }
+interface Slot { w: WorkerLike; job: PoolJob | null; n: number; started: number }
 
 export interface Pool {
   readonly size: number;
-  /** `first`: ahead of the runs already waiting (a rescore takes milliseconds); `signal` drops the job, stopping its worker if it has started */
+  /** `first` puts a rescore ahead of waiting jobs. Aborting drops even a running job. */
   call(req: PoolRequest, onProgress?: (f: number) => void, first?: boolean, signal?: AbortSignal): Promise<WorkerResponse>;
+  /** Use spare slots only. Aborting drops queued checks and lets running ones yield to demand. */
+  speculate(req: PoolRequest, signal: AbortSignal): Promise<WorkerResponse>;
   stop(): void;
   /** set to an array to record every job's queue, dispatch and finish times (development only) */
   trace: PoolTraceEntry[] | null;
@@ -45,13 +48,17 @@ export interface Pool {
 export function createPool(size: number, spawn: () => WorkerLike, nextId: () => number): Pool {
   let slots: Slot[] = [];
   const queue: PoolJob[] = [];
+  const idle: PoolJob[] = [];
   let spawned = 0;
-  const pool: Pool = { size, call, stop, trace: null };
+  let dispatched = 0;
+  const pool: Pool = { size, call, stop, trace: null, speculate: (req, signal) => call(req, undefined, false, signal, true) };
 
   function next() {
     for (const slot of slots) {
-      if (slot.job || !queue.length) continue;
-      slot.job = queue.shift()!;
+      if (slot.job) continue;
+      slot.job = queue.shift() ?? idle.shift() ?? null;
+      if (!slot.job) break;
+      slot.started = ++dispatched;
       if (slot.job.trace) { slot.job.trace.dispatched = performance.now(); slot.job.trace.worker = slot.n; }
       slot.w.postMessage({ ...slot.job.req, id: nextId(), ...(slot.job.trace ? { perf: true } : {}) });
     }
@@ -62,7 +69,7 @@ export function createPool(size: number, spawn: () => WorkerLike, nextId: () => 
     if (counters) j.trace.counters = counters;
   }
   function add() {
-    const slot: Slot = { w: spawn(), job: null, n: spawned++ };
+    const slot: Slot = { w: spawn(), job: null, n: spawned++, started: 0 };
     slot.w.onmessage = (ev) => {
       const m = ev.data, j = slot.job;
       if (m.type === 'progress') { j?.onProgress?.(m.fraction); return; }
@@ -76,15 +83,22 @@ export function createPool(size: number, spawn: () => WorkerLike, nextId: () => 
     slot.w.onerror = (e) => { const j = slot.job; slot.job = null; if (j) { finish(j, 'error'); j.reject(new Error(e.message || 'Worker crashed')); } next(); };
     slots.push(slot);
   }
-  function call(req: PoolRequest, onProgress?: (f: number) => void, first = false, signal?: AbortSignal): Promise<WorkerResponse> {
+  function trace(j: PoolJob) {
+    if (pool.trace) { j.trace = { type: j.req.type, queued: performance.now() }; pool.trace.push(j.trace); }
+  }
+  function call(req: PoolRequest, onProgress?: (f: number) => void, first = false, signal?: AbortSignal, speculative = false): Promise<WorkerResponse> {
     while (slots.length < size) add();
     return new Promise((resolve, reject) => {
-      const j: PoolJob = { req, resolve, reject, onProgress };
-      if (pool.trace) { j.trace = { type: req.type, queued: performance.now() }; pool.trace.push(j.trace); }
-      if (first) queue.unshift(j); else queue.push(j);
+      const j: PoolJob = { req, resolve, reject, onProgress, idle: speculative ? signal : undefined };
+      trace(j);
+      const waiting = j.idle ? idle : queue;
+      if (first) waiting.unshift(j); else waiting.push(j);
       signal?.addEventListener('abort', () => {
-        const q = queue.indexOf(j);
-        if (q >= 0) queue.splice(q, 1);
+        const q = waiting.indexOf(j);
+        if (q >= 0) waiting.splice(q, 1);
+        // An obsolete check can finish on a spare worker. It remains
+        // interruptible if a search job needs the slot.
+        if (j.idle && q < 0) return;
         const i = slots.findIndex((slot) => slot.job === j);
         if (q < 0 && i < 0) return; // done already
         if (i >= 0) { slots[i].w.terminate(); slots.splice(i, 1); add(); }
@@ -93,12 +107,28 @@ export function createPool(size: number, spawn: () => WorkerLike, nextId: () => 
         next();
       }, { once: true });
       next();
+      // A new batch can need more workers than the previous one. Never
+      // make a move, rescore or sweep wait behind a speculative solve.
+      if (queue.length) {
+        let i = slots.findIndex(slot => slot.job?.idle?.aborted);
+        // Otherwise interrupt the most recent start, losing the least work.
+        if (i < 0) slots.forEach((slot, n) => {
+          if (slot.job?.idle && (i < 0 || slot.started > slots[i].started)) i = n;
+        });
+        if (i < 0) return;
+        const guess = slots[i].job!;
+        slots[i].w.terminate(); slots.splice(i, 1); add();
+        finish(guess, 'cancelled');
+        if (guess.idle?.aborted) guess.reject(new Error('Cancelled'));
+        else { trace(guess); idle.push(guess); }
+        next();
+      }
     });
   }
   function stop() {
-    for (const slot of slots) { slot.w.terminate(); if (slot.job) { finish(slot.job, 'cancelled'); slot.job.reject(new Error('Cancelled')); } }
+    for (const slot of slots) { slot.w.terminate(); if (slot.job) { finish(slot.job, 'cancelled'); slot.job.reject(new PoolStopped('Cancelled')); } }
     slots = [];
-    for (const j of queue.splice(0)) { finish(j, 'cancelled'); j.reject(new Error('Cancelled')); }
+    for (const j of [...queue.splice(0), ...idle.splice(0)]) { finish(j, 'cancelled'); j.reject(new PoolStopped('Cancelled')); }
   }
   return pool;
 }
@@ -106,7 +136,23 @@ export function createPool(size: number, spawn: () => WorkerLike, nextId: () => 
 /** The optimizer's view of the part: its runs go to the pool. The removal sweep runs at `creepSubsteps`. */
 export function poolOptContext(pool: Pool, mesh: MeshData, creepSubsteps: number): OptContext {
   const brimWidths = new Map<string, number>();
+  const quick = async (settings: SimSettings, signal?: AbortSignal) => {
+    const req = { type: 'evaluate', mesh, settings } as const;
+    const m = await (signal ? pool.speculate(req, signal) : pool.call(req));
+    if (m.type !== 'evaluate') throw new Error(`unexpected reply ${m.type}`);
+    return m;
+  };
+  // A mechanics key alone cannot identify a score. Only the exact objects
+  // passed back for final ranking can claim these speculative results.
+  const guesses = new WeakMap<SimSettings, ReturnType<typeof quick>>();
   return {
+    prepareChecks(list, signal) {
+      for (const settings of list) {
+        const guess = quick(settings, signal);
+        guesses.set(settings, guess);
+        guess.catch(() => {}); // may never be claimed
+      }
+    },
     parallel: pool.size,
     autoBrimWidth(s) {
       const p = s.process, k = `${p.brimType}|${p.brimWidth}|${p.maxSpeed}|${p.firstLayerHeight}|${p.lineWidth}|${s.filamentType}|${JSON.stringify(p.byPart)}`;
@@ -114,10 +160,15 @@ export function poolOptContext(pool: Pool, mesh: MeshData, creepSubsteps: number
       return brimWidths.get(k)!;
     },
     evaluate: reusingEvaluate(
-      (settings) => pool.call({ type: 'evaluate', mesh, settings }).then((m) => {
-        if (m.type !== 'evaluate') throw new Error(`unexpected reply ${m.type}`);
-        return m;
-      }),
+      async settings => {
+        const guess = guesses.get(settings);
+        if (guess) {
+          try { return await guess; } catch (e) {
+            if (e instanceof PoolStopped) throw e;
+          }
+        }
+        return quick(settings);
+      },
       (settings, from) => pool.call({ type: 'rescore', mesh, settings, from }, undefined, true).then((m) => {
         if (m.type !== 'evaluate') throw new Error(`unexpected reply ${m.type}`);
         return m.metrics;
