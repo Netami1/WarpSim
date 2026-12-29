@@ -4,6 +4,13 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.8.2](https://github.com/Netami1/WarpSim/compare/v1.8.1...v1.8.2) (2026-12-29)
+
+
+### Performance
+
+* **fdm:** try the fan limits early with fewer workers ([#53](https://github.com/Netami1/WarpSim/issues/53)) ([c7d498e](https://github.com/Netami1/WarpSim/commit/c7d498ebb73df7b61ea1b3244bca76c123a50509))
+
 ## [1.8.1](https://github.com/Netami1/WarpSim/compare/v1.8.0...v1.8.1) (2026-12-29)
 
 
