@@ -10,8 +10,8 @@ import { prepareSolver, type Product } from './solver';
 // usually flatter than they are wide), symmetric block Gauss-Seidel smoothing and a dense Cholesky
 // solve on the coarsest level.
 // Which nodes each level has and how they connect depends only on the part, not on the stiffness, so
-// it is worked out once per part and kept. Each solve refills the rows whose stiffness changed.
-// The solve's own loops (the smoother, the residuals, Pᵀ A P and the CG product) run on a packed copy
+// it is kept across solves. Each solve refills the rows whose stiffness changed.
+// The solve's own loops (the smoother, the residuals, Pᵀ A P and the CG product) run on a packed form
 // of each level that holds only the blocks a node actually has (a thin shell has half its 27 slots
 // empty). With every core busy the solves wait on memory more than on arithmetic, so the V-cycle
 // (smoothing and its residuals) reads a 32-bit copy of those blocks, half as much again: it only
@@ -25,8 +25,10 @@ export interface BlockOp {
   nN: number;
   /** 27 per node: the neighbour node in each slot, -1 = none; slot 13 is the node itself */
   nbr: Int32Array;
-  /** 27 · 9 per node: the 3×3 block (row-major) coupling the node to the neighbour in each slot */
+  /** Row-major 3×3 blocks in slot order, omitting empty slots when packed. */
   blk: Float64Array;
+  /** Tracked assemblers own their hierarchy so other matrices cannot overwrite blk. */
+  packed?: Shape[];
   /** Possible changes since this assembler last supplied its own hierarchy. */
   pending?: { nodes: Int32Array; rows: Uint8Array };
 }
@@ -37,12 +39,12 @@ export const SELF = 13;
 /** add v to the diagonal entry of unknown `dof` */
 export function addDiag(A: BlockOp, dof: number, v: number) {
   const i = (dof / 3) | 0, c = dof - 3 * i;
-  A.blk[(27 * i + SELF) * 9 + 4 * c] += v;
+  A.blk[(A.packed?.[0].index?.[27 * i + SELF] ?? 27 * i + SELF) * 9 + 4 * c] += v;
   if (A.pending) A.pending.rows[i] = 1;
 }
 export function diagOf(A: BlockOp, dof: number) {
   const i = (dof / 3) | 0, c = dof - 3 * i;
-  return A.blk[(27 * i + SELF) * 9 + 4 * c];
+  return A.blk[(A.packed?.[0].index?.[27 * i + SELF] ?? 27 * i + SELF) * 9 + 4 * c];
 }
 
 /** y = A x */
@@ -53,7 +55,7 @@ export function blockMul(A: BlockOp, x: Float64Array, y: Float64Array) {
     for (let s = 0; s < 27; s++) {
       const j = nbr[27 * i + s];
       if (j < 0) continue;
-      const o = (27 * i + s) * 9, q = 3 * j;
+      const o = (A.packed?.[0].index?.[27 * i + s] ?? 27 * i + s) * 9, q = 3 * j;
       const x0 = x[q], x1 = x[q + 1], x2 = x[q + 2];
       y0 += blk[o] * x0 + blk[o + 1] * x1 + blk[o + 2] * x2;
       y1 += blk[o + 3] * x0 + blk[o + 4] * x1 + blk[o + 5] * x2;
@@ -66,6 +68,13 @@ export function blockMul(A: BlockOp, x: Float64Array, y: Float64Array) {
 /** One level's shape: its nodes, their neighbours, and how it hands down to the next coarser level. */
 export interface Shape {
   accumulate?: () => void;
+  /** Fine-level assembly scratch space reserved before instantiating the solver. */
+  workspace?: number;
+  arena?: { memory: WebAssembly.Memory; offset: number };
+  /** Maps occupied neighbour slots to packed block numbers. */
+  index?: Int32Array;
+  /** A GPU upload can use dirty rows only on consecutive builds. */
+  version?: number;
   product?: Product;
   nN: number;
   nbr: Int32Array;
@@ -85,10 +94,10 @@ export interface Shape {
   span: number;
   /** Rows to refill on this build, propagated through the interpolation stencils. */
   dirty: Uint8Array;
-  /** numeric buffers, refilled by every build: blocks by slot (27 per node), packed (9 per entry of col), and packed in 32 bits for the V-cycle */
+  /** For direct assembly blk aliases val. Other levels pack from 27 slots per node. */
   blk: Float64Array | null;
   val: Float64Array;
-  v32: Float32Array;
+  v32: Float32Array<ArrayBuffer>;
   dinv: Float64Array;
   x: Float64Array; b: Float64Array; r: Float64Array;
 }
@@ -98,8 +107,8 @@ const COARSEST_DOF = 450;
 
 const shapes = new WeakMap<Int32Array, Shape[]>();
 
-function hierarchyShape(nbr0: Int32Array, nodeIJK: Int32Array, dims: number[], h: number[]): Shape[] {
-  const cached = shapes.get(nodeIJK);
+export function hierarchyShape(nbr0: Int32Array, nodeIJK: Int32Array, dims: number[], h: number[], workspace = 0): Shape[] {
+  const cached = !workspace && shapes.get(nodeIJK);
   if (cached) return cached;
   const levels: Shape[] = [];
   let nbr = nbr0, ijk = nodeIJK, D = dims.slice(), H = h.slice();
@@ -155,9 +164,16 @@ function hierarchyShape(nbr0: Int32Array, nodeIJK: Int32Array, dims: number[], h
     L.pPtr = pPtr; L.pIdx = pIdx; L.pW = Float64Array.from(wList);
     nbr = cnbr; ijk = cijk; D = CD; H = H.map((v, d) => (coarsen[d] ? 2 * v : v));
   }
+  if (workspace) {
+    const fine = levels[0];
+    fine.workspace = workspace;
+    const index = fine.index = new Int32Array(27 * fine.nN);
+    for (let i = 0; i < fine.nN; i++) for (let p = fine.ptr[i]; p < fine.ptr[i + 1]; p++)
+      index[27 * i + fine.slot[p]] = p;
+  }
   levels[0].product = prepareSolver(levels);
   if (!levels[0].product) for (const L of levels) L.val = new Float64Array(9 * L.col.length);
-  shapes.set(nodeIJK, levels);
+  if (!workspace) shapes.set(nodeIJK, levels);
   return levels;
 }
 
@@ -267,18 +283,29 @@ export interface Multigrid {
  */
 export function buildMultigrid(A: BlockOp, nodeIJK: Int32Array, dims: number[], h: number[], accelerate?: Accelerator): Multigrid {
   let t = now();
-  const levels = hierarchyShape(A.nbr, nodeIJK, dims, h);
+  const levels = A.packed ?? hierarchyShape(A.nbr, nodeIJK, dims, h);
   t = lap('mg.shape.ms', t);
-  // Only consume the assembler's accumulated changes for its own cache.
-  // A different source buffer always needs a full comparison.
+  // Pending rows accumulate across skipped solves and contact edits. The
+  // packed values already contain the edits, so comparing them would miss changes.
   const pending = A.pending?.nodes === nodeIJK ? A.pending.rows : undefined;
-  if (levels[0].blk) changedRows(levels[0], A.blk, levels[0].blk === A.blk ? pending : undefined);
+  if (A.packed) {
+    if (pending) levels[0].dirty.set(pending);
+    else levels[0].dirty.fill(1);
+  } else if (levels[0].blk) changedRows(levels[0], A.blk, levels[0].blk === A.blk ? pending : undefined);
   else levels[0].dirty.fill(1);
   levels[0].blk = A.blk;
   for (let l = 0; l < levels.length; l++) {
     const L = levels[l];
     if (l > 0) galerkin(levels[l - 1], L);
-    pack(L);
+    if (!l && A.packed) {
+      for (let i = 0; i < L.nN;) {
+        if (!L.dirty[i]) { i++; continue; }
+        const start = 9 * L.ptr[i++];
+        while (i < L.nN && L.dirty[i]) i++;
+        L.v32.set(L.val.subarray(start, 9 * L.ptr[i]), start);
+      }
+    } else pack(L);
+    L.version = (L.version ?? 0) + 1;
     invertDiagonal(L);
   }
   t = lap('mg.galerkin.ms', t);
@@ -338,7 +365,7 @@ function invertDiagonal(L: Shape) {
   const b = L.blk!, d = L.dinv;
   for (let i = 0; i < L.nN; i++) {
     if (!L.dirty[i]) continue;
-    const o = (27 * i + SELF) * 9;
+    const o = (L.index?.[27 * i + SELF] ?? 27 * i + SELF) * 9;
     const a = b[o], bb = b[o + 1], c = b[o + 2], e = b[o + 3], f = b[o + 4], g = b[o + 5], hh = b[o + 6], k = b[o + 7], m = b[o + 8];
     const c0 = f * m - g * k, c1 = g * hh - e * m, c2 = e * k - f * hh;
     const det = a * c0 + bb * c1 + c * c2;
@@ -440,7 +467,7 @@ function denseCholesky(L: Shape): Float64Array {
     const j = L.nbr[27 * i + s];
     if (j < 0) continue;
     for (let r = 0; r < 3; r++) first[3 * i + r] = Math.min(first[3 * i + r], 3 * j);
-    const o = (27 * i + s) * 9;
+    const o = (L.index?.[27 * i + s] ?? 27 * i + s) * 9;
     for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) M[(3 * i + r) * n + 3 * j + c] = blk[o + 3 * r + c];
   }
   let maxD = 0;

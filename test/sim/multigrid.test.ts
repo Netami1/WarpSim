@@ -1,10 +1,44 @@
 import assert from 'node:assert/strict';
-import { it } from 'vitest';
+import { it, vi } from 'vitest';
 import { block } from '../../src/io/samples';
-import { assemble, createAssembler } from '../../src/sim/mechanics';
+import * as assembly from '../../src/sim/assembly';
+import { assemble, createAssembler, solveFree } from '../../src/sim/mechanics';
 import { addDiag, blockMul, buildMultigrid, type Shape } from '../../src/sim/multigrid';
 import { WarpSession } from '../../src/sim/warp';
 import { abs } from './helpers';
+
+it('matches scalar assembly with shared nodes, changing loads and sparse stiffness edits', () => {
+  const session = new WarpSession(block(6, 5, 8)), settings = abs();
+  settings.resolution = 'fast';
+  const vm = session.voxels(settings), fe = session.feModel(vm, settings);
+  const { dx, dz } = vm.grid;
+  const E = Float64Array.from(vm.voxels, (_, i) => 1 + i / 17);
+  const eig = E.map((_, i) => Math.sin(i));
+  const plane = Float64Array.from({ length: 3 * E.length }, (_, i) => Math.cos(i));
+  const kernel = vi.spyOn(assembly, 'stiffnessKernel');
+  try {
+    const fast = createAssembler(fe, dx, dz, 0.35, true);
+    assert.ok(kernel.mock.results[0].value);
+    vi.stubGlobal('WebAssembly', undefined);
+    const scalar = createAssembler(fe, dx, dz, 0.35, true);
+    assert.equal(kernel.mock.results[1].value, undefined);
+    for (const step of [0, 1, 2]) {
+      if (step === 2) E[Math.floor(E.length / 2)] += 1e-10;
+      const actual = fast(E, eig, step ? plane : undefined);
+      const expected = scalar(E, eig, step ? plane : undefined);
+      assert.deepEqual(actual.load, expected.load);
+      assert.deepEqual(actual.A.blk, expected.A.blk);
+      assert.deepEqual(actual.A.pending!.rows, expected.A.pending!.rows);
+      for (const { A } of [actual, expected]) {
+        A.pending!.rows.fill(0);
+        addDiag(A, 3 * fe.bottom[0], 42);
+      }
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    kernel.mockRestore();
+  }
+});
 
 it('matches whole-level sweeps exactly across cache boundaries on a tall post', () => {
   const session = new WarpSession(block(8, 9, 43));
@@ -48,8 +82,11 @@ it('matches whole-level sweeps exactly across cache boundaries on a tall post', 
   ]);
 });
 
-it('matches fresh assembly and coarse operators as loads, stiffness and supports change', () => {
-  const session = new WarpSession(block(6, 6, 16)), settings = abs();
+it.each([
+  { grid: 'multilevel', part: block(6, 6, 16) },
+  { grid: 'single-level', part: block(1.2, 0.9, 0.6) },
+])('matches fresh assembly and coarse operators as loads, stiffness and supports change ($grid)', ({ grid, part }) => {
+  const session = new WarpSession(part), settings = abs();
   settings.resolution = 'fast';
   const vm = session.voxels(settings), fe = session.feModel(vm, settings);
   const { dx, dz } = vm.grid;
@@ -63,7 +100,16 @@ it('matches fresh assembly and coarse operators as loads, stiffness and supports
     const { A, load } = next(E, eig);
     const fresh = assemble(fe, dx, dz, 0.35, E, eig);
     assert.deepEqual(load, fresh.load);
-    assert.deepEqual(A.blk, fresh.A.blk);
+    assert.equal(A.packed!.length === 1, grid === 'single-level');
+    const fine = A.packed![0];
+    const expanded = new Float64Array(fresh.A.blk.length);
+    for (let i = 0; i < A.nN; i++) for (let p = fine.ptr[i]; p < fine.ptr[i + 1]; p++)
+      expanded.set(A.blk.subarray(9 * p, 9 * p + 9), 9 * (27 * i + fine.slot[p]));
+    assert.deepEqual(expanded, fresh.A.blk);
+    const actual = new Float64Array(A.n), expected = actual.slice();
+    blockMul(A, load, actual);
+    blockMul(fresh.A, load, expected);
+    assert.deepEqual(actual, expected);
     for (const op of [A, fresh.A]) addDiag(op, 3 * fe.bottom[0], stiffness);
     const cycle = (op: typeof A, nodes: Int32Array) => {
       const mg = buildMultigrid(op, nodes, fe.dims, fe.spacing);
@@ -71,14 +117,34 @@ it('matches fresh assembly and coarse operators as loads, stiffness and supports
       mg.apply(load, z);
       return z;
     };
-    assert.deepEqual(cycle(A, fe.nodeIJK), cycle(fresh.A, fe.nodeIJK.slice()));
+    const checkCycle = () => {
+      const x = cycle(A, fe.nodeIJK), y = cycle(fresh.A, fe.nodeIJK.slice());
+      assert.ok(Buffer.from(x.buffer).equals(Buffer.from(y.buffer)), 'preconditioned vectors differ');
+    };
+    checkCycle();
     // A contact change between rounds edits the matrix without assembling it again.
     for (const op of [A, fresh.A]) addDiag(op, 3 * fe.bottom[0] + 2, 5);
-    assert.deepEqual(cycle(A, fe.nodeIJK), cycle(fresh.A, fe.nodeIJK.slice()));
-    // Another matrix used this part's cache in between.
+    checkCycle();
+    // An independent matrix on the same part must leave this one intact.
     const other = assemble(fe, dx, dz, 0.35, E.map(v => 2 * v), eig).A;
     addDiag(other, 3 * fe.bottom[0], 1);
     cycle(other, fe.nodeIJK);
-    assert.deepEqual(cycle(A, fe.nodeIJK), cycle(fresh.A, fe.nodeIJK.slice()));
+    checkCycle();
   }
+});
+
+it('rebuilds removal supports after a failed GPU solve and a CPU retry', () => {
+  const session = new WarpSession(block(6, 6, 16)), settings = abs();
+  settings.resolution = 'fast';
+  const vm = session.voxels(settings), fe = session.feModel(vm, settings);
+  const { dx, dz } = vm.grid;
+  const next = createAssembler(fe, dx, dz, 0.35, true);
+  const E = new Float64Array(vm.voxels.length).fill(1), eig = E.map((_, i) => Math.sin(i));
+  const first = next(E, eig);
+  assert.throws(() => solveFree(fe, first.A, first.load, () => { throw Error('device lost'); }).next(), /device lost/);
+  const retry = next(E, eig), fresh = assemble(fe, dx, dz, 0.35, E, eig);
+  const cpu = solveFree(fe, retry.A, retry.load).next();
+  const expected = solveFree(fe, fresh.A, fresh.load).next();
+  assert.ok(cpu.done && expected.done);
+  assert.ok(Buffer.from(cpu.value.buffer).equals(Buffer.from(expected.value.buffer)));
 });

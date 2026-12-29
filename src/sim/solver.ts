@@ -12,7 +12,7 @@ function allocate(size: number) {
     compiled ??= new WebAssembly.Module(bytes);
     const memory = new WebAssembly.Memory({ initial: Math.ceil(size / 65536) });
     const instance = new WebAssembly.Instance(compiled, { env: { memory } });
-    return { buffer: memory.buffer, kernel: instance.exports as Kernel };
+    return { memory, buffer: memory.buffer, kernel: instance.exports as Kernel };
   } catch {
     return; // unsupported SIMD, browser policy or allocation failure
   }
@@ -40,9 +40,11 @@ export function prepareSolver(levels: Shape[]) {
       nodes: reserve(16 * levels[l - 1].nN),
     } : undefined,
   }));
+  const workspace = reserve(fine.workspace ?? 0);
   const wasm = allocate(size);
   if (!wasm) return;
   const { buffer, kernel } = wasm;
+  if (fine.workspace) fine.arena = { memory: wasm.memory, offset: workspace };
   const ints = (offset: number, length: number) => new Int32Array(buffer, offset, length);
   const floats = (offset: number, length: number) => new Float64Array(buffer, offset, length);
   levels.forEach((L, l) => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, expect, it, vi } from 'vitest';
 import { inverse, openGPU, update } from '../../src/sim/gpu';
-import { assemble } from '../../src/sim/mechanics';
+import { assemble, createAssembler } from '../../src/sim/mechanics';
 import { addDiag, buildMultigrid, type Shape } from '../../src/sim/multigrid';
 import { createCompute } from '../../src/sim/compute';
 import { WarpSession } from '../../src/sim/warp';
@@ -52,13 +52,13 @@ it('inverts the coarse matrix and uploads only changed float32 ranges', () => {
   }
 });
 
-it('encodes both sweep directions within device limits and reuses buffers until device loss', async () => {
+it.each([false, true])('encodes both sweep directions and reuses buffers until device loss (packed %s)', async packed => {
   const session = new WarpSession(block(8, 9, 43));
   const settings = abs();
   settings.resolution = 'fast';
   const vm = session.voxels(settings), fe = session.feModel(vm, settings);
   const E = new Float64Array(vm.voxels.length).fill(1);
-  const { A } = assemble(fe, vm.grid.dx, vm.grid.dz, 0.35, E, new Float64Array(E.length));
+  const { A } = createAssembler(fe, vm.grid.dx, vm.grid.dz, 0.35, packed)(E, new Float64Array(E.length));
   for (const i of fe.bottom) for (let j = 0; j < 3; j++) addDiag(A, 3 * i + j, 1);
 
   // Record actual bind groups and dispatches without requiring a GPU in CI.
@@ -107,6 +107,13 @@ it('encodes both sweep directions within device limits and reuses buffers until 
     });
     const r = new Float64Array(A.n), z = r.slice();
     await build().apply(r, z);
+    const matrices = levels.slice(0, -1).map(level => {
+      const call = writeBuffer.mock.calls.find(([, , src]) => src === level.v32);
+      assert.ok(call);
+      return new Float32Array(call[0]);
+    });
+    const checkUploads = () => matrices.forEach((data, i) => assert.deepEqual(data, levels[i].v32));
+    checkUploads();
     const sweeps = commands.filter(cmd => cmd.order);
     let fused = 0, separate = 0;
     for (const level of levels.slice(0, -1)) {
@@ -146,11 +153,22 @@ it('encodes both sweep directions within device limits and reuses buffers until 
     addDiag(A, 3 * fe.bottom[0], 2);
     build();
     assert.ok(writeBuffer.mock.calls.length > 2);
+    checkUploads();
+    // CPU builds consume changes too. The next GPU prepare must catch up.
+    addDiag(A, 3 * fe.bottom[1], 3);
+    buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
+    build();
+    checkUploads();
+    // Adjacent and distant changed rows must all reach the GPU.
+    for (const i of [...fe.bottom, A.nN - 1]) addDiag(A, 3 * i, 4);
+    build();
+    checkUploads();
     assert.equal(device.createBuffer.mock.calls.length, allocated);
     // A fresh hierarchy with a 64-lane limit must split even the 84-node colour.
     device.limits.maxComputeInvocationsPerWorkgroup = 64;
     commands.length = 0;
-    const next = buildMultigrid(A, fe.nodeIJK.slice(), fe.dims, fe.spacing, gpu.accelerate);
+    const other = assemble(fe, vm.grid.dx, vm.grid.dz, 0.35, E, new Float64Array(E.length));
+    const next = buildMultigrid(other.A, fe.nodeIJK.slice(), fe.dims, fe.spacing, gpu.accelerate);
     await next.apply(r, z);
     assert.equal(commands.length, 106);
     assert.ok(commands.every(cmd => !cmd.code.includes('storageBarrier()')));
