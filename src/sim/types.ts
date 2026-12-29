@@ -363,6 +363,9 @@ export interface SensitivityEntry {
 }
 
 export interface OptimizeResult {
+  /** Independent reductions from the final settings, never included in values. */
+  suggestions: { key: ParamKey; current: number; tested: number; gain: number }[];
+  suggestionRuns: number;
   baseline: Metrics;
   best: Metrics;
   values: Partial<Record<ParamKey, number>>;

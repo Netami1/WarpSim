@@ -262,6 +262,17 @@ Wall loops, bottom and top shell layers and sparse infill also start unticked in
 0.04 per wall, 0.01 per shell layer and 0.008 per percentage point of infill changed in either
 direction. These costs help it ignore small gains and do not change the displayed warp score.
 
+After the search, Optimize tests each unticked setting above its lower limit on the selected
+plate. It tries the limit and, when distinct, the midpoint rounded down. These checks start
+from the final search settings and count towards the displayed simulation total. If a change
+lowers the simulated warp score by more than its cost plus 0.005, Optimize shows the value
+with the largest gain after costs and the score drop before costs. Each change is tested
+separately, so the gains need not add up.
+
+**WarpSim does not measure strength.** If the trade-off makes sense for your part, choose
+**Tick these settings and optimize again**. This adds the suggested ticks and searches from
+your current settings. It does not apply either result. Only **Apply** changes the print settings.
+
 On a mixed plate, the largest value represents the current setting. Leaving it unchanged keeps
 each object's value. A change tries one value for all objects on the selected plate and charges
 for the largest change to any object. **Apply** writes that value only to those objects.
