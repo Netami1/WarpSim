@@ -246,7 +246,8 @@ not predict failure probability.
 The optimizer and sensitivity sweep use the fast resolution, the bonded-only solve ("quick mode") and
 at most 4 creep slices per build step, which rank settings as full runs do (ten setting changes on a
 helmet shell and an open tray ranked the same as at 16 slices, scores within 1.5%). Their runs go to a
-pool of workers, one per CPU core up to 8, a search round at a time. The thermal and solver loops
+pool of workers, a search round at a time. WarpSim uses one worker for every two CPU threads
+the browser reports, with a minimum of 1 and a maximum of 8. The thermal and solver loops
 use WebAssembly when available, with a TypeScript fallback. Settings that differ only in glue stick,
 brim or chamber controls share a bed solve if the chamber temperature and airflow are the same.
 Each setting still gets its own score.
@@ -254,10 +255,19 @@ Each setting still gets its own score.
 Optimize can start the removal sweep in the first round if a worker is free. From the second
 round it tries the best settings so far and keeps the sweep as long as the same bed solve applies.
 
-On a Ryzen 7 5800X with an RTX 3080, median Optimize times in Chrome fell from 154.80 to 73.06 s
-for a tall shell (23,618 voxels), from 228.33 to 178.72 s for a 230 × 180 × 180 mm tray and from
-67.34 to 59.84 s for a 160 × 100 × 30 mm tray. A 30 × 30 × 20 mm block ran on the CPU and went
-from 23.18 to 19.84 s. The results were identical before and after.
+After the first round, Optimize combines the changes that helped. If a worker is free,
+it also tries that combination with the helpful fan settings pushed to their limits.
+Later rounds can step back from those limits.
+On parts where many settings help, processors with fewer than about 12 threads may have
+no spare worker for this step.
+
+We compared the new search with Optimize before the 1.8.0 speedups. On a Ryzen 7 5800X
+with an RTX 3080, median times in Chrome with 8 workers fell from 154.80 to 73.98 s
+for a tall shell (23,618 voxels),
+from 228.33 to 97.62 s for a 230 × 180 × 180 mm tray and from 67.34 to 34.31 s for a
+160 × 100 × 30 mm tray. A 30 × 30 × 20 mm block ran on the CPU and went from 23.18 to 8.62 s.
+For these four parts, the recommended settings and scores matched 1.8.0. On other parts,
+the new search can recommend slightly different settings.
 
 A brim costs the search 0.05 of score
 per mm (it takes cleaning off and can mark the edge), so it suggests one only as wide as it pays for.
