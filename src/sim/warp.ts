@@ -103,7 +103,7 @@ export class WarpSession {
     const Ts = mat.tSolid;
     const { dx, dz } = vm.grid;
     const fe = this.feModel(vm, s);
-    const assemble = createAssembler(fe, dx, dz, mat.poisson);
+    const assemble = createAssembler(fe, dx, dz, mat.poisson, true);
 
     // --- bed adhesion
     const nb = fe.bottom.length;
