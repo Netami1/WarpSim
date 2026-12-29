@@ -4,6 +4,28 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.8.0](https://github.com/Netami1/WarpSim/compare/v1.7.0...v1.8.0) (2026-12-29)
+
+
+### Features
+
+* **fdm:** suggest wall, shell and infill changes that help the part ([#41](https://github.com/Netami1/WarpSim/issues/41)) ([648af52](https://github.com/Netami1/WarpSim/commit/648af527763c30d6cfcccfa0d307e97ece8b47c9))
+
+
+### Performance
+
+* **fdm:** run the strength checks during the Optimize search ([#45](https://github.com/Netami1/WarpSim/issues/45)) ([0b6505c](https://github.com/Netami1/WarpSim/commit/0b6505ca7a1beb4caac6ea1f244bbbb7e95513af))
+* **fdm:** share Optimize runs with the same chamber conditions ([#43](https://github.com/Netami1/WarpSim/issues/43)) ([261bf8c](https://github.com/Netami1/WarpSim/commit/261bf8c7d7e7c90e5c52a4bb12b9080a225e0250))
+* **sim:** assemble straight into the solver matrix with identical results ([#48](https://github.com/Netami1/WarpSim/issues/48)) ([c7acc94](https://github.com/Netami1/WarpSim/commit/c7acc94f0caaec671fb9fb661f7804e73d9728cc))
+* **sim:** faster solver setup and matrix products with identical results ([#46](https://github.com/Netami1/WarpSim/issues/46)) ([4652c35](https://github.com/Netami1/WarpSim/commit/4652c35b294bbbd422fd756cddd46640d7195409))
+* **sim:** faster thermal history with identical results ([#44](https://github.com/Netami1/WarpSim/issues/44)) ([ebd93c9](https://github.com/Netami1/WarpSim/commit/ebd93c9114164a95e2d5027ea331944a73a6d973))
+* **sim:** vectorize the thermal history with identical results ([#47](https://github.com/Netami1/WarpSim/issues/47)) ([87963cf](https://github.com/Netami1/WarpSim/commit/87963cf25703b74a0f7e7ea066d08048de3dbb0b))
+
+
+### Docs
+
+* update Optimize timings ([#49](https://github.com/Netami1/WarpSim/issues/49)) ([5c6b923](https://github.com/Netami1/WarpSim/commit/5c6b9232222e36ac2aea43a107d1310d798b4160))
+
 ## [1.7.0](https://github.com/Netami1/WarpSim/compare/v1.6.2...v1.7.0) (2026-12-29)
 
 
