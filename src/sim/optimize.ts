@@ -140,6 +140,8 @@ export function defaultParams(s: SimSettings): ParamSpec[] {
  * (a pool of workers, each with the part loaded), and the widest auto brim a setting gives.
  */
 export interface OptContext {
+  /** Warm only these exact settings objects. Drop obsolete work on abort. */
+  prepareChecks?(settings: SimSettings[], signal: AbortSignal): void;
   /** runs each settings in the optimizer's quick mode (no full cool-down); onEach after every one finishes */
   evaluate: ((list: SimSettings[], onEach?: () => void) => Promise<Metrics[]>) & {
     /** Start missing bed solves in spare slots, without scoring or counting a search move. */
@@ -155,9 +157,8 @@ export interface OptContext {
 
 /**
  * OptContext.evaluate from two pool calls: a quick run, and a rescore of one quick run's bed solve
- * for other settings. Settings that differ only in glue stick or brim (mechanicsKey) are run once
- * and the rest rescored from it, in milliseconds and to the same answer: those two only set how much
- * the bonds hold, and the search tries them in every round, alone and with the other moves.
+ * for other settings. Run each mechanicsKey once and rescore the rest, including settings with
+ * different chamber controls that give the same temperature and airflow.
  */
 export function reusingEvaluate(
   run: (s: SimSettings) => Promise<{ metrics: Metrics; quickBed?: QuickBed }>,
@@ -206,7 +207,10 @@ function settingsWith(ctx: OptContext, base: SimSettings, values: Partial<Record
 
 /** Scores a batch of setting values at once (in parallel), keeping the material within its comfort zone. */
 async function evaluateAll(ctx: OptContext, base: SimSettings, list: Partial<Record<ParamKey, number>>[], onEach?: () => void): Promise<Metrics[]> {
-  const settings = list.map((v) => settingsWith(ctx, base, v));
+  return evaluateSettings(ctx, list.map((v) => settingsWith(ctx, base, v)), onEach);
+}
+
+async function evaluateSettings(ctx: OptContext, settings: SimSettings[], onEach?: () => void): Promise<Metrics[]> {
   const ms = await ctx.evaluate(settings, onEach);
   return ms.map((m, i) => {
     const s = settings[i];
@@ -314,9 +318,8 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   // The removal sweep (the last step) needs only the final settings, and the search mostly finds them a
   // round or two before it ends: the rounds after that only check smaller steps. So from the second
   // round on, queue a likely sweep behind the batch and drop it if it doesn't match the winner.
-  // A sweep is a quick run, so like one it comes out the same for any glue stick or brim (they only set
-  // how much the bonds hold, and a quick run's part stays bonded: see mechanicsKey). A round that only
-  // changes those keeps the sweep running: the search's last rounds often only narrow the brim.
+  // A sweep is a quick run with samples during cooldown. It uses the same initial chamber state
+  // and keeps the part bonded, so the same mechanicsKey also gives the same removal points.
   type SweepRun = { key: string; s: SimSettings; run: Promise<RemovalPoint[] | undefined>; abort: AbortController; f: number; onF?: () => void };
   const sweepKey = (v: Vals) => (earlySweep.byMechanics ? mechanicsKey(settingsWith(ctx, base, v)) : key(v));
   const startSweep = (v: Vals): SweepRun => {
@@ -327,6 +330,20 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     return sw;
   };
   let early: SweepRun | null = null;
+  // Unticked strengths stay constant throughout the search. Apply the
+  // probes to the whole winning plate, including glue and per-part brims.
+  const probes = defaultParams(base).flatMap(({ key, min }) => {
+    if (!isStrength(key) || key in baseValues) return [];
+    const from = partValues(base, key);
+    const current = Math.max(...from);
+    if (current <= min) return [];
+    const mid = Math.floor((current + min) / 2);
+    return (mid > min ? [mid, min] : [min]).map(tested =>
+      ({ key, current, tested, cost: changeCost(key, from, tested) }));
+  });
+  const probeSettings = (winner: SimSettings) => probes.map(p => settingsWith(ctx, winner, { [p.key]: p.tested }));
+  let prediction: { settings: SimSettings[]; abort: AbortController } | undefined;
+  let wonCombination = false;
   let refining = false;
   const dropEarly = () => { early?.abort.abort(); early = null; };
   for (; evals < maxEvals; round++) {
@@ -349,7 +366,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     const batch = run([...(baseline ? [] : [{}]), ...moves.map((m) => m.v)]);
     // If one upward move already reaches the bed limit, the search can't
     // continue past it. Try that sweep while the first batch runs. Count
-    // distinct solves, since glue and brim share their worker's bed solve.
+    // distinct solves, since several moves can share a worker's bed solve.
     if (round === 1 && earlySweep.byMechanics && ctx.evaluate.prepare) {
       const hot = moves.find(({ p, v }) => p.key === 'bedTemp' && v.bedTemp === p.max && p.max > bed0);
       if (hot && new Set([bestV, ...moves.map(m => m.v)].map(sweepKey)).size < ctx.parallel)
@@ -363,6 +380,12 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     if (refining && ctx.evaluate.prepare) {
       ctx.evaluate.prepare(params.filter(p => bestV[p.key] !== baseValues[p.key])
         .map(p => settingsWith(ctx, base, { ...bestV, [p.key]: baseValues[p.key] })), ctx.parallel - 1);
+    }
+    // A winning combination is a poor predictor while several controls
+    // are still moving. After a miss, wait for refinement to try again.
+    if (ctx.prepareChecks && ctx.parallel > 1 && probes.length && !prediction && (refining || (round === 3 && !wonCombination))) {
+      prediction = { settings: probeSettings(settingsWith(ctx, base, bestV)), abort: new AbortController() };
+      ctx.prepareChecks(prediction.settings, prediction.abort.signal);
     }
     const ms = await batch;
     if (!baseline) {
@@ -408,6 +431,9 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
       cm.forEach((m, i) => { if (cost(m, combos[i]) < cost(roundBest!.m, roundBest!.v) - 1e-4) roundBest = { v: combos[i], m }; });
     }
     if (roundBest) {
+      wonCombination = params.filter(p => bestV[p.key] !== roundBest.v[p.key]).length > 1;
+      prediction?.abort.abort();
+      prediction = undefined;
       best = roundBest.m; bestV = roundBest.v;
       history.push({ score: best.score, values: { ...bestV } });
       if (round > 1 && early && early.key !== sweepKey(bestV)) dropEarly();
@@ -428,17 +454,6 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   // Rank the changes: from the suggestion, put each changed setting back on its own and see how much worse it gets.
   const changed = params.filter((p) => bestV[p.key] !== baseValues[p.key]);
   const impact: Vals = {};
-  // Probe the floor and a smaller change. A full reduction can cost more
-  // than it saves even when a partial reduction is worthwhile.
-  const probes = defaultParams(base).flatMap(({ key, min }) => {
-    if (!isStrength(key) || key in baseValues) return [];
-    const from = partValues(base, key);
-    const current = Math.max(...from);
-    if (current <= min) return [];
-    const mid = Math.floor((current + min) / 2);
-    return (mid > min ? [mid, min] : [min]).map(tested =>
-      ({ key, current, tested, cost: changeCost(key, from, tested) }));
-  });
   const checks = changed.length + probes.length;
   let k = 0;
   const status = probes.length ? 'Ranking changes and testing unticked settings' : 'Ranking the suggested changes';
@@ -457,7 +472,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   const done = () => { k++; ranking(); };
   const [back, testedMetrics] = await Promise.all([
     changed.length ? evaluateAll(ctx, base, changed.map(p => ({ ...bestV, [p.key]: baseValues[p.key]! })), done) : [],
-    probes.length ? evaluateAll(ctx, sBest, probes.map(p => ({ [p.key]: p.tested })), done) : [],
+    probes.length ? evaluateSettings(ctx, prediction?.settings ?? probeSettings(sBest), done) : [],
   ]);
   changed.forEach((p, i) => { impact[p.key] = back[i].score - best.score; });
   // Prefer the largest net benefit, but display the actual score drop.
