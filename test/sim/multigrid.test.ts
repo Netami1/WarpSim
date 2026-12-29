@@ -72,5 +72,13 @@ it('matches fresh assembly and coarse operators as loads, stiffness and supports
       return z;
     };
     assert.deepEqual(cycle(A, fe.nodeIJK), cycle(fresh.A, fe.nodeIJK.slice()));
+    // A contact change between rounds edits the matrix without assembling it again.
+    for (const op of [A, fresh.A]) addDiag(op, 3 * fe.bottom[0] + 2, 5);
+    assert.deepEqual(cycle(A, fe.nodeIJK), cycle(fresh.A, fe.nodeIJK.slice()));
+    // Another matrix used this part's cache in between.
+    const other = assemble(fe, dx, dz, 0.35, E.map(v => 2 * v), eig).A;
+    addDiag(other, 3 * fe.bottom[0], 1);
+    cycle(other, fe.nodeIJK);
+    assert.deepEqual(cycle(A, fe.nodeIJK), cycle(fresh.A, fe.nodeIJK.slice()));
   }
 });
