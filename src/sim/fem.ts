@@ -1,3 +1,5 @@
+import type { Product } from './solver';
+
 // Linear-elastic voxel FEM: 8-node bricks with Wilson incompatible modes (statically condensed),
 // which removes shear locking so a plate only one or two elements thick still bends correctly.
 
@@ -124,9 +126,13 @@ export function pcg(...args: Parameters<typeof pcgSteps>) {
 
 // The CPU preconditioner finishes inline. A GPU preconditioner yields only
 // while waiting for a readback, keeping the reference arithmetic shared.
-export function* pcgSteps(n: number, mul: (x: Float64Array, y: Float64Array) => void, b: Float64Array, x: Float64Array, prec: (r: Float64Array, z: Float64Array) => void | Promise<void>, tol = 1e-7, maxIt = 4000) {
-  const r = new Float64Array(n), z = new Float64Array(n), p = new Float64Array(n), Ap = new Float64Array(n);
-  mul(x, Ap);
+export function* pcgSteps(n: number, mul: Product, b: Float64Array, x: Float64Array, prec: (r: Float64Array, z: Float64Array) => void | Promise<void>, tol = 1e-7, maxIt = 4000) {
+  const v = mul.vectors;
+  const { r, z, p, Ap } = v ?? {
+    r: new Float64Array(n), z: new Float64Array(n), p: new Float64Array(n), Ap: new Float64Array(n),
+  };
+  if (v) v.x.set(x);
+  mul(v?.x ?? x, Ap);
   let bn = 0;
   for (let i = 0; i < n; i++) { r[i] = b[i] - Ap[i]; bn += b[i] * b[i]; }
   bn = Math.sqrt(bn) || 1;
@@ -137,20 +143,22 @@ export function* pcgSteps(n: number, mul: (x: Float64Array, y: Float64Array) => 
   let it = 0, rn = 0;
   for (; it < maxIt; it++) {
     mul(p, Ap);
-    let pAp = 0;
-    for (let i = 0; i < n; i++) pAp += p[i] * Ap[i];
+    let pAp = v ? v.dot(p, Ap) : 0;
+    if (!v) for (let i = 0; i < n; i++) pAp += p[i] * Ap[i];
     if (!(pAp > 0)) break;
     const alpha = rz / pAp;
-    rn = 0;
-    for (let i = 0; i < n; i++) { x[i] += alpha * p[i]; r[i] -= alpha * Ap[i]; rn += r[i] * r[i]; }
+    rn = v ? v.update(alpha) : 0;
+    if (!v) for (let i = 0; i < n; i++) { x[i] += alpha * p[i]; r[i] -= alpha * Ap[i]; rn += r[i] * r[i]; }
     if (Math.sqrt(rn) < tol * bn) { it++; break; }
     wait = prec(r, z);
     if (wait) yield wait;
-    let rz2 = 0;
-    for (let i = 0; i < n; i++) rz2 += r[i] * z[i];
+    let rz2 = v ? v.dot(r, z) : 0;
+    if (!v) for (let i = 0; i < n; i++) rz2 += r[i] * z[i];
     const beta = rz2 / rz;
     rz = rz2;
-    for (let i = 0; i < n; i++) p[i] = z[i] + beta * p[i];
+    if (v) v.direction(beta);
+    else for (let i = 0; i < n; i++) p[i] = z[i] + beta * p[i];
   }
+  if (v) x.set(v.x);
   return { iterations: it, residual: Math.sqrt(rn) / bn };
 }
