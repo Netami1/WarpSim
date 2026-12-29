@@ -53,9 +53,17 @@ export function createPool(size: number, spawn: () => WorkerLike, nextId: () => 
   let dispatched = 0;
   const pool: Pool = { size, call, stop, trace: null, speculate: (req, signal) => call(req, undefined, false, signal, true) };
 
-  function next() {
+  let checksScheduled = false;
+  function next(deferChecks = false) {
+    // After a bed solve or rescore, give the optimizer until the next task
+    // to queue dependent scores or the next batch. Only checks wait.
+    if (deferChecks && idle.length && !checksScheduled) {
+      checksScheduled = true;
+      setTimeout(() => { checksScheduled = false; next(); }, 0);
+    }
     for (const slot of slots) {
       if (slot.job) continue;
+      if (!queue.length && (checksScheduled || slots.some(s => s.job?.req.type === 'rescore'))) break;
       slot.job = queue.shift() ?? idle.shift() ?? null;
       if (!slot.job) break;
       slot.started = ++dispatched;
@@ -78,7 +86,7 @@ export function createPool(size: number, spawn: () => WorkerLike, nextId: () => 
         finish(j, m.type === 'error' ? 'error' : 'ok', (m as { counters?: Record<string, number> }).counters);
         if (m.type === 'error') j.reject(new Error(m.message)); else j.resolve(m);
       }
-      next();
+      next(j?.req.type === 'rescore' || (m.type === 'evaluate' && !!m.quickBed));
     };
     slot.w.onerror = (e) => { const j = slot.job; slot.job = null; if (j) { finish(j, 'error'); j.reject(new Error(e.message || 'Worker crashed')); } next(); };
     slots.push(slot);
@@ -106,7 +114,9 @@ export function createPool(size: number, spawn: () => WorkerLike, nextId: () => 
         j.reject(new Error('Cancelled'));
         next();
       }, { once: true });
-      next();
+      // Rescores from already cached beds are queued by earlier microtasks.
+      if (speculative) queueMicrotask(() => next());
+      else next();
       // A new batch can need more workers than the previous one. Never
       // make a move, rescore or sweep wait behind a speculative solve.
       if (queue.length) {
