@@ -1,8 +1,23 @@
 import { bedSurfaceTemp, coolDownBed } from './thermal';
-import type { Metrics, OptimizeResult, ParamKey, ParamSpec, QuickBed, RemovalAdvice, RemovalPoint, SensitivityEntry, SimSettings } from './types';
+import type { Metrics, ObjectProcess, OptimizeResult, ParamKey, ParamSpec, QuickBed, RemovalAdvice, RemovalPoint, SensitivityEntry, SimSettings } from './types';
 import { mechanicsKey } from './warp';
 
 // Settings the optimizer / sensitivity sweep may change.
+
+// Search costs in score units. A large shell gained 0.087 for one fewer wall,
+// 0.124 for six fewer bottom layers, but only 0.005 for three fewer top layers.
+// On a 150 x 150 x 3 mm plate, adding 2% infill gained just 0.013. Keep the
+// first two wins, reject the marginal trades. These never enter reported scores.
+const strengthCost = { wallLoops: 0.04, bottomLayers: 0.01, topLayers: 0.01, infill: 0.008 };
+type StrengthKey = keyof typeof strengthCost;
+const isStrength = (key: ParamKey): key is StrengthKey => key in strengthCost;
+const processValue = (key: StrengthKey, v: number) => key === 'infill' ? v / 100 : v;
+
+function partValues(s: SimSettings, key: StrengthKey) {
+  const p = s.process;
+  const values = p.byPart?.length ? p.byPart.map(obj => obj[key] ?? p[key]) : [p[key]];
+  return key === 'infill' ? values.map(v => Math.round(v * 100)) : values;
+}
 
 export function getParam(s: SimSettings, key: ParamKey): number {
   switch (key) {
@@ -16,7 +31,9 @@ export function getParam(s: SimSettings, key: ParamKey): number {
     case 'chamberAutoTemp': return s.cooling.chamberAutoTemp;
     case 'closeFanFirstLayers': return s.cooling.closeFanFirstLayers;
     case 'brimWidth': return s.process.brimType === 'none' ? 0 : s.process.brimWidth;
-    case 'infill': return Math.round(s.process.infill * 100);
+    // As with brim, the largest value represents the unchanged (possibly mixed) plate.
+    case 'wallLoops': case 'bottomLayers': case 'topLayers': case 'infill':
+      return Math.max(...partValues(s, key));
     case 'glue': return s.bed.glue ? 1 : 0;
   }
 }
@@ -42,13 +59,33 @@ export function setParam(s: SimSettings, key: ParamKey, v: number) {
       s.process.brimType = resizedBrim(s.process.brimType, v);
       if (v > 0) s.process.brimWidth = v;
       break;
-    case 'infill': s.process.infill = v / 100; break;
+    case 'wallLoops': case 'bottomLayers': case 'topLayers': case 'infill':
+      s.process[key] = processValue(key, v);
+      for (const obj of s.process.byPart ?? []) obj[key] = s.process[key];
+      break;
     case 'glue': s.bed.glue = v >= 0.5; break;
   }
 }
 
 export function resizedBrim(type: SimSettings['process']['brimType'], width: number) {
   return width <= 0 ? 'none' : type === 'inner' || type === 'both' ? type : 'outer';
+}
+
+/** Apply only changed values. The caller supplies just the selected plate's objects. */
+export function applySuggestion(s: SimSettings, objects: { process?: ObjectProcess }[], result: Pick<OptimizeResult, 'values' | 'baseValues'>) {
+  const localBrim = objects.some(obj => obj.process);
+  for (const key of Object.keys(result.values) as ParamKey[]) {
+    const v = result.values[key]!;
+    if (v === result.baseValues[key]) continue;
+    if (isStrength(key)) {
+      for (const obj of objects) obj.process = { ...obj.process, [key]: processValue(key, v) };
+    } else if (key === 'brimWidth' && localBrim) {
+      for (const obj of objects) {
+        const brimType = resizedBrim(obj.process?.brimType ?? s.process.brimType, v);
+        obj.process = { ...obj.process, brimType, brimWidth: v || obj.process?.brimWidth || s.process.brimWidth };
+      }
+    } else setParam(s, key, v);
+  }
 }
 
 /** Plates the maker says not to use glue stick on. */
@@ -84,6 +121,15 @@ export function defaultParams(s: SimSettings): ParamSpec[] {
   if (p.chamberHeaterMax > 0) {
     out.push({ key: 'chamberTarget', label: 'Chamber heater (°C)', min: 0, max: Math.min(p.chamberHeaterMax, m.maxChamber), step: 5 });
   }
+  const strength = (key: StrengthKey, label: string, floor: number, ceiling: number) => {
+    const current = getParam(s, key);
+    out.push({ key, label, min: Math.min(floor, current), max: Math.max(ceiling, current),
+      step: 1, integer: true, offByDefault: true });
+  };
+  strength('wallLoops', 'Wall loops', 2, 6);
+  strength('bottomLayers', 'Bottom shell layers', 3, 11);
+  strength('topLayers', 'Top shell layers', 3, 11);
+  strength('infill', 'Sparse infill (%)', 10, 40);
   return out;
 }
 
@@ -226,15 +272,26 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   type Vals = Partial<Record<ParamKey, number>>;
   const baseValues: Vals = {};
   for (const p of params) baseValues[p.key] = currentValue(ctx, base, p.key);
+  const strength = params.flatMap(({ key }) => isStrength(key) ? [{ key, from: partValues(base, key) }] : []);
+  // Larger searches can exhaust the budget. Leave room for ranking and the
+  // removal sweep, without changing the legacy search when these are unticked.
+  if (strength.length) maxEvals = Math.max(1, maxEvals - params.length - 1);
   let evals = 0;
   let round = 1;
   const report = () => onProgress?.(0.75 * Math.min(1, evals / maxEvals), `${evals} / up to ${maxEvals} simulations done · search round ${round}`);
   report();
   const run = (list: Vals[]) => evaluateAll(ctx, base, list, () => { evals++; report(); });
   let bestV: Vals = { ...baseValues };
-  // what the search minimises: the score plus what the brim and a hotter bed cost
+  // On a mixed plate charge the largest change to any object. Returning to
+  // the base value restores the original mix, so that move costs nothing.
   const bed0 = baseValues.bedTemp ?? base.temps.bed;
-  const cost = (m: Metrics, v: Vals) => m.score + BRIM_COST_PER_MM * (v.brimWidth ?? 0) + BED_COST_PER_C * Math.max(0, (v.bedTemp ?? bed0) - bed0);
+  const cost = (m: Metrics, v: Vals) => {
+    let total = m.score + BRIM_COST_PER_MM * (v.brimWidth ?? 0) + BED_COST_PER_C * Math.max(0, (v.bedTemp ?? bed0) - bed0);
+    for (const { key, from } of strength) {
+      if (v[key] !== baseValues[key]) total += strengthCost[key] * Math.max(...from.map(x => Math.abs(x - v[key]!)));
+    }
+    return total;
+  };
   // the current settings are scored in the first round's batch, alongside the first moves
   let baseline: Metrics | null = null;
   let best = { score: Infinity } as Metrics;

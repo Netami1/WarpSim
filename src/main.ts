@@ -16,7 +16,7 @@ import { HOLDS_BELOW, liftKind, pieceKind, type LiftKind } from './sim/lift';
 import { TOPPLE_CAUTION } from './sim/warp';
 import { SAMPLES } from './io/samples';
 import { MAX_DX } from './sim/voxelize';
-import { defaultOn, defaultParams, earlySweep, glueNotForPlate, optimize, removalAdvice, removalTemps, resizedBrim, sensitivity, setParam, type OptContext } from './sim/optimize';
+import { applySuggestion, defaultOn, defaultParams, earlySweep, glueNotForPlate, optimize, removalAdvice, removalTemps, sensitivity, type OptContext } from './sim/optimize';
 import { bedSurfaceTemp } from './sim/thermal';
 import { createPool, poolOptContext, type DistOmit, type WorkerLike } from './sim/pool';
 import type { ChamberFanMode, Metrics, MeshData, OptimizeResult, ParamKey, ParamSpec, PlateType, RemovalAdvice, SensitivityEntry, SimResult, SimSettings, WorkerRequest, WorkerResponse } from './sim/types';
@@ -1097,7 +1097,7 @@ function showResinLayerSoon() {
 }
 
 function activeParams(): ParamSpec[] {
-  return defaultParams(st.settings).filter((p) => st.paramsOn.has(p.key));
+  return defaultParams(activeSettings()).filter((p) => st.paramsOn.has(p.key));
 }
 
 async function runSensitivity() {
@@ -2675,12 +2675,13 @@ function renderTabs() {
   }
 }
 
-const UNITS: Record<string, string> = { bedTemp: ' °C', chamberTarget: ' °C', fanMin: '%', fanMax: '%', auxFan: '%', exhaustFan: '%', chamberAutoTemp: ' °C', closeFanFirstLayers: '', brimWidth: ' mm', infill: '%', doorOpen: 'bool', glue: 'bool' };
+const UNITS: Record<string, string> = { bedTemp: ' °C', chamberTarget: ' °C', fanMin: '%', fanMax: '%', auxFan: '%', exhaustFan: '%', chamberAutoTemp: ' °C', closeFanFirstLayers: '', brimWidth: ' mm', infill: '%', wallLoops: ' loops', bottomLayers: ' layers', topLayers: ' layers', doorOpen: 'bool', glue: 'bool' };
 
+const STRENGTH_TIP = 'Off by default because fewer walls, fewer shell layers or less infill can weaken the part.';
 const PART_FAN_TIP = 'Off unless you tick it: less part fan can leave overhangs, bridges and small features drooping or rough. Tick it for a part without them.';
 function paramPicker(title: string) {
   const d = document.createElement('div');
-  d.innerHTML = `<div class="note" style="margin-bottom:4px">${title}</div><div class="file-row" style="gap:12px;margin-bottom:8px">${defaultParams(st.settings).map((p) => `<label class="muted"><input type="checkbox" data-k="${p.key}" ${st.paramsOn.has(p.key) ? 'checked' : ''}> ${p.offByDefault ? `<span title="${PART_FAN_TIP}">${p.label}</span>` : p.label}</label>`).join('')}</div>`;
+  d.innerHTML = `<div class="note" style="margin-bottom:4px">${title}</div><div class="file-row" style="gap:12px;margin-bottom:8px">${defaultParams(activeSettings()).map((p) => `<label class="muted"><input type="checkbox" data-k="${p.key}" ${st.paramsOn.has(p.key) ? 'checked' : ''}> ${p.offByDefault ? `<span title="${p.key === 'fanMin' || p.key === 'fanMax' ? PART_FAN_TIP : STRENGTH_TIP}">${p.label}</span>` : p.label}</label>`).join('')}</div>`;
   d.querySelectorAll('input').forEach((i) => { (i as HTMLInputElement).onchange = () => { const k = (i as HTMLInputElement).dataset.k as ParamKey; if ((i as HTMLInputElement).checked) st.paramsOn.add(k); else st.paramsOn.delete(k); updateRunButtons(); }; });
   return d;
 }
@@ -2700,17 +2701,8 @@ function optSummary(o: OptimizeResult) {
 }
 
 function applyOpt(o: OptimizeResult) {
-  // only what the suggestion changes: an unchanged auto brim stays auto
-  for (const [k, v] of Object.entries(o.values)) {
-    if (v === o.baseValues[k as ParamKey]) continue;
-    if (k === 'brimWidth' && st.objects.some(obj => obj.process && placement(obj, layout()).plate === st.plateSel)) {
-      // The search tried a uniform brim on this plate. Preserve other plates' defaults.
-      for (const obj of st.objects) if (placement(obj, layout()).plate === st.plateSel) {
-        const brimType = resizedBrim(obj.process?.brimType ?? st.settings.process.brimType, v!);
-        obj.process = { ...obj.process, brimType, brimWidth: v || obj.process?.brimWidth || st.settings.process.brimWidth };
-      }
-    } else setParam(st.settings, k as ParamKey, v!);
-  }
+  const onPlate = st.objects.filter(obj => placement(obj, layout()).plate === st.plateSel);
+  applySuggestion(st.settings, onPlate, o);
   st.optState = 'applied';
   lastRun.applied = searchKey();
   renderOptBanner();
@@ -2750,7 +2742,7 @@ function renderOptBanner() {
 }
 
 function renderOpt(host: HTMLElement, o: OptimizeResult) {
-  const specs = defaultParams(st.settings);
+  const specs = defaultParams(activeSettings());
   const sum = optSummary(o);
   const fmt = (k: ParamKey, v: number | undefined) => (v === undefined ? '–' : UNITS[k] === 'bool' ? (v ? 'on' : 'off') : `${+v.toFixed(2)}${UNITS[k] ?? ''}`);
   // only the settings it changes, biggest effect first (effect = how much the score rises if that change is left out)

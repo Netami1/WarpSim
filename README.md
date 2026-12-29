@@ -256,6 +256,16 @@ per mm (it takes cleaning off and can mark the edge), so it suggests one only as
 The part fan's min and max speeds are listed but start unticked: less part fan can leave overhangs,
 bridges and small features drooping or rough, so the search only trades them for warp if you tick them.
 
+Wall loops, bottom and top shell layers and sparse infill also start unticked in **Optimize** and
+**Sensitivity**. Reducing any of them can weaken a print. The usual lower limits are 2 walls,
+3 layers on each face and 10% infill. A lower starting value stays in range. Optimize charges
+0.04 per wall, 0.01 per shell layer and 0.008 per percentage point of infill changed in either
+direction. These costs help it ignore small gains and do not change the displayed warp score.
+
+On a mixed plate, the largest value represents the current setting. Leaving it unchanged keeps
+each object's value. A change tries one value for all objects on the selected plate and charges
+for the largest change to any object. **Apply** writes that value only to those objects.
+
 ## FDM calibration status: read this
 
 WarpSim has been checked against 21 test pieces from eleven prints on a Bambu Lab H2D, all on the
@@ -321,8 +331,8 @@ layers soft and stress-free, so open frames came out *better* than enclosed prin
   small lift on its own. Look at where a lift is before trusting a tiny one.
 - *Optimize* and *Sensitivity* run fast, bonded-only solves to rank settings. They put peel a little
   lower than a full run, so simulate their suggestion before printing it.
-- *Optimize* does not try infill, or switching the chamber fan off on Bambu printers that run it
-  automatically. Try those by hand.
+- *Optimize* does not switch off an automatic chamber fan on Bambu printers. It estimates warp
+  only. Check that any suggested wall, shell or infill changes meet your strength requirements.
 - Calibration: more printers, plates, plastics and brims (see *FDM calibration status*).
 
 ## Resin mode
