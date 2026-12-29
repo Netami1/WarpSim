@@ -92,3 +92,54 @@ describe('rescoring a quick run for other glue and brim', () => {
     expect([runs, rescores, done]).toEqual([5, 3, 2]);
   });
 });
+
+describe('sharing quick runs by chamber conditions', () => {
+  function enclosed(target = 0, bed = 80) {
+    const s = abs();
+    s.printer.chamberHeaterMax = 60;
+    Object.assign(s.temps, { room: 20, bed, chamberTarget: target });
+    Object.assign(s.cooling, { doorOpen: false, chamberFan: 'off' });
+    s.calib.passiveChamberGain = 0.25;
+    return s;
+  }
+
+  it('shares below the passive temperature and checks it again for each bed temperature', () => {
+    // Passive chamber is 35 °C at 80 °C bed, but only 30 °C at 60 °C bed.
+    expect(mechanicsKey(enclosed(32))).toBe(mechanicsKey(enclosed()));
+    expect(mechanicsKey(enclosed(32, 60))).not.toBe(mechanicsKey(enclosed(0, 60)));
+    expect(mechanicsKey(enclosed(35.000001))).not.toBe(mechanicsKey(enclosed()));
+    expect(mechanicsKey(enclosed(45, 60))).not.toBe(mechanicsKey(enclosed(45)));
+  });
+
+  it('ignores the heater with the door open', () => {
+    const a = enclosed(), b = enclosed(50);
+    a.cooling.doorOpen = b.cooling.doorOpen = true;
+    expect(mechanicsKey(a)).toBe(mechanicsKey(b));
+  });
+
+  it('shares auto targets on the fan floor but keeps different airflow at the same temperature separate', () => {
+    const a = enclosed(50), b = enclosed(50);
+    a.cooling.chamberFan = b.cooling.chamberFan = 'auto';
+    a.cooling.chamberAutoTemp = 45;
+    b.cooling.chamberAutoTemp = 60;
+    expect(mechanicsKey(a)).toBe(mechanicsKey(b));
+    b.cooling.chamberFan = 'fixed';
+    b.cooling.exhaustFan = 30;
+    expect(mechanicsKey(a)).toBe(mechanicsKey(b));
+    b.cooling.exhaustFan = 30.000001;
+    expect(mechanicsKey(a)).not.toBe(mechanicsKey(b));
+  });
+
+  it('retries after a shared chamber run fails', async () => {
+    let runs = 0;
+    const metrics = { score: 1 } as Metrics;
+    const evaluate = reusingEvaluate(async () => {
+      if (++runs === 1) throw new Error('failed solve');
+      return { metrics };
+    }, async () => metrics);
+    await expect(evaluate([enclosed(), enclosed(32)])).rejects.toThrow('failed solve');
+    expect(runs).toBe(1);
+    await expect(evaluate([enclosed(32)])).resolves.toEqual([metrics]);
+    expect(runs).toBe(2);
+  });
+});

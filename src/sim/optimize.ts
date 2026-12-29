@@ -155,9 +155,8 @@ export interface OptContext {
 
 /**
  * OptContext.evaluate from two pool calls: a quick run, and a rescore of one quick run's bed solve
- * for other settings. Settings that differ only in glue stick or brim (mechanicsKey) are run once
- * and the rest rescored from it, in milliseconds and to the same answer: those two only set how much
- * the bonds hold, and the search tries them in every round, alone and with the other moves.
+ * for other settings. Run each mechanicsKey once and rescore the rest, including settings with
+ * different chamber controls that give the same temperature and airflow.
  */
 export function reusingEvaluate(
   run: (s: SimSettings) => Promise<{ metrics: Metrics; quickBed?: QuickBed }>,
@@ -314,9 +313,8 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   // The removal sweep (the last step) needs only the final settings, and the search mostly finds them a
   // round or two before it ends: the rounds after that only check smaller steps. So from the second
   // round on, queue a likely sweep behind the batch and drop it if it doesn't match the winner.
-  // A sweep is a quick run, so like one it comes out the same for any glue stick or brim (they only set
-  // how much the bonds hold, and a quick run's part stays bonded: see mechanicsKey). A round that only
-  // changes those keeps the sweep running: the search's last rounds often only narrow the brim.
+  // A sweep is a quick run with samples during cooldown. It uses the same initial chamber state
+  // and keeps the part bonded, so the same mechanicsKey also gives the same removal points.
   type SweepRun = { key: string; s: SimSettings; run: Promise<RemovalPoint[] | undefined>; abort: AbortController; f: number; onF?: () => void };
   const sweepKey = (v: Vals) => (earlySweep.byMechanics ? mechanicsKey(settingsWith(ctx, base, v)) : key(v));
   const startSweep = (v: Vals): SweepRun => {
@@ -349,7 +347,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
     const batch = run([...(baseline ? [] : [{}]), ...moves.map((m) => m.v)]);
     // If one upward move already reaches the bed limit, the search can't
     // continue past it. Try that sweep while the first batch runs. Count
-    // distinct solves, since glue and brim share their worker's bed solve.
+    // distinct solves, since several moves can share a worker's bed solve.
     if (round === 1 && earlySweep.byMechanics && ctx.evaluate.prepare) {
       const hot = moves.find(({ p, v }) => p.key === 'bedTemp' && v.bedTemp === p.max && p.max > bed0);
       if (hot && new Set([bestV, ...moves.map(m => m.v)].map(sweepKey)).size < ctx.parallel)
