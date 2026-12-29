@@ -28,8 +28,8 @@ export interface BlockOp {
   /** Row-major 3×3 blocks in slot order, omitting empty slots when packed. */
   blk: Float64Array;
   /** Tracked assemblers own their hierarchy so other matrices cannot overwrite blk. */
-  /** Possible changes since this assembler last supplied its own hierarchy. */
   packed?: Shape[];
+  /** Possible changes since this assembler last supplied its own hierarchy. */
   pending?: { nodes: Int32Array; rows: Uint8Array };
 }
 

@@ -82,8 +82,11 @@ it('matches whole-level sweeps exactly across cache boundaries on a tall post', 
   ]);
 });
 
-it('matches fresh assembly and coarse operators as loads, stiffness and supports change', () => {
-  const session = new WarpSession(block(6, 6, 16)), settings = abs();
+it.each([
+  { grid: 'multilevel', part: block(6, 6, 16) },
+  { grid: 'single-level', part: block(1.2, 0.9, 0.6) },
+])('matches fresh assembly and coarse operators as loads, stiffness and supports change ($grid)', ({ grid, part }) => {
+  const session = new WarpSession(part), settings = abs();
   settings.resolution = 'fast';
   const vm = session.voxels(settings), fe = session.feModel(vm, settings);
   const { dx, dz } = vm.grid;
@@ -97,6 +100,7 @@ it('matches fresh assembly and coarse operators as loads, stiffness and supports
     const { A, load } = next(E, eig);
     const fresh = assemble(fe, dx, dz, 0.35, E, eig);
     assert.deepEqual(load, fresh.load);
+    assert.equal(A.packed!.length === 1, grid === 'single-level');
     const fine = A.packed![0];
     const expanded = new Float64Array(fresh.A.blk.length);
     for (let i = 0; i < A.nN; i++) for (let p = fine.ptr[i]; p < fine.ptr[i + 1]; p++)

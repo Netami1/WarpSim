@@ -159,6 +159,10 @@ it.each([false, true])('encodes both sweep directions and reuses buffers until d
     buildMultigrid(A, fe.nodeIJK, fe.dims, fe.spacing);
     build();
     checkUploads();
+    // Adjacent and distant changed rows must all reach the GPU.
+    for (const i of [...fe.bottom, A.nN - 1]) addDiag(A, 3 * i, 4);
+    build();
+    checkUploads();
     assert.equal(device.createBuffer.mock.calls.length, allocated);
     // A fresh hierarchy with a 64-lane limit must split even the 84-node colour.
     device.limits.maxComputeInvocationsPerWorkgroup = 64;
