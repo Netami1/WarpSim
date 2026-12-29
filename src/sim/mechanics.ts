@@ -1,5 +1,6 @@
+import { workspaceSize, stiffnessKernel } from './assembly';
 import { brickMatrices, pcgSteps } from './fem';
-import { addDiag, buildMultigrid, diagOf, type Accelerator, type BlockOp } from './multigrid';
+import { hierarchyShape, addDiag, buildMultigrid, diagOf, type Accelerator, type BlockOp } from './multigrid';
 import { count, lap, now } from './perf';
 import type { VoxelModel } from './voxelize';
 
@@ -147,8 +148,12 @@ export function assemble(fe: FEModel, dx: number, dz: number, nu: number, E: Flo
  * always rebuild those. Enable tracking only when all edits use addDiag. */
 export function createAssembler(fe: FEModel, dx: number, dz: number, nu: number, trackRows = false) {
   const brick = brickMatrices(dx, dx, dz, nu);
-  const blocks = new Float64Array(27 * 9 * fe.nNodes);
-  const dirty = new Uint8Array(fe.nNodes);
+  const packed = trackRows ? hierarchyShape(fe.slotNbr, fe.nodeIJK, fe.dims, fe.spacing,
+    workspaceSize(fe.nNodes, fe.elemNodes, brick.K, slots)) : undefined;
+  const fine = packed?.[0];
+  const kernel = stiffnessKernel(fe.nNodes, fe.elemNodes, brick.K, slots, fine);
+  const blocks = fine?.val ?? kernel?.blocks ?? new Float64Array(27 * 9 * fe.nNodes);
+  const dirty = kernel?.dirty ?? new Uint8Array(fe.nNodes);
   const pending = trackRows ? { nodes: fe.nodeIJK, rows: new Uint8Array(fe.nNodes) } : undefined;
   const previous = new Float64Array(fe.elemNodes.length / 8).fill(NaN);
   return (E: Float64Array, eig: Float64Array, plane?: Float64Array) => {
@@ -161,9 +166,12 @@ export function createAssembler(fe: FEModel, dx: number, dz: number, nu: number,
     }
     for (let i = 0; i < fe.nNodes; i++) if (dirty[i]) {
       if (pending) pending.rows[i] = 1;
-      blocks.fill(0, 27 * 9 * i, 27 * 9 * (i + 1));
+      if (!kernel && fine) blocks.fill(0, 9 * fine.ptr[i], 9 * fine.ptr[i + 1]);
+      else if (!kernel) blocks.fill(0, 27 * 9 * i, 27 * 9 * (i + 1));
     }
-    const result = assembleRows(fe, brick, blocks, dirty, E, eig, plane);
+    kernel?.rebuild(E);
+    const result = assembleRows(fe, brick, blocks, kernel ? undefined : dirty, E, eig, plane, fine?.index);
+    result.A.packed = packed;
     if (pending) result.A.pending = pending;
     count('assemble.n'); lap('assemble.ms', tA);
     return result;
@@ -171,8 +179,8 @@ export function createAssembler(fe: FEModel, dx: number, dz: number, nu: number,
 }
 
 // Eigenstrains can change independently of stiffness. Recompute the entire load.
-function assembleRows(fe: FEModel, brick: ReturnType<typeof brickMatrices>, blocks: Float64Array, dirty: Uint8Array,
-  E: Float64Array, eig: Float64Array, plane?: Float64Array) {
+function assembleRows(fe: FEModel, brick: ReturnType<typeof brickMatrices>, blocks: Float64Array, dirty: Uint8Array | undefined,
+  E: Float64Array, eig: Float64Array, plane?: Float64Array, index?: Int32Array) {
   const { K: Ke, f: fe0, fPlane } = brick;
   const nN = fe.nNodes;
   const load = new Float64Array(3 * nN);
@@ -186,11 +194,11 @@ function assembleRows(fe: FEModel, brick: ReturnType<typeof brickMatrices>, bloc
         if (plane) f += plane[3 * e] * fPlane[0][3 * a + c] + plane[3 * e + 1] * fPlane[1][3 * a + c] + plane[3 * e + 2] * fPlane[2][3 * a + c];
         load[3 * NA + c] += Ee * f;
       }
-      if (!dirty[NA]) continue;
+      if (!dirty?.[NA]) continue;
       for (let b = 0; b < 8; b++) {
         const s = slots[8 * a + b];
         // Accumulate a 3 x 3 block from the 24-column brick matrix.
-        const o = (27 * NA + s) * 9 | 0, j = 3 * a * 24 + 3 * b;
+        const o = (index?.[27 * NA + s] ?? 27 * NA + s) * 9 | 0, j = 3 * a * 24 + 3 * b;
         blocks[o + 0] += Ee * Ke[j + 0];
         blocks[o + 1] += Ee * Ke[j + 1];
         blocks[o + 2] += Ee * Ke[j + 2];

@@ -225,6 +225,7 @@ export async function openGPU(): Promise<{ accelerate: Accelerator; close: () =>
       bs = init.map((l) => buf(12 * l.nN));
     const seq: Dispatch[] = [],
       coarseMatrix = buf(inv.byteLength);
+    const matrices: { buffer: GPUBuffer; level: Shape; version?: number }[] = [];
     const updates: { buffer: GPUBuffer; src: Float32Array | Float64Array; prev: Float32Array<ArrayBuffer> }[] = [];
     function coefficients(src: Float32Array | Float64Array) {
       const prev = new Float32Array(src.length),
@@ -241,7 +242,9 @@ export async function openGPU(): Promise<{ accelerate: Accelerator; close: () =>
         seq.push(kernel(coarse, 3 * n, [coarseMatrix, b, x]));
         return;
       }
-      const A = [buf(L.ptr), buf(L.col), coefficients(L.v32), b, x],
+      const matrix = buf(L.v32.byteLength);
+      matrices.push({ buffer: matrix, level: L });
+      const A = [buf(L.ptr), buf(L.col), matrix, b, x],
         d = coefficients(L.dinv),
         r = buf(n * 12);
 
@@ -291,6 +294,27 @@ export async function openGPU(): Promise<{ accelerate: Accelerator; close: () =>
       inverse(L, n, work);
       inv.set(work);
       device.queue.writeBuffer(coarseMatrix, 0, inv);
+      for (const m of matrices) {
+        const { ptr, dirty, v32, nN, version } = m.level;
+        // A CPU solve or a failed prepare can consume a set of dirty rows.
+        // Resynchronise from the whole matrix if we missed a build.
+        const full = m.version === undefined || version !== m.version + 1;
+        count('gpu.possibleBytes', v32.byteLength);
+        for (let i = 0; i < nN;) {
+          if (!full && !dirty[i]) { i++; continue; }
+          const start = ptr[i++] * 9;
+          let end = i;
+          // Bridge gaps up to about 16 KiB to avoid many small queue writes.
+          while (i < nN && (full || ptr[i] - ptr[end] <= 450)) {
+            if (full || dirty[i]) end = i + 1;
+            i++;
+          }
+          const length = ptr[end] * 9 - start;
+          count('gpu.uploadBytes', 4 * length);
+          device.queue.writeBuffer(m.buffer, 4 * start, v32, start, length);
+        }
+        m.version = version;
+      }
       for (const { buffer, src, prev } of updates) {
         for (const [start, end] of update(src, prev, fresh))
           device.queue.writeBuffer(buffer, start * 4, prev, start, end - start);

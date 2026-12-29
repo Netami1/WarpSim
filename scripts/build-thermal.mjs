@@ -1,12 +1,12 @@
 // From the repo root, with a temporary WABT install outside the checkout:
 //   npm install --prefix <scratch> --ignore-scripts wabt@1.0.37
-//   node scripts/build-thermal.mjs <scratch> [solver]
+//   node scripts/build-thermal.mjs <scratch> [solver|assembly]
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const wabt = await createRequire(resolve(process.argv[2], 'package.json'))('wabt')();
-const name = process.argv[3] === 'solver' ? 'solver' : 'thermalStep';
+const name = ['solver', 'assembly'].includes(process.argv[3]) ? process.argv[3] : 'thermalStep';
 const source = `src/sim/${name}.wat`;
 const module = wabt.parseWat(source, readFileSync(source, 'utf8'));
 module.validate();

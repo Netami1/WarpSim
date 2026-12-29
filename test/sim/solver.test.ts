@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { it, vi } from 'vitest';
 import { block, tray } from '../../src/io/samples';
 import { pcg } from '../../src/sim/fem';
-import { assemble } from '../../src/sim/mechanics';
+import { assemble, createAssembler } from '../../src/sim/mechanics';
 import { addDiag, buildMultigrid, type Shape } from '../../src/sim/multigrid';
 import { WarpSession } from '../../src/sim/warp';
 import { abs } from './helpers';
@@ -15,25 +15,26 @@ function pair() {
   return { positions, indices, parts };
 }
 
-function fixture(mesh: ReturnType<typeof block>) {
+function fixture(mesh: ReturnType<typeof block>, packed: boolean) {
   const session = new WarpSession(mesh), settings = abs();
   settings.resolution = 'fast';
   const vm = session.voxels(settings), fe = session.feModel(vm, settings);
   const E = Float64Array.from(vm.vk, k => k < 3 ? 1.123456789 : 0.05);
-  const { A } = assemble(fe, vm.grid.dx, vm.grid.dz, 0.35, E, new Float64Array(E.length));
-  for (const i of fe.bottom) for (let j = 0; j < 3; j++) addDiag(A, 3 * i + j, 1);
+  const { A } = createAssembler(fe, vm.grid.dx, vm.grid.dz, 0.35, packed)(E, new Float64Array(E.length));
+  const { A: sparse } = assemble(fe, vm.grid.dx, vm.grid.dz, 0.35, E, new Float64Array(E.length));
+  for (const i of fe.bottom) for (let j = 0; j < 3; j++) for (const matrix of [A, sparse]) addDiag(matrix, 3 * i + j, 1);
   const b = Float64Array.from({ length: A.n }, (_, i) => (i % 37 - 18) / 16);
   const reference = fe.nodeIJK.slice();
   let buffer: ArrayBufferLike | undefined;
   return (contact: number) => {
-    addDiag(A, 3 * fe.bottom[0], contact);
-    function build(nodes: Int32Array) {
+    for (const matrix of [A, sparse]) addDiag(matrix, 3 * fe.bottom[0], contact);
+    function build(nodes: Int32Array, matrix = A) {
       let levels: Shape[] = [];
-      buildMultigrid(A, nodes, fe.dims, fe.spacing, shapes => {
+      buildMultigrid(matrix, nodes, fe.dims, fe.spacing, shapes => {
         levels = shapes;
         return async () => { throw Error('unexpected GPU call'); };
       });
-      return { levels, mg: buildMultigrid(A, nodes, fe.dims, fe.spacing) };
+      return { levels, mg: buildMultigrid(matrix, nodes, fe.dims, fe.spacing) };
     }
     const fast = build(fe.nodeIJK);
     assert.ok(fast.mg.mul.vectors);
@@ -42,7 +43,7 @@ function fixture(mesh: ReturnType<typeof block>) {
     const failure = vi.spyOn(WebAssembly, 'Memory').mockImplementation(() => { throw new RangeError(); });
     let slow;
     try {
-      slow = build(reference);
+      slow = build(reference, sparse);
       if (!contact) assert.equal(failure.mock.calls.length, 1);
     } finally {
       failure.mockRestore();
@@ -54,7 +55,8 @@ function fixture(mesh: ReturnType<typeof block>) {
       assert.ok(Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(Buffer.from(b.buffer, b.byteOffset, b.byteLength)));
     fast.levels.forEach((l, i) => {
       const other = slow.levels[i];
-      same(l.blk!, other.blk!);
+      if (i || !packed) same(l.blk!, other.blk!);
+      else assert.equal(l.blk, l.val);
       same(l.val, other.val);
       same(l.v32, other.v32);
       same(l.dinv, other.dinv);
@@ -72,8 +74,8 @@ function fixture(mesh: ReturnType<typeof block>) {
   };
 }
 
-it('matches TypeScript across contact changes, allocation failure and switching parts', () => {
-  const shell = fixture(tray(32, 24, 10, 1.2, 1.2)), objects = fixture(pair());
+it.each([false, true])('matches TypeScript across contact changes, allocation failure and switching parts (packed %s)', packed => {
+  const shell = fixture(tray(32, 24, 10, 1.2, 1.2), packed), objects = fixture(pair(), packed);
   const memory = shell(0);
   assert.ok(objects(0) !== memory);
   shell(-1);
