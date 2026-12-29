@@ -338,6 +338,7 @@ export interface RemovalAdvice {
 }
 
 export type ParamKey =
+  | 'wallLoops' | 'bottomLayers' | 'topLayers'
   | 'bedTemp' | 'chamberTarget' | 'doorOpen' | 'fanMin' | 'fanMax' | 'auxFan'
   | 'exhaustFan' | 'chamberAutoTemp' | 'closeFanFirstLayers' | 'brimWidth' | 'infill' | 'glue';
 
