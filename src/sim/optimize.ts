@@ -410,16 +410,38 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
       // several settings helped on their own: try the best two, three, ... of them together, at once
       const ranked = [...better.entries()].sort((a, b) => cost(a[1].m, a[1].v) - cost(b[1].m, b[1].v));
       const combos: Vals[] = [];
+      const addCombo = (v: Vals) => {
+        const id = key(v);
+        if (!seen.has(id)) { seen.add(id); combos.push(v); }
+      };
       for (let k = 2; k <= ranked.length && combos.length < Math.max(1, ctx.parallel) && evals + combos.length < maxEvals; k++) {
         const v = { ...bestV };
         for (const [k2, b] of ranked.slice(0, k)) v[k2] = b.v[k2];
-        if (!seen.has(key(v))) { seen.add(key(v)); combos.push(v); }
+        addCombo(v);
+      }
+      // Use a spare slot in the first batch of combinations to try the improving
+      // fans at their limits. Keep the ordinary combination for the bed sweep.
+      const combo = combos.at(-1);
+      if (round === 1 && combo && combos.length < ctx.parallel && evals + combos.length < maxEvals) {
+        const limits = { ...combo };
+        for (const { key: fan, min, max } of params) {
+          if (fan !== 'auxFan' && fan !== 'exhaustFan' && fan !== 'fanMin' && fan !== 'fanMax') continue;
+          if (combo[fan] !== bestV[fan]) limits[fan] = combo[fan]! < bestV[fan]! ? min : max;
+        }
+        // The last move can change the fan delay for no gain once the fans
+        // are off. As with ordinary combinations, prefer the smaller change
+        // on a tie, but always reserve space for the full combination.
+        if (!seen.has(key(limits)) && ranked.at(-1)?.[0] === 'closeFanFirstLayers' &&
+            combos.length + 1 < ctx.parallel && evals + combos.length + 1 < maxEvals) {
+          addCombo({ ...limits, closeFanFirstLayers: bestV.closeFanFirstLayers });
+        }
+        addCombo(limits);
       }
       const combined = combos.length ? run(combos) : Promise.resolve([]);
       // The first combinations often leave workers idle. If bed temperature
       // helped, try the sweep one more step in that direction alongside the
       // largest combination. This never adds a move to the search.
-      const combo = combos.at(-1), bed = params.find(p => p.key === 'bedTemp');
+      const bed = params.find(p => p.key === 'bedTemp');
       if (round === 1 && !early && earlySweep.byMechanics && combos.length < ctx.parallel &&
           combo?.bedTemp != null && combo.bedTemp !== bed0 && bed && evals + combos.length < maxEvals) {
         const next = clampQ(bed, combo.bedTemp + Math.sign(combo.bedTemp - bed0) * steps.get(bed.key)!);

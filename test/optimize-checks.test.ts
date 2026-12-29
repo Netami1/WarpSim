@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { block } from '../src/io/samples';
 import { defaultParams, getParam, optimize } from '../src/sim/optimize';
 import { createPool, poolOptContext, type WorkerLike } from '../src/sim/pool';
-import type { Metrics, WorkerRequest, WorkerResponse } from '../src/sim/types';
+import type { Metrics, QuickBed, WorkerRequest, WorkerResponse } from '../src/sim/types';
 import { pla } from './sim/helpers';
 
 function workers(size: number, reply: (m: WorkerRequest) => WorkerResponse | undefined) {
@@ -43,6 +43,24 @@ it('refills spare slots out of order and yields them to search and sweep jobs', 
   abort.abort();
   pool.stop();
   expect((await Promise.allSettled(jobs)).map(r => r.status)).toEqual(['rejected', 'fulfilled', 'rejected', 'rejected', 'rejected']);
+});
+
+it('keeps workers through a cached round and the search batch immediately after it', async () => {
+  const mesh = block(), settings = pla();
+  const req = { type: 'evaluate', mesh, settings } as const;
+  const { pool, started } = workers(2, m => ({ type: 'evaluate', id: m.id, metrics: {} as Metrics }));
+  pool.trace = [];
+  const abort = new AbortController();
+  // As in reusingEvaluate, awaiting a cached bed queues each rescore in a microtask.
+  const cached = Promise.resolve({} as QuickBed);
+  const round = [1, 2].map(async () => pool.call({ ...req, type: 'rescore', from: await cached }, undefined, true));
+  const checks = [pool.speculate(req, abort.signal), pool.speculate(req, abort.signal)];
+  await Promise.all(round);
+  expect(started.map(m => m.type)).toEqual(['rescore', 'rescore']);
+  await Promise.all([pool.call(req), pool.call(req)]);
+  await Promise.all(checks);
+  expect(pool.trace.map(job => job.outcome)).toEqual(Array(6).fill('ok'));
+  pool.stop();
 });
 
 function search(size: number, optimum: number, mode: 'normal' | 'fail' | 'cancel' | 'reference') {
