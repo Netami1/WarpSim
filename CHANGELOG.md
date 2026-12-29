@@ -4,6 +4,13 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.7.0](https://github.com/Netami1/WarpSim/compare/v1.6.2...v1.7.0) (2026-12-29)
+
+
+### Features
+
+* **fdm:** let Optimize try walls, shell layers and infill ([#39](https://github.com/Netami1/WarpSim/issues/39)) ([bd520c6](https://github.com/Netami1/WarpSim/commit/bd520c63dbd682fdd54ffa2a68e2dbd39e4c926a))
+
 ## [1.6.2](https://github.com/Netami1/WarpSim/compare/v1.6.1...v1.6.2) (2026-12-25)
 
 
