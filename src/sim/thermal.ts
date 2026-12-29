@@ -327,23 +327,25 @@ export function runThermal(
 
   // Face conductances stay fixed between layer changes except where a new
   // deposit replaces air. During cooling only the boundary temperatures change.
+  // Interleave paired weights by face for SIMD. Neighbor indices stay in grid order.
+  const firstFace = (v: number) => 12 * (v >> 1) + (v & 1);
   const prepare = (v: number, top: number, fan: number, aux: number) => {
     const k = vk[v], cooling = top < 0;
     const dk = cooling ? 0 : decay[Math.max(0, top - k)] * reach[vi[v] + grid.nx * vj[v]];
     let gs = 0;
     for (let d = 0; d < 6; d++) {
-      const p = 6 * v + d, nb = nbr[p];
+      const p = 6 * v + d, nb = nbr[p], face = firstFace(v) + 2 * d;
       if (nb >= 0 && dep[nb]) {
         source[p] = nb;
-        conductance[p] = G[p];
+        conductance[face] = G[p];
       } else if (d === 4 && k === 0) {
         source[p] = bedSlot;
-        conductance[p] = hBed * vm.occ[v];
+        conductance[face] = hBed * vm.occ[v];
       } else {
         source[p] = n + k;
-        conductance[p] = (cooling ? hNat : hNat + hExh + fan * wFan[d] * dk + aux * wAux[d]) * faceArea[p];
+        conductance[face] = (cooling ? hNat : hNat + hExh + fan * wFan[d] * dk + aux * wAux[d]) * faceArea[p];
       }
-      gs += conductance[p];
+      gs += conductance[face];
     }
     total[v] = gs;
     // Cache only the full-step decision. A short layer-ending step must
@@ -356,14 +358,14 @@ export function runThermal(
   const advanceScalar = (seconds: number) => {
     const src = source, g = conductance, prev = T, next = Tn;
     for (let a = 0; a < active.length; a++) {
-      const v = active[a], p = 6 * v, t = prev[v];
+      const v = active[a], p = 6 * v, face = firstFace(v), t = prev[v];
       // Preserve face order, including the point-implicit stability check.
-      const q = g[p] * (prev[src[p]] - t)
-        + g[p + 1] * (prev[src[p + 1]] - t)
-        + g[p + 2] * (prev[src[p + 2]] - t)
-        + g[p + 3] * (prev[src[p + 3]] - t)
-        + g[p + 4] * (prev[src[p + 4]] - t)
-        + g[p + 5] * (prev[src[p + 5]] - t);
+      const q = g[face] * (prev[src[p]] - t)
+        + g[face + 2] * (prev[src[p + 1]] - t)
+        + g[face + 4] * (prev[src[p + 2]] - t)
+        + g[face + 6] * (prev[src[p + 3]] - t)
+        + g[face + 8] * (prev[src[p + 4]] - t)
+        + g[face + 10] * (prev[src[p + 5]] - t);
       const Tv = next[v] = step(v, t, q, total[v], seconds);
       if (Tv < relaxCutoff) continue;
       const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
@@ -516,6 +518,7 @@ export function runThermal(
   count('thermal.coolSteps', nSteps); count('thermal.coolSnapshots', cool.length);
   const tempRemoval = Float32Array.from(T.subarray(0, n));
   const relaxedRemoval = Float32Array.from(eps);
+  buffers.release();
   return { tempEnd, depositTime, relaxedStrain, snapshots, layers, printTime, chamberTemp: tCh, cool, tempRemoval, relaxedRemoval, coolTime: tc, ...(sweep ? { removals } : {}) };
 }
 

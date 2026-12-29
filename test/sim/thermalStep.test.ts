@@ -25,10 +25,36 @@ function bits(value: unknown): unknown {
   return value;
 }
 
+it('falls back when WebAssembly memory creation fails', () => {
+  const s = pla(), vm = voxelizePlate(block(6, 6, 2), 2, 0.6);
+  const fill = computeFill(vm, s.process);
+  // Hold any idle kernel so this run must allocate.
+  const held = step.thermalBuffers(2, 1, 2);
+  const memory = vi.spyOn(WebAssembly, 'Memory').mockImplementation(function () { throw new RangeError(); });
+  const result = runThermal(vm, fill, s);
+  expect(memory).toHaveBeenCalledOnce();
+  memory.mockRestore();
+  held.release();
+  expect(bits(result)).toStrictEqual(bits(runThermal(vm, fill, s)));
+});
+
+it('reuses worker memory without keeping deposition or strain', () => {
+  const first = step.thermalBuffers(11, 2, 10);
+  first.dep.fill(1);
+  first.eps.fill(1);
+  first.release();
+  const second = step.thermalBuffers(11, 2, 10);
+  expect(second.dep.buffer).toBe(first.dep.buffer);
+  expect(second.dep.some(Boolean)).toBe(false);
+  expect(second.eps.some(Boolean)).toBe(false);
+  second.release();
+});
+
 for (const [name, mesh, settings, infill, sweep] of [
   ['thin walls and partial outline', tray(18, 13, 5, 1.2, 1), pla, 0.15, false],
   ['sparse infill and removal sweep', block(17, 15, 6), abs, 0.08, true],
   ['empty infill and changing fans', plate(19, 11, 4), pla, 0, false],
+  ['part and auxiliary fans starting inside one slab', block(14, 10, 0.6), abs, 1, false],
   ['several objects', pair(), pla, 0.2, false],
 ] as const) {
   it(`matches the scalar TypeScript history byte for byte for ${name}`, () => {
@@ -49,6 +75,12 @@ for (const [name, mesh, settings, infill, sweep] of [
       return buffers;
     });
     const fast = run();
+    if (name.startsWith('part and auxiliary')) {
+      expect(vm.slabs).toHaveLength(1);
+      expect(fast.layers[0]).toMatchObject({ fan: 0, aux: 0 });
+      expect(fast.layers[1].fan).toBeGreaterThan(0);
+      expect(fast.layers[1].aux).toBe(65);
+    }
     expect(dt).toBeGreaterThan(0);
     expect(fast.layers.some(layer => layer.layerTime % dt !== 0)).toBe(true);
     if (sweep) expect(fast.removals).toHaveLength(3);
