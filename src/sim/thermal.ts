@@ -1,3 +1,4 @@
+import { thermalBuffers } from './thermalStep';
 import type { LayerStat, SimSettings } from './types';
 import { count, lap, maxOf, now } from './perf';
 import { layerFill, type VoxelModel } from './voxelize';
@@ -167,7 +168,11 @@ export function runThermal(
     }
     return r;
   };
-  const C = new Float64Array(n);
+  const decK = mat.relaxDecadeK;
+  const relaxCutoff = Ts - 8 * decK; // below this, relaxation over a print is negligible
+  const RELAX_DT = 0.01; // K
+  const buffers = thermalBuffers(n, slabs.length, Math.ceil((Ts - relaxCutoff) / RELAX_DT) + 2);
+  const { C, dep, eps, total, source, conductance, relaxTab, implicit, advanceFull } = buffers;
   const G = new Float64Array(6 * n);
   for (let v = 0; v < n; v++) {
     const f = Math.max(0.05, fill[v]);
@@ -267,13 +272,11 @@ export function runThermal(
     dtc = Math.min(dtc, C[v] / Math.max(1e-3, vm.occ[v] * (vm.zHi[v] - vm.zLo[v])) / g);
   }
   const dt = Math.min(0.9 * dtc, 2.0, Math.max(0.05, printTime / 50));
-  const implicit = new Uint8Array(n);
-  for (let v = 0; v < n; v++) implicit[v] = dt * gMax[v] > 0.9 * C[v] ? 1 : 0;
   // A neighbour in the finished mesh may not be printed yet. Forced convection on
   // that exposed face can exceed conduction into sparse infill, so also check the
   // actual conductance before taking an explicit step.
   const step = (v: number, Tv: number, q: number, gs: number, seconds = dt) =>
-    implicit[v] || seconds * gs > 0.9 * C[v]
+    dt * gMax[v] > 0.9 * C[v] || seconds * gs > 0.9 * C[v]
       ? (C[v] * Tv + seconds * (q + gs * Tv)) / (C[v] + seconds * gs)
       : Tv + (seconds * q) / C[v];
 
@@ -284,17 +287,12 @@ export function runThermal(
 
   // Extra slots let a face read air or bed temperature just like a neighbouring voxel.
   const bedSlot = n + nz;
-  let T = new Float64Array(bedSlot + 1).fill(NaN);
-  let Tn = new Float64Array(bedSlot + 1).fill(NaN);
-  const eps = new Float64Array(n); // relaxed strain
-  const dep = new Uint8Array(n); // number of sublayers deposited so far
+  let T = buffers.temperature.fill(NaN), Tn = buffers.next.fill(NaN);
   const depositTime = new Float32Array(n);
   const snapshots: ThermalResult['snapshots'] = [];
   const snapStride = Math.max(1, Math.ceil(nz / 120));
   const active: number[] = [];
   const tau0 = mat.relaxTau0 * cal.relaxScale;
-  const decK = mat.relaxDecadeK;
-  const relaxCutoff = Ts - 8 * decK; // below this, relaxation over a print is negligible
   const cte = mat.cte;
   // open-frame printers see room drafts on every surface
   const hNat = (cal.hNatural + (s.printer.enclosed ? 0 : OPEN_DRAFT_H)) * hScale, hFan = cal.hFanMax * hScale, hAuxM = cal.hAuxMax * hScale;
@@ -302,8 +300,6 @@ export function runThermal(
   const hExh = (s.printer.enclosed ? (cal.hVent || 0) * chamberState(s).fan : 0) * hScale;
   // how far a voxel's strain moves to its target in one step, 1 - e^(-dt/τ(T)): tabulated finely over
   // the range where it relaxes (a power and an exponential per voxel per step otherwise)
-  const RELAX_DT = 0.01; // K
-  const relaxTab = new Float64Array(Math.ceil((Ts - relaxCutoff) / RELAX_DT) + 2);
   for (let i = 0; i < relaxTab.length; i++) relaxTab[i] = 1 - Math.exp(-dt / (tau0 * Math.pow(10, (Ts - (relaxCutoff + i * RELAX_DT)) / decK)));
   const relaxHot = 1 - Math.exp(-dt / (tau0 * 0.2));
   const relaxStep = (Tv: number, seconds = dt) => {
@@ -331,8 +327,6 @@ export function runThermal(
 
   // Face conductances stay fixed between layer changes except where a new
   // deposit replaces air. During cooling only the boundary temperatures change.
-  const source = new Int32Array(6 * n), conductance = new Float64Array(6 * n);
-  const total = new Float64Array(n);
   const prepare = (v: number, top: number, fan: number, aux: number) => {
     const k = vk[v], cooling = top < 0;
     const dk = cooling ? 0 : decay[Math.max(0, top - k)] * reach[vi[v] + grid.nx * vj[v]];
@@ -352,8 +346,14 @@ export function runThermal(
       gs += conductance[p];
     }
     total[v] = gs;
+    // Cache only the full-step decision. A short layer-ending step must
+    // still test its own duration against the actual face conductances.
+    implicit[v] = dt * gMax[v] > 0.9 * C[v] || dt * gs > 0.9 * C[v] ? 1 : 0;
   };
-  const advance = (seconds: number) => {
+  // Voxels are numbered in grid order. A raster can leave gaps below this
+  // upper bound, so both passes of the full step still check deposition.
+  let limit = 0;
+  const advanceScalar = (seconds: number) => {
     const src = source, g = conductance, prev = T, next = Tn;
     for (let a = 0; a < active.length; a++) {
       const v = active[a], p = 6 * v, t = prev[v];
@@ -369,12 +369,20 @@ export function runThermal(
       const target = Tv >= Ts ? 0 : cte * (Tv - Ts);
       eps[v] += (target - eps[v]) * relaxStep(Tv, seconds);
     }
-    T = next;
+  };
+  const advance = (seconds: number) => {
+    if (advanceFull && seconds === dt && limit) {
+      advanceFull(dt, T, Tn, limit, relaxCutoff, Ts, cte, relaxHot, RELAX_DT);
+    } else {
+      advanceScalar(seconds);
+    }
+    const prev = T;
+    T = Tn;
     Tn = prev;
   };
   T.set(tAir, n); Tn.set(tAir, n);
   T[bedSlot] = Tn[bedSlot] = tBed;
-  let preparedLayer = -1;
+  let preparedSlab = -1, preparedFan = 0, preparedAux = 0;
 
   // pending deposition events, processed in time order slab by slab
   let curSlab = 0, curSub = 0;
@@ -403,6 +411,7 @@ export function runThermal(
         const Tdep = L === 0 ? s.temps.nozzleFirst : s.temps.nozzle;
         if (dep[v] === 0) {
           T[v] = Tdep; eps[v] = 0; depositTime[v] = td; active.push(v);
+          limit = Math.max(limit, v + 1);
         } else {
           T[v] += (Tdep - T[v]) / (dep[v] + 1);
         }
@@ -439,9 +448,10 @@ export function runThermal(
     if (topSlab !== reachSlab) setReach(topSlab);
     nSteps++; nUpdates += active.length;
 
-    if (preparedLayer !== Lnow) {
+    // Consecutive layers in one slab often have identical fan settings.
+    if (preparedSlab !== topSlab || preparedFan !== fanH || preparedAux !== auxH) {
       for (const v of active) prepare(v, topSlab, fanH, auxH);
-      preparedLayer = Lnow;
+      preparedSlab = topSlab; preparedFan = fanH; preparedAux = auxH;
     } else {
       for (let a = oldCount; a < active.length; a++) {
         const v = active[a];
