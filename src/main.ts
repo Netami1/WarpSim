@@ -565,6 +565,7 @@ const simKey = () => `${meshId()}|${JSON.stringify(activeSettings())}`;
 const resinKey = () => `${meshId()}|${JSON.stringify({ ...st.resin, printer: st.resin.printer.id, material: st.resin.material.id, layerExposures: st.resin.layerExposures?.length ?? 0 })}`;
 /** Sensitivity and Optimize run at their own resolution, over the ticked settings. */
 const searchKey = () => `${meshId()}|${JSON.stringify(optSettings(activeSettings()))}|${[...st.paramsOn].sort().join()}`;
+const canRetry = (key: string) => !st.busy && !!st.mesh && st.optState !== 'applied' && lastRun.opt === key;
 
 /** The next-step button's face in each mode: Optimize (FDM) or Auto-fix (resin). */
 const NEXT_STEP = {
@@ -581,6 +582,11 @@ function updateRunButtons() {
   const sim = $('btn-sim') as HTMLButtonElement, sens = $('btn-sens') as HTMLButtonElement, opt = $('btn-opt') as HTMLButtonElement;
   if (opt.dataset.mode !== st.mode) { opt.innerHTML = NEXT_STEP[st.mode]; opt.dataset.mode = st.mode; }
   const sk = searchKey();
+  // Both tabs share the ticks. Keep the banner and the retry control in
+  // sync even when only a checkbox or a sidebar field was updated.
+  document.querySelectorAll<HTMLElement>('[data-opt-extra]').forEach(el => {
+    el.hidden = !canRetry(sk);
+  });
   const simDone = !!st.result && lastRun.sim === simKey();
   const sensDone = !!st.sens && lastRun.sens === sk;
   const optApplied = lastRun.applied === sk;
@@ -2726,7 +2732,9 @@ function renderOptBanner() {
   el.hidden = false;
   el.classList.toggle('better', sum.better);
   el.innerHTML = `
-    <div class="opt-banner-text"><div class="k">Optimizer</div><b>${sum.headline}</b> <span class="muted">${sum.detail}</span>${o.removal ? `<div class="muted">${removalShort(o.removal)}</div>` : ''}</div>
+    <div class="opt-banner-text"><div class="k">Optimizer</div><b>${sum.headline}</b> <span class="muted">${sum.detail}</span>${o.removal ? `<div class="muted">${removalShort(o.removal)}</div>` : ''}
+      ${o.suggestions.length ? '<div data-opt-extra>See Optimize for more options that may weaken the part.</div>' : ''}
+    </div>
     <div class="opt-banner-actions">
       ${sum.better ? '<button class="primary" data-act="apply">Apply and simulate</button>' : ''}
       <button data-act="details">${sum.better ? 'See changes' : 'Details'}</button>
@@ -2735,7 +2743,7 @@ function renderOptBanner() {
   el.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
     b.onclick = () => {
       if (b.dataset.act === 'apply') applyOpt(o);
-      else if (b.dataset.act === 'details') { showTab('opt'); $('btn-apply')?.focus(); }
+      else if (b.dataset.act === 'details') { showTab('opt'); ($('btn-apply') ?? $('btn-retry'))?.focus(); }
       else { st.optState = 'dismissed'; renderOptBanner(); }
     };
   });
@@ -2762,11 +2770,20 @@ function renderOpt(host: HTMLElement, o: OptimizeResult) {
   const mrow = (label: string, a: number, b: number, unit: string, pct = false) =>
     `<tr><td>${label}</td><td>${formatMetric(a, pct) + unit}</td><td class="${Math.abs(a - b) > 1e-3 ? 'changed' : ''}">${formatMetric(b, pct) + unit}</td></tr>`;
   const was = st.optState === 'applied' ? 'Before' : 'Current';
+  const options = o.suggestions.map(({ key, current, tested, gain }) =>
+    `<li>${specs.find(p => p.key === key)?.label}: ${current} → ${tested} (warp score −${gain.toFixed(3)})</li>`).join('');
   host.innerHTML = `
     <div class="opt-head${sum.better ? ' better' : ''}">
       <div><b>${sum.headline}</b> <span class="muted">${sum.detail}${st.optState === 'applied' ? ' · applied' : ''}</span></div>
       ${sum.better ? `<button id="btn-apply" class="${st.optState === 'applied' ? '' : 'primary'}">${st.optState === 'applied' ? 'Apply again and simulate' : 'Apply suggested settings and simulate'}</button>` : ''}
     </div>
+    ${options ? `<div data-opt-extra ${canRetry(searchKey()) ? '' : 'hidden'}>
+      <b>Other settings worth trying</b>
+      <p class="note">Each change was simulated separately from the final search settings. On mixed plates the current value is the largest, and the tested value applies to every object on this plate.</p>
+      <ul>${options}</ul>
+      <p><b>These changes may weaken the part.</b> WarpSim does not measure strength.</p>
+      <button id="btn-retry">Tick these settings and optimize again</button>
+    </div>` : ''}
     <div class="chart-row">
       <div>
         ${changedKeys.length ? `<table class="data opt-table"><tr><th>Change</th><th>${was}</th><th>Suggested</th><th title="How much this one change lowers the warp score, judged by leaving it out of the suggestion">Score effect</th></tr>${rows}</table>` : '<p class="muted">No setting changes suggested.</p>'}
@@ -2782,9 +2799,16 @@ function renderOpt(host: HTMLElement, o: OptimizeResult) {
     </div>
     ${o.best.toppleRisk >= TOPPLE_CAUTION ? '<p class="note"><b>Knock-over risk remains.</b> Try a lower orientation or brace the part with supports. Check the sliced first layer before printing.</p>' : ''}
     ${o.removal ? removalHtml(o.removal, sum.better) : ''}
-    <p class="note">${o.evaluations} simulations. Score effect is how much worse the suggestion gets without that one change; changes help each other, so the effects don't add up to the total. Suggested settings respect the material’s chamber limit; part-fan max is kept at ≥30% for overhangs and bridges; still check quality if fan speeds dropped a lot.</p>`;
+    <p class="note">${o.evaluations} simulations${o.suggestionRuns ? `, including ${o.suggestionRuns} to check unticked settings` : ''}. Score effect is how much worse the suggestion gets without that one change; changes help each other, so the effects don't add up to the total. Suggested settings respect the material’s chamber limit; part-fan max is kept at ≥30% for overhangs and bridges; still check quality if fan speeds dropped a lot.</p>`;
   const apply = host.querySelector<HTMLButtonElement>('#btn-apply');
   if (apply) apply.onclick = () => applyOpt(o);
+  const retry = host.querySelector<HTMLButtonElement>('#btn-retry');
+  if (retry) retry.onclick = () => {
+    if (st.opt !== o || !canRetry(searchKey())) return;
+    for (const { key } of o.suggestions) st.paramsOn.add(key);
+    renderTabs();
+    void runOptimize();
+  };
 }
 
 const degC = (t: number) => `${+t.toFixed(1)} °C`;

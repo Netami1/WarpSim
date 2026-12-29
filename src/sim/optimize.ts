@@ -11,6 +11,8 @@ import { mechanicsKey } from './warp';
 const strengthCost = { wallLoops: 0.04, bottomLayers: 0.01, topLayers: 0.01, infill: 0.008 };
 type StrengthKey = keyof typeof strengthCost;
 const isStrength = (key: ParamKey): key is StrengthKey => key in strengthCost;
+const changeCost = (key: StrengthKey, from: number[], value: number) =>
+  strengthCost[key] * Math.max(...from.map(x => Math.abs(x - value)));
 const processValue = (key: StrengthKey, v: number) => key === 'infill' ? v / 100 : v;
 
 function partValues(s: SimSettings, key: StrengthKey) {
@@ -288,7 +290,7 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   const cost = (m: Metrics, v: Vals) => {
     let total = m.score + BRIM_COST_PER_MM * (v.brimWidth ?? 0) + BED_COST_PER_C * Math.max(0, (v.bedTemp ?? bed0) - bed0);
     for (const { key, from } of strength) {
-      if (v[key] !== baseValues[key]) total += strengthCost[key] * Math.max(...from.map(x => Math.abs(x - v[key]!)));
+      if (v[key] !== baseValues[key]) total += changeCost(key, from, v[key]!);
     }
     return total;
   };
@@ -426,9 +428,22 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   // Rank the changes: from the suggestion, put each changed setting back on its own and see how much worse it gets.
   const changed = params.filter((p) => bestV[p.key] !== baseValues[p.key]);
   const impact: Vals = {};
+  // Probe the floor and a smaller change. A full reduction can cost more
+  // than it saves even when a partial reduction is worthwhile.
+  const probes = defaultParams(base).flatMap(({ key, min }) => {
+    if (!isStrength(key) || key in baseValues) return [];
+    const from = partValues(base, key);
+    const current = Math.max(...from);
+    if (current <= min) return [];
+    const mid = Math.floor((current + min) / 2);
+    return (mid > min ? [mid, min] : [min]).map(tested =>
+      ({ key, current, tested, cost: changeCost(key, from, tested) }));
+  });
+  const checks = changed.length + probes.length;
   let k = 0;
-  const ranking = () => onProgress?.(0.75 + 0.05 * (k / Math.max(1, changed.length)), `Ranking the suggested changes: ${k} / ${changed.length} simulations done`);
-  if (changed.length) ranking();
+  const status = probes.length ? 'Ranking changes and testing unticked settings' : 'Ranking the suggested changes';
+  const ranking = () => onProgress?.(0.75 + 0.05 * k / checks, `${status}: ${k} / ${checks} simulations done`);
+  if (checks) ranking();
   // and with those settings, when to take the part off the plate: one long run that needs nothing from
   // the ranking, so it goes to the pool first (if it isn't running already) and the ranking's runs share
   // the other workers meanwhile
@@ -436,18 +451,30 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
   const sw = early ?? startSweep(bestV);
   const sBest = settingsWith(ctx, base, bestV);
   const sweepStatus = 'Last step: when to take it off (one full simulation)';
-  let rankingDone = !changed.length;
+  let rankingDone = !checks;
   const sweepProgress = () => onProgress?.(0.8 + 0.2 * sw.f, sweepStatus);
   sw.onF = () => { if (rankingDone) sweepProgress(); };
-  const back = changed.length ? await evaluateAll(ctx, base, changed.map((p) => ({ ...bestV, [p.key]: baseValues[p.key]! })), () => { k++; ranking(); }) : [];
+  const done = () => { k++; ranking(); };
+  const [back, testedMetrics] = await Promise.all([
+    changed.length ? evaluateAll(ctx, base, changed.map(p => ({ ...bestV, [p.key]: baseValues[p.key]! })), done) : [],
+    probes.length ? evaluateAll(ctx, sBest, probes.map(p => ({ [p.key]: p.tested })), done) : [],
+  ]);
   changed.forEach((p, i) => { impact[p.key] = back[i].score - best.score; });
-  evals += changed.length;
+  // Prefer the largest net benefit, but display the actual score drop.
+  const winners = new Map<StrengthKey, { current: number; tested: number; gain: number; net: number }>();
+  probes.forEach(({ key, current, tested, cost }, i) => {
+    const gain = best.score - testedMetrics[i].score;
+    const net = gain - cost;
+    if (net > (winners.get(key)?.net ?? 0.005)) winners.set(key, { current, tested, gain, net });
+  });
+  const suggestions = Array.from(winners, ([key, { current, tested, gain }]) => ({ key, current, tested, gain }));
+  evals += checks;
   rankingDone = true;
   sweepProgress();
   const sweep = await sw.run;
   evals++;
   const removal = sweep?.length ? removalAdvice(sweep, sBest) : undefined;
-  return { baseline, best, values: bestV, baseValues, evaluations: evals, history, impact, removal };
+  return { baseline, best, values: bestV, baseValues, evaluations: evals, history, impact, removal, suggestions, suggestionRuns: probes.length };
 }
 
 /** The longest the advice will have you wait after the print for the bed to cool, s. */
