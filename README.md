@@ -257,9 +257,8 @@ round it tries the best settings so far and keeps the sweep as long as the same 
 
 After the first round, Optimize combines the changes that helped. If a worker is free,
 it also tries that combination with the helpful fan settings pushed to their limits.
-Later rounds can step back from those limits.
-On parts where many settings help, processors with fewer than about 12 threads may have
-no spare worker for this step.
+With fewer than six workers, Optimize adds one run to try those limits even when all
+workers are busy. This can mean a short extra wait. Later rounds can step back from the limits.
 
 We compared the new search with Optimize before the 1.8.0 speedups. On a Ryzen 7 5800X
 with an RTX 3080, median times in Chrome with 8 workers fell from 154.80 to 73.98 s
