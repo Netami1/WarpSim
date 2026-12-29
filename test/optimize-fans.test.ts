@@ -47,11 +47,21 @@ it('scores both limits alongside the ordinary combination and wins in round one'
 
 it('keeps the same moves when the limit combination loses', async () => {
   const score = (a: number, b: number) => (a - 50) ** 2 + (b - 50) ** 2;
-  const reference = await search(score, 1);
-  const trial = await search(score);
-  expect(trial.result.history).toEqual(reference.result.history);
-  expect(trial.batches.slice(2)).toEqual(reference.batches.slice(2));
-  expect(trial.count).toBe(reference.count + 1);
+  for (const parallel of [1, 3]) {
+    const { batches, result, count } = await search(score, parallel);
+    expect(batches[1]).toEqual([[50, 50], [0, 0]]);
+    // The same two rounds after the ordinary combination as in 1.8.1.
+    expect(batches.slice(2, 4)).toEqual([
+      [[30, 50], [80, 50], [50, 30], [50, 80]],
+      [[40, 50], [60, 50], [50, 40], [50, 60]],
+    ]);
+    expect(count).toBe(14 + 1);
+    expect(result.history).toEqual([
+      { score: 800, values: { auxFan: 70, exhaustFan: 70 } },
+      { score: 0, values: { auxFan: 50, exhaustFan: 50 } },
+    ]);
+    expect(result.values).toEqual(result.history[1].values);
+  }
 });
 
 it('requires more than a marginal gain over the best single move', async () => {
@@ -94,6 +104,8 @@ it('keeps the original delay when turning off the fans makes the final change re
   // With only one spare slot, the full combination takes priority.
   const limited = await optimize({ ...ctx, parallel: 3 }, base, params, 90);
   expect(limited.history[1].values.closeFanFirstLayers).toBe(0);
+  const busy = await optimize({ ...ctx, parallel: 2 }, base, params, 90);
+  expect(busy.history[1].values).toEqual(result.history[1].values);
 });
 
 it('can raise one fan while lowering the part fan only to its own minimum', async () => {
@@ -102,11 +114,55 @@ it('can raise one fan while lowering the part fan only to its own minimum', asyn
   expect(result.values).toEqual({ auxFan: 100, fanMax: 30 });
 });
 
-it('reserves the last evaluation or worker for the ordinary combination', async () => {
+it('reserves the last evaluation for the ordinary combination but can queue behind one worker', async () => {
   const limited = await search(lower, 3, 6);
   expect(limited.count).toBe(6);
   expect(limited.batches[1]).toEqual([[50, 50]]);
-  expect((await search(lower, 1)).batches[1]).toEqual([[50, 50]]);
+  expect((await search(lower, 1, 6)).batches[1]).toEqual([[50, 50]]);
+  const single = await search(lower, 1, 7);
+  expect(single.batches[1]).toEqual([[50, 50], [0, 0]]);
+  expect(single.result.history[1].values).toEqual({ auxFan: 0, exhaustFan: 0 });
+});
+
+async function manyChanges(parallel: number, fans: 'all' | 'none' | 'one step' = 'all') {
+  const base = buildSettings('X1 Carbon', 'Bambu PLA Basic @BBL X1C', '0.20mm Standard @BBL X1C', 'textured_pei');
+  Object.assign(base.cooling, { auxFan: fans === 'one step' ? 10 : 70, exhaustFan: 70, chamberFan: 'fixed', fanMin: 40,
+    fanMax: 90, closeFanFirstLayers: 4, doorOpen: false });
+  base.bed.glue = false;
+  const keys = ['auxFan', 'exhaustFan', 'fanMin', 'fanMax', 'closeFanFirstLayers', 'doorOpen', 'glue'];
+  const params = defaultParams(base).filter(p => keys.includes(p.key));
+  const sizes: number[] = [];
+  const result = await optimize({
+    parallel, autoBrimWidth: () => 0, sweep: async () => undefined,
+    evaluate: async (list, done) => {
+      sizes.push(list.length);
+      return list.map(({ cooling: c, bed }) => {
+        done?.();
+        const cooling = fans === 'none' ? 0 : fans === 'one step' ? c.auxFan
+          : c.auxFan + c.exhaustFan + c.fanMin + c.fanMax;
+        return { score: cooling + 2 * c.closeFanFirstLayers + (c.doorOpen ? 0 : 2) + (bed.glue ? 0 : 1) } as Metrics;
+      });
+    },
+  }, base, params, 90);
+  return { size: sizes[1], winner: result.history[1].values };
+}
+
+it('includes helpful changes beyond the four ordinary combinations in the winning run', async () => {
+  const { size, winner } = await manyChanges(4);
+  expect(size).toBe(5);
+  expect(winner).toEqual({ auxFan: 0, exhaustFan: 0, fanMin: 0, fanMax: 30,
+    closeFanFirstLayers: 2, doorOpen: 1, glue: 1 });
+});
+
+it('leaves six busy workers with just the six ordinary combinations', async () => {
+  const { size, winner } = await manyChanges(6);
+  expect(size).toBe(6);
+  expect(winner.auxFan).toBe(50);
+});
+
+it('requires a helpful fan that can move beyond its ordinary step when busy', async () => {
+  expect((await manyChanges(1, 'none')).size).toBe(1);
+  expect((await manyChanges(1, 'one step')).size).toBe(1);
 });
 
 it('propagates cancellation while scoring the limits', async () => {

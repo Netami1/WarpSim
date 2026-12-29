@@ -419,23 +419,34 @@ export async function optimize(ctx: OptContext, base: SimSettings, params: Param
         for (const [k2, b] of ranked.slice(0, k)) v[k2] = b.v[k2];
         addCombo(v);
       }
-      // Use a spare slot in the first batch of combinations to try the improving
-      // fans at their limits. Keep the ordinary combination for the bed sweep.
+      // Keep the ordinary combination for the bed sweep.
       const combo = combos.at(-1);
-      if (round === 1 && combo && combos.length < ctx.parallel && evals + combos.length < maxEvals) {
-        const limits = { ...combo };
+      const spare = combos.length < ctx.parallel;
+      if (round === 1 && combo && (spare || ctx.parallel < 6) && evals + combos.length < maxEvals) {
+        // A full batch can stop before the last helpful change. Include them
+        // all in the extra run, except a last-ranked fan delay.
+        const limits = { ...(spare ? combo : bestV) };
+        const delayLast = ranked.at(-1)?.[0] === 'closeFanFirstLayers';
+        if (!spare) {
+          for (const [k, b] of ranked) limits[k] = b.v[k];
+          if (delayLast) limits.closeFanFirstLayers = bestV.closeFanFirstLayers;
+        }
+        let extended = false;
         for (const { key: fan, min, max } of params) {
           if (fan !== 'auxFan' && fan !== 'exhaustFan' && fan !== 'fanMin' && fan !== 'fanMax') continue;
-          if (combo[fan] !== bestV[fan]) limits[fan] = combo[fan]! < bestV[fan]! ? min : max;
+          if (limits[fan] === bestV[fan]) continue;
+          const limit = limits[fan]! < bestV[fan]! ? min : max;
+          if (limits[fan] !== limit) extended = true;
+          limits[fan] = limit;
         }
         // The last move can change the fan delay for no gain once the fans
         // are off. As with ordinary combinations, prefer the smaller change
         // on a tie, but always reserve space for the full combination.
-        if (!seen.has(key(limits)) && ranked.at(-1)?.[0] === 'closeFanFirstLayers' &&
+        if (delayLast && !seen.has(key(limits)) &&
             combos.length + 1 < ctx.parallel && evals + combos.length + 1 < maxEvals) {
           addCombo({ ...limits, closeFanFirstLayers: bestV.closeFanFirstLayers });
         }
-        addCombo(limits);
+        if (spare || extended) addCombo(limits);
       }
       const combined = combos.length ? run(combos) : Promise.resolve([]);
       // The first combinations often leave workers idle. If bed temperature
