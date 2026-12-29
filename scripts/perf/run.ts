@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { build } from 'esbuild';
-import { earlySweep, optimize, removalAdvice, removalTemps, reusingEvaluate } from '../../src/sim/optimize';
+import { earlySweep, optimize, removalAdvice, removalTemps } from '../../src/sim/optimize';
 import { createPool, poolOptContext, type PoolTraceEntry, type WorkerLike } from '../../src/sim/pool';
 import type { SimSettings, WorkerResponse } from '../../src/sim/types';
 import { caseById } from './cases';
@@ -79,11 +79,15 @@ for (let rep = 0; rep < repeat; rep++) {
   if (mode === 'optimize') {
     const base = optSettings(c.settings);
     const ctx = poolOptContext(pool, c.mesh, c.settings.calib.creepSubsteps);
-    let firstRun = true;
-    ctx.evaluate = reusingEvaluate(
-      (s) => { const p = pool.call({ type: 'evaluate', mesh: c.mesh, settings: s }).then((m) => m as Extract<WorkerResponse, { type: 'evaluate' }>); if (firstRun) { firstRun = false; void p.then(() => mark('baseline')); } return p; },
-      (s, from) => pool.call({ type: 'rescore', mesh: c.mesh, settings: s, from }, undefined, true).then((m) => (m as Extract<WorkerResponse, { type: 'evaluate' }>).metrics),
-    );
+    const evaluate = ctx.evaluate;
+    ctx.evaluate = async (list, onEach) => {
+      const metrics = await evaluate(list, onEach);
+      // The baseline is queued first, but other jobs in its batch can finish first.
+      const end = pool.trace?.[0]?.done;
+      if (end != null) marks.baseline ??= +((end - t0) / 1000).toFixed(2);
+      return metrics;
+    };
+    ctx.evaluate.prepare = evaluate.prepare;
     const r = await optimize(ctx, base, c.params, OPT_MAX_EVALS, (_f, status) => {
       if (status.startsWith('Ranking')) mark('bestFound');
       if (status.startsWith('Last step')) { mark('bestFound'); mark('ranked'); }

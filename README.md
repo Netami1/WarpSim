@@ -246,12 +246,20 @@ not predict failure probability.
 The optimizer and sensitivity sweep use the fast resolution, the bonded-only solve ("quick mode") and
 at most 4 creep slices per build step, which rank settings as full runs do (ten setting changes on a
 helmet shell and an open tray ranked the same as at 16 slices, scores within 1.5%). Their runs go to a
-pool of workers, one per CPU core up to 8, a search round at a time. Glue stick and brim only set how
-much the bonds hold, and a quick run solves the part fully bonded, so settings that differ only in
-those two are run once and the rest scored from that run's bed solve in milliseconds, to the same
-answer. The removal sweep (one long run, the last step) starts on a free worker from the second round
-on, for the best settings so far, and starts again if a round finds better ones. A 220 mm helmet dome
-(116 mm tall) optimises in under 2 minutes on an 8-core desktop, where it took about 6. A brim costs the search 0.05 of score
+pool of workers, one per CPU core up to 8, a search round at a time. The thermal and solver loops
+use WebAssembly when available, with a TypeScript fallback. Settings that differ only in glue stick,
+brim or chamber controls share a bed solve if the chamber temperature and airflow are the same.
+Each setting still gets its own score.
+
+Optimize can start the removal sweep in the first round if a worker is free. From the second
+round it tries the best settings so far and keeps the sweep as long as the same bed solve applies.
+
+On a Ryzen 7 5800X with an RTX 3080, median Optimize times in Chrome fell from 154.80 to 73.06 s
+for a tall shell (23,618 voxels), from 228.33 to 178.72 s for a 230 × 180 × 180 mm tray and from
+67.34 to 59.84 s for a 160 × 100 × 30 mm tray. A 30 × 30 × 20 mm block ran on the CPU and went
+from 23.18 to 19.84 s. The results were identical before and after.
+
+A brim costs the search 0.05 of score
 per mm (it takes cleaning off and can mark the edge), so it suggests one only as wide as it pays for.
 The part fan's min and max speeds are listed but start unticked: less part fan can leave overhangs,
 bridges and small features drooping or rough, so the search only trades them for warp if you tick them.
@@ -262,9 +270,10 @@ Wall loops, bottom and top shell layers and sparse infill also start unticked in
 0.04 per wall, 0.01 per shell layer and 0.008 per percentage point of infill changed in either
 direction. These costs help it ignore small gains and do not change the displayed warp score.
 
-After the search, Optimize tests each unticked setting above its lower limit on the selected
-plate. It tries the limit and, when distinct, the midpoint rounded down. These checks start
-from the final search settings and count towards the displayed simulation total. If a change
+Optimize checks each of these unticked settings above its lower limit on the selected plate.
+It tries the limit and, when distinct, the midpoint rounded down. Spare workers can start these
+checks during the search. Only checks for the final settings count towards the displayed
+simulation total, and any still needed run alongside the final ranking. If a change
 lowers the simulated warp score by more than its cost plus 0.005, Optimize shows the value
 with the largest gain after costs and the score drop before costs. Each change is tested
 separately, so the gains need not add up.
