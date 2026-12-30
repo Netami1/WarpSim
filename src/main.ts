@@ -1,4 +1,5 @@
 import { esc } from './ui/html';
+import { paramGroups } from './ui/paramGroups';
 import { formatMetric, partMetricsHtml, statusOf } from './ui/metrics';
 import { MATERIAL_FAMILIES, materialForType, materialNote } from './data/materials';
 import { issueUrl, RELEASE_URL, VERSION_LABEL, VERSION_REPORT } from './version';
@@ -2687,7 +2688,16 @@ const STRENGTH_TIP = 'Off by default because fewer walls, fewer shell layers or 
 const PART_FAN_TIP = 'Off unless you tick it: less part fan can leave overhangs, bridges and small features drooping or rough. Tick it for a part without them.';
 function paramPicker(title: string) {
   const d = document.createElement('div');
-  d.innerHTML = `<div class="note" style="margin-bottom:4px">${title}</div><div class="file-row" style="gap:12px;margin-bottom:8px">${defaultParams(activeSettings()).map((p) => `<label class="muted"><input type="checkbox" data-k="${p.key}" ${st.paramsOn.has(p.key) ? 'checked' : ''}> ${p.offByDefault ? `<span title="${p.key === 'fanMin' || p.key === 'fanMax' ? PART_FAN_TIP : STRENGTH_TIP}">${p.label}</span>` : p.label}</label>`).join('')}</div>`;
+  const groups = paramGroups(defaultParams(activeSettings()));
+  d.className = 'param-picker';
+  const option = (p: ParamSpec) => {
+    const tip = p.key === 'fanMin' || p.key === 'fanMax' ? PART_FAN_TIP : STRENGTH_TIP;
+    return `<label><input type="checkbox" data-k="${p.key}" ${st.paramsOn.has(p.key) ? 'checked' : ''}>
+      <span${p.offByDefault ? ` title="${tip}"` : ''}>${p.label}</span></label>`;
+  };
+  d.innerHTML = `<div class="note">${title}</div>
+    <div class="param-groups">${Array.from(groups, ([name, params]) =>
+      `<fieldset><legend>${name}</legend>${params.map(option).join('')}</fieldset>`).join('')}</div>`;
   d.querySelectorAll('input').forEach((i) => { (i as HTMLInputElement).onchange = () => { const k = (i as HTMLInputElement).dataset.k as ParamKey; if ((i as HTMLInputElement).checked) st.paramsOn.add(k); else st.paramsOn.delete(k); updateRunButtons(); }; });
   return d;
 }
