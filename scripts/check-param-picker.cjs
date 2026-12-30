@@ -17,6 +17,22 @@ const { chromium } = require('playwright-core');
     const page = await browser.newPage();
     await page.goto(server.resolvedUrls.local[0]);
     await page.waitForFunction(() => window.__warpsimPerf?.mesh());
+    // Committing Bed on mouse down must leave the checkbox in place for mouse up.
+    await page.click('[data-tab="sens"]');
+    const bed = page.locator('[data-setting="Temperatures/Bed (°C)"]');
+    await bed.evaluate(i => { i.closest('details').open = true; });
+    const box = page.locator('#tab-body input[data-k="brimWidth"]');
+    const checked = await box.isChecked();
+    await bed.selectText();
+    await page.keyboard.type('85');
+    await box.scrollIntoViewIfNeeded();
+    const { x, y, width, height } = await box.boundingBox();
+    await page.mouse.move(x + width / 2, y + height / 2);
+    await page.mouse.down();
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.__warpsimPerf.settings().temps.bed), 85);
+    assert.equal(await box.isChecked(), !checked, 'first click after editing Bed');
+
     const mismatches = await page.evaluate(async () => {
       const { defaultParams } = await import('/src/sim/optimize.ts');
       const app = window.__warpsimPerf;

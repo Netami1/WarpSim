@@ -2697,6 +2697,18 @@ function paramPicker(tab: keyof typeof pickers) {
   const title = tab === 'sens' ? 'Settings to sweep' : 'Settings the optimizer may change';
   const hint = tab === 'sens' ? 'Each setting runs at its lowest and highest values at fast resolution.' : 'Untick to lock one.';
   const groups = paramGroups(defaultParams(activeSettings()));
+  const rows = Array.from(groups.values()).flat();
+  const updateCount = () => {
+    const count = d.querySelector('[data-count]')!;
+    count.textContent = `${title} · ${d.querySelectorAll('input:checked').length} of ${rows.length} ticked`;
+  };
+  // A sidebar edit can commit between mouse down and mouse up on the picker.
+  const inputs = d.querySelectorAll('input');
+  if (d.hasChildNodes() && inputs.length === rows.length && rows.every((p, i) => inputs[i].dataset.k === p.key)) {
+    rows.forEach((p, i) => { inputs[i].checked = st.paramsOn.has(p.key); });
+    updateCount();
+    return d;
+  }
   d.className = 'compact param-picker';
   const option = (p: ParamSpec) => {
     const tip = p.key === 'fanMin' || p.key === 'fanMax' ? PART_FAN_TIP : STRENGTH_TIP;
@@ -2706,13 +2718,8 @@ function paramPicker(tab: keyof typeof pickers) {
   d.innerHTML = `<summary><span data-count></span><span class="note">${hint}</span></summary>
     <div class="param-groups">${Array.from(groups, ([name, params]) =>
       `<fieldset><legend>${name}</legend>${params.map(option).join('')}</fieldset>`).join('')}</div>`;
-  const inputs = d.querySelectorAll('input');
-  const count = d.querySelector('[data-count]')!;
-  const updateCount = () => {
-    count.textContent = `${title} · ${d.querySelectorAll('input:checked').length} of ${inputs.length} ticked`;
-  };
   updateCount();
-  inputs.forEach(i => {
+  d.querySelectorAll('input').forEach(i => {
     i.onchange = () => {
       const k = i.dataset.k as ParamKey;
       if (i.checked) st.paramsOn.add(k); else st.paramsOn.delete(k);
