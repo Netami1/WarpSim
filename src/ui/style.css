@@ -387,6 +387,8 @@ button.active { background: var(--selected); border-color: var(--accent); color:
 .tabs button.active { color: var(--accent); background: var(--selected); border-bottom-color: var(--accent); }
 .tab-body { overflow: auto; padding: 10px 14px; min-height: 0; position: relative; }
 .param-picker { container-type: inline-size; }
+.param-picker > summary { flex-wrap: wrap; }
+.param-picker:not([open]) > summary .note { display: none; }
 .param-groups {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(158px, 100%), 1fr));
   gap: 8px 12px; max-width: 880px; margin: 3px 0 8px; font-size: 12.5px;
@@ -395,8 +397,8 @@ button.active { background: var(--selected); border-color: var(--accent); color:
   display: grid; align-content: start; gap: 3px 6px; min-width: 0; margin: 0; padding: 0; border: 0;
 }
 @container (min-width: 840px) {
-  .param-groups { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; max-width: 1200px; }
-  .param-groups fieldset:has(label:nth-of-type(4)) { grid-column: span 2; grid-template-columns: repeat(2, 1fr); }
+  .param-groups { grid-template-columns: none; grid-auto-flow: column; max-width: 1200px; }
+  .param-groups fieldset:has(label:nth-of-type(4)) { grid-column: span 2; grid-template-columns: auto auto; }
 }
 .param-groups legend { padding: 0 0 3px; font-weight: 600; color: var(--text-secondary); }
 .param-groups label {

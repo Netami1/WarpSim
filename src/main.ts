@@ -166,6 +166,9 @@ let chamberBeforeOpen: number | null = null;
  * applied, so Optimize rests on it too. (Up here: settings are built, and the buttons asked, before the rest loads.)
  */
 const lastRun = { sim: '', sens: '', opt: '', applied: '', resin: '' };
+// Reuse each disclosure across tab redraws so the browser keeps the user's open state.
+const pickers = { sens: document.createElement('details'), opt: document.createElement('details') };
+pickers.sens.open = pickers.opt.open = true;
 const meshIds = new WeakMap<object, number>();
 let meshSeq = 0, runButtonsReady = false;
 /** set once the viewer exists: settings change before it does, at start-up */
@@ -1117,8 +1120,8 @@ async function runSensitivity() {
     const m = await sensitivity(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(activeSettings()), params, (f, detail) => showProgress('Sensitivity sweep', f, true, { detail, note: sensNote }));
     st.sens = { baseline: m.baseline, entries: m.entries };
     lastRun.sens = key;
-    st.tab = 'sens';
-    renderTabs();
+    pickers.sens.open = false;
+    showTab('sens');
   } catch (e) {
     if ((e as Error).message !== 'Cancelled') alert(`Sensitivity sweep failed: ${(e as Error).message}`);
   } finally { poolStop(); setBusy(false); }
@@ -1134,6 +1137,7 @@ async function runOptimize() {
     st.opt = await optimize(optContext(st.mesh, st.settings.calib.creepSubsteps), optSettings(activeSettings()), activeParams(), OPT_MAX_EVALS, (f, detail) => showProgress('Optimising', f, true, { detail, note: optNote }));
     st.optState = 'new';
     lastRun.opt = key;
+    pickers.opt.open = false;
     showTab('opt');
     renderOptBanner();
   } catch (e) {
@@ -1340,6 +1344,7 @@ function sceneChanged(reframe = false) {
   // the resin workers keep the last mesh's triangles: a new mesh starts them afresh
   releaseResinWorkers();
   st.result = null; st.simRemoval = null; st.sens = null; st.opt = null; st.stale = false;
+  pickers.sens.open = pickers.opt.open = true;
   st.resinRun = null; st.resinFile = null; st.resinFacts = null;
   dropFix();
   viewer.setLayerOverlay(null);
@@ -2667,13 +2672,13 @@ function renderTabs() {
     if (!r) { body.innerHTML = '<p class="muted">Run a simulation to see the per-layer fan speeds and layer times.</p>'; return; }
     renderLayerCharts(body, r.layers);
   } else if (st.tab === 'sens') {
-    body.appendChild(paramPicker('Settings to sweep (each run at its lowest and highest value, fast resolution):'));
+    body.appendChild(paramPicker(pickers.sens, 'Settings to sweep', 'Each setting runs at its lowest and highest values at fast resolution.'));
     const host = document.createElement('div');
     body.appendChild(host);
     if (!st.sens) { host.innerHTML = '<p class="muted">Press <b>Sensitivity</b> to see which settings change warping the most for this part.</p>'; return; }
     renderTornado(host, st.sens.baseline.score, st.sens.entries, UNITS);
   } else {
-    const picker = paramPicker('Settings the optimizer may change (untick to lock one):');
+    const picker = paramPicker(pickers.opt, 'Settings the optimizer may change', 'Untick to lock one.');
     const host = document.createElement('div');
     body.append(picker, host);
     if (!st.opt) { host.innerHTML = '<p class="muted">Press <b>Optimize</b> to search for settings that minimise the warp score (pattern search, ~45 fast simulations).</p>'; return; }
@@ -2686,19 +2691,31 @@ const UNITS: Record<string, string> = { bedTemp: ' °C', chamberTarget: ' °C', 
 
 const STRENGTH_TIP = 'Off by default because fewer walls, fewer shell layers or less infill can weaken the part.';
 const PART_FAN_TIP = 'Off unless you tick it: less part fan can leave overhangs, bridges and small features drooping or rough. Tick it for a part without them.';
-function paramPicker(title: string) {
-  const d = document.createElement('div');
+function paramPicker(d: HTMLDetailsElement, title: string, hint: string) {
   const groups = paramGroups(defaultParams(activeSettings()));
-  d.className = 'param-picker';
+  d.className = 'compact param-picker';
   const option = (p: ParamSpec) => {
     const tip = p.key === 'fanMin' || p.key === 'fanMax' ? PART_FAN_TIP : STRENGTH_TIP;
-    return `<label><input type="checkbox" data-k="${p.key}" ${st.paramsOn.has(p.key) ? 'checked' : ''}>
-      <span${p.offByDefault ? ` title="${tip}"` : ''}>${p.label}</span></label>`;
+    return `<label${p.offByDefault ? ` title="${tip}"` : ''}><input type="checkbox" data-k="${p.key}" ${st.paramsOn.has(p.key) ? 'checked' : ''}>
+      <span>${p.label}</span></label>`;
   };
-  d.innerHTML = `<div class="note">${title}</div>
+  d.innerHTML = `<summary><span data-count></span><span class="note">${hint}</span></summary>
     <div class="param-groups">${Array.from(groups, ([name, params]) =>
       `<fieldset><legend>${name}</legend>${params.map(option).join('')}</fieldset>`).join('')}</div>`;
-  d.querySelectorAll('input').forEach((i) => { (i as HTMLInputElement).onchange = () => { const k = (i as HTMLInputElement).dataset.k as ParamKey; if ((i as HTMLInputElement).checked) st.paramsOn.add(k); else st.paramsOn.delete(k); updateRunButtons(); }; });
+  const inputs = d.querySelectorAll('input');
+  const count = d.querySelector('[data-count]')!;
+  const updateCount = () => {
+    count.textContent = `${title} · ${d.querySelectorAll('input:checked').length} of ${inputs.length} ticked`;
+  };
+  updateCount();
+  inputs.forEach(i => {
+    i.onchange = () => {
+      const k = i.dataset.k as ParamKey;
+      if (i.checked) st.paramsOn.add(k); else st.paramsOn.delete(k);
+      updateCount();
+      updateRunButtons();
+    };
+  });
   return d;
 }
 
