@@ -46,7 +46,23 @@ input, select {
   border-radius: 5px; padding: 4px 6px; min-width: 0; font-variant-numeric: tabular-nums;
 }
 :is(input, select):hover:enabled { border-color: var(--text-secondary); }
-input[type='checkbox'] { width: 16px; height: 16px; margin: 0; }
+input[type='checkbox'] { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+input[type='checkbox']:disabled { opacity: 0.6; cursor: default; }
+@media (forced-colors: none) {
+  input[type='checkbox'] {
+    appearance: none; flex: none; padding: 0; border-radius: 4px; border-color: var(--text-secondary);
+    display: inline-grid; place-content: center; vertical-align: middle;
+  }
+  input[type='checkbox']:is(:checked, :indeterminate) { background: var(--accent); border-color: var(--accent); }
+  input[type='checkbox']:checked:not(:indeterminate)::after {
+    content: ''; width: 4px; height: 8px; border: solid var(--accent-ink);
+    border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg);
+  }
+  input[type='checkbox']:indeterminate::after {
+    content: ''; width: 8px; height: 2px; background: var(--accent-ink);
+  }
+  input[type='checkbox']:enabled:hover { border-color: var(--accent); }
+}
 input[type='range'] { padding: 0; }
 dialog {
   width: min(390px, 92vw); padding: 22px; background: var(--surface-1); color: var(--text-primary);
@@ -146,7 +162,6 @@ details.section { border-bottom: 1px solid var(--border); }
   background: transparent; border: 0; outline: 0; flex: 1; height: 100%; font-size: 12.5px;
 }
 .sidebar input[type="number"] { padding-left: 8px; }
-.sidebar input[type="checkbox"] { cursor: pointer; }
 .sidebar button:not(.link, .help-label button) { min-height: 28px; padding: 4px 8px; }
 .sidebar button:disabled { opacity: 1; color: var(--text-secondary); border-color: var(--grid); background: transparent; }
 .sidebar button[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); color: var(--accent); }
@@ -408,17 +423,6 @@ button.active { background: var(--selected); border-color: var(--accent); color:
 .param-groups label:hover { border-color: var(--text-secondary); }
 .param-groups label:focus-within {
   border-color: var(--accent); background: var(--surface-0); outline: 2px solid var(--selected);
-}
-@media (forced-colors: none) {
-  .param-groups input[type="checkbox"] {
-    appearance: none; flex: none; padding: 0; border-radius: 4px; border-color: var(--text-secondary);
-    display: grid; place-content: center; cursor: pointer; outline: none;
-  }
-  .param-groups input:checked { background: var(--accent); border-color: var(--accent); }
-  .param-groups input:checked::after {
-    content: ''; width: 4px; height: 8px; border: solid var(--accent-ink);
-    border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg);
-  }
 }
 .chart-row { display: flex; gap: 20px; flex-wrap: wrap; }
 .chart { position: relative; }
