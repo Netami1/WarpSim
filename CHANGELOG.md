@@ -4,6 +4,15 @@ All notable changes to WarpSim. Versions follow [Semantic Versioning](https://se
 this file is written by [release-please](https://github.com/googleapis/release-please) from the
 [Conventional Commit](CONTRIBUTING.md#commit-and-pr-titles) titles of merged pull requests.
 
+## [1.8.3](https://github.com/Netami1/WarpSim/compare/v1.8.2...v1.8.3) (2026-12-30)
+
+
+### Fixes
+
+* **ui:** give every checkbox the same look ([#58](https://github.com/Netami1/WarpSim/issues/58)) ([7a15033](https://github.com/Netami1/WarpSim/commit/7a15033772250819a7749f2d0a08e944403b1f1d))
+* **ui:** group and align the Sensitivity and Optimizer settings ([#55](https://github.com/Netami1/WarpSim/issues/55)) ([51f78ce](https://github.com/Netami1/WarpSim/commit/51f78cea0ea98cd6281dbcb213513cbce53a0ea8))
+* **ui:** keep the Sensitivity and Optimizer settings in step with the sidebar ([#56](https://github.com/Netami1/WarpSim/issues/56)) ([af4ed01](https://github.com/Netami1/WarpSim/commit/af4ed012dbccdabd7c71b233490acb0e22514a50))
+
 ## [1.8.2](https://github.com/Netami1/WarpSim/compare/v1.8.1...v1.8.2) (2026-12-29)
 
 
