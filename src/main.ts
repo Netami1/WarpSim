@@ -222,7 +222,8 @@ function markStale() {
   if (viewerReady) showSettingsInView();
   if (st.fix) { dropFix(); if (viewerReady) showResinLayer(); }
   st.stale = st.mode === 'resin' ? !!st.resinRun : !!st.result;
-  st.sens = st.sens ? st.sens : null;
+  // Sidebar edits can change rows or reset ticks without redrawing the results tab.
+  if ((st.tab === 'sens' || st.tab === 'opt') && pickers[st.tab].isConnected) paramPicker(st.tab);
   renderMetrics();
   updateRunButtons();
 }
@@ -2672,13 +2673,13 @@ function renderTabs() {
     if (!r) { body.innerHTML = '<p class="muted">Run a simulation to see the per-layer fan speeds and layer times.</p>'; return; }
     renderLayerCharts(body, r.layers);
   } else if (st.tab === 'sens') {
-    body.appendChild(paramPicker(pickers.sens, 'Settings to sweep', 'Each setting runs at its lowest and highest values at fast resolution.'));
+    body.appendChild(paramPicker('sens'));
     const host = document.createElement('div');
     body.appendChild(host);
     if (!st.sens) { host.innerHTML = '<p class="muted">Press <b>Sensitivity</b> to see which settings change warping the most for this part.</p>'; return; }
     renderTornado(host, st.sens.baseline.score, st.sens.entries, UNITS);
   } else {
-    const picker = paramPicker(pickers.opt, 'Settings the optimizer may change', 'Untick to lock one.');
+    const picker = paramPicker('opt');
     const host = document.createElement('div');
     body.append(picker, host);
     if (!st.opt) { host.innerHTML = '<p class="muted">Press <b>Optimize</b> to search for settings that minimise the warp score (pattern search, ~45 fast simulations).</p>'; return; }
@@ -2691,7 +2692,10 @@ const UNITS: Record<string, string> = { bedTemp: ' °C', chamberTarget: ' °C', 
 
 const STRENGTH_TIP = 'Off by default because fewer walls, fewer shell layers or less infill can weaken the part.';
 const PART_FAN_TIP = 'Off unless you tick it: less part fan can leave overhangs, bridges and small features drooping or rough. Tick it for a part without them.';
-function paramPicker(d: HTMLDetailsElement, title: string, hint: string) {
+function paramPicker(tab: keyof typeof pickers) {
+  const d = pickers[tab];
+  const title = tab === 'sens' ? 'Settings to sweep' : 'Settings the optimizer may change';
+  const hint = tab === 'sens' ? 'Each setting runs at its lowest and highest values at fast resolution.' : 'Untick to lock one.';
   const groups = paramGroups(defaultParams(activeSettings()));
   d.className = 'compact param-picker';
   const option = (p: ParamSpec) => {
